@@ -37,7 +37,9 @@ Publishing is npm trusted publishing (OIDC) from `.github/workflows/publish.yml`
 
    The push also starts Checks and Pages (the live demos).
 
-5. **Create the release.** The tag must be `v` + the version of `packages/wallhammer-web/package.json` at the tagged commit. `gh` creates the tag on the remote `main`, so push first. Notes: the version's CHANGELOG section and a link to the changelog, as for v0.4.1; write the file in the scratchpad.
+5. **Create the release.** The tag must be `v` + the version of `packages/wallhammer-web/package.json` at the tagged commit. `gh` creates the tag on the remote `main`, so push first. Notes: a picture for each main new feature, the version's CHANGELOG section and a link to the changelog, as for v0.4.1; write the file in the scratchpad.
+
+   **Pictures.** Every release carries at least one picture, rendered by the engine (an example page, skill `wallhammer-run`; a before/after pair when the feature changes how something looks or moves), never a drawn or generated image. Under each picture a one-line caption and a link to the live demo that shows it (`https://freema.github.io/wallhammer-web/<example>/`, with a hash or preset if one opens the right view). Host them on the branch `devto-media` (never on `main`) in a folder `release-vX.Y.Z/`, commit and push that branch, and embed them as `![caption](https://raw.githubusercontent.com/freema/wallhammer-web/devto-media/release-vX.Y.Z/<file>.png)`. Show the user the pictures before the release is created.
 
    ```sh
    gh release create vX.Y.Z --target main --title vX.Y.Z --notes-file <scratchpad>/notes.md
@@ -59,6 +61,8 @@ Publishing is npm trusted publishing (OIDC) from `.github/workflows/publish.yml`
    ```
 
    Report the version, the release URL and the run result.
+
+8. **Offer a post.** With the pictures and the release notes, offer the user a short post about the release (dev.to, social networks). Draft it only when asked, publish it only on the user's instruction.
 
 ## When the run fails
 

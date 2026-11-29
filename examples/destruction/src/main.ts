@@ -74,7 +74,7 @@ renderer.bounds = { min: [0, GROUND_Y - 2, 0], max: [SIZE, GROUND_Y + 30, SIZE] 
 const groundMat = renderer.material(GROUND_MATERIAL);
 engine.add(new MeshLayer({ material: groundMat, mesh: renderer.createMesh(heightFieldMesh(groundField(), GROUND_Y - 3), groundMat), uniforms: { u_albedo: { vec3: PALETTE.color('ground') } } }));
 
-const SPECS = structures();
+const SPECS = structures(q.get('roofs') === 'shed');
 const DESCS: StructureDesc[] = buildBuildingMesh(SPECS, [], groundAt, DIMS, { describe: true }).structures;
 const COMPILED = DESCS.map((d) => compileStructure(d));
 const structMat: Material = renderer.material(structureMaterial(DIMS, { damage: true }));

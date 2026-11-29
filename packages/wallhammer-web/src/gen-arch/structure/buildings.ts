@@ -12,7 +12,7 @@ import type { PropBox } from '../../gen-mesh/index.ts';
 export type { PropBox };
 import { DOOR_KIND, FACADE_DIM, FACADE_FLAG, FootprintIndex, wallBoxCorners } from './facade.ts';
 import type { CorniceRecipe, EntranceSpec, FacadeRecipe } from './facade.ts';
-import { ROOF_PROFILE, apexRoof, fieldRoof, flatRoof, ridgeRoof } from './roof.ts';
+import { ROOF_PROFILE, apexRoof, fieldRoof, flatRoof, ridgeRoof, shedRoof } from './roof.ts';
 import type { CreaseLine, RoofGeometry, RoofProfile } from './roof.ts';
 import type { ArchMeshDims } from './dims.ts';
 import { ARCH_WINDOW_BIT, BUILDING_ATTRIBS, BUILDING_LAYOUT, VertexWriter, boxInside, pushBox, wallBox } from './writer.ts';
@@ -25,8 +25,12 @@ export { BUILDING_ATTRIBS, BUILDING_LAYOUT };
  * Roof kinds. `apex` rises from every edge of a convex footprint to a point above the box centre (pyramid, or a tall
  * pointed roof when the ridge height is large), `dome` is the same with a round profile, `mansard` is a hipped ridge
  * roof with two slopes per face. `apex` and `dome` need a convex footprint without holes; otherwise the roof is flat.
+ * `shed` is one plane (a lean-to, mono-pitched roof): it starts at the eave on one side of the box and rises to the ridge
+ * height on the opposite side, with no ridge inside the footprint. Like `gable` it rises across the short axis of the box,
+ * or along the long one with `ridgeAcross`; `roofFlip` puts its high side on the other side. It works for any footprint
+ * `gable` does (concave, with holes), and its run is the whole extent of the footprint along the slope.
  */
-export type RoofKind = 'flat' | 'gable' | 'hip' | 'field' | 'apex' | 'dome' | 'mansard';
+export type RoofKind = 'flat' | 'gable' | 'hip' | 'field' | 'apex' | 'dome' | 'mansard' | 'shed';
 
 /**
  * Options of the destructible structure model (damaged.ts). Without them the output is exactly the plain mesh; with an
@@ -95,6 +99,12 @@ export interface BuildingSpec {
   ridgeY: number;
   roof: RoofKind;
   ridgeAcross: boolean;
+  /**
+   * A `shed` roof has its high side on the other side of the box. Other kinds ignore it. Absent or false, the high side is
+   * on the positive side of the slope axis in the box frame: toward +(-uz, ux), the side of the short axis `halfW` is
+   * measured to; with `ridgeAcross` toward +(ux, uz), the positive end of the long axis.
+   */
+  roofFlip?: boolean;
   /** Height profile of the roof faces; overrides the kind's own (read by gable, hip, apex, dome, mansard). */
   roofProfile?: RoofProfile;
   /**
@@ -171,6 +181,8 @@ export function buildRoof(b: BuildingSpec, dims: ArchMeshDims): { roof: RoofGeom
   if (b.roof === 'gable' || b.roof === 'hip') {
     const o = { box: b.box, ridgeAcross: b.ridgeAcross, hipped: b.roof === 'hip', pitch };
     roof = ridgeRoof(b.rings, b.roofProfile ? { ...o, profile: b.roofProfile } : o);
+  } else if (b.roof === 'shed') {
+    roof = shedRoof(b.rings, { box: b.box, ridgeAcross: b.ridgeAcross, flip: b.roofFlip === true, pitch });
   } else if (b.roof === 'field') {
     roof = fieldRoof(b.rings, pitch, dims.fieldRoofMaxTriangles);
   } else if (b.roof === 'mansard') {
@@ -465,7 +477,10 @@ export function placeEntrances(
   });
 }
 
-/** Chimneys near the ridge of a pitched roof, with their index in the recipe's chimney rule. */
+/**
+ * Chimneys near the ridge of a pitched roof, with their index in the recipe's chimney rule. On a `shed` roof the ridge
+ * is its high side, so the chimneys stand near the high wall.
+ */
 export function chimneyBoxes(b: BuildingSpec, rec: FacadeRecipe, roof: RoofGeometry): PlannedBox[] {
   const { box } = b;
   const along = b.ridgeAcross ? [-box.uz, box.ux] : [box.ux, box.uz];
@@ -479,7 +494,13 @@ export function chimneyBoxes(b: BuildingSpec, rec: FacadeRecipe, roof: RoofGeome
     const r = (i: number): number => unit(hashInts(h, i));
     // Spread along the ridge, a little off it on a random side.
     const t = count === 1 ? (r(1) - 0.5) * 0.6 : -0.6 + (1.2 * k) / (count - 1) + (r(1) - 0.5) * 0.15;
-    const off = (r(2) < 0.5 ? -1 : 1) * (0.4 + 0.9 * r(3));
+    let off = (r(2) < 0.5 ? -1 : 1) * (0.4 + 0.9 * r(3));
+    if (b.roof === 'shed') {
+      // The high side is +across by default and -across with `ridgeAcross` (across is then -(ux, uz)); `roofFlip`
+      // swaps it. The chimney stands 1.2 to 2.1 m inside the line of the high wall.
+      const halfAcross = b.ridgeAcross ? box.halfL : box.halfW;
+      off = (b.ridgeAcross ? -1 : 1) * (b.roofFlip ? -1 : 1) * Math.max(0, halfAcross - 1.2 - 0.9 * r(3));
+    }
     const cx = box.cx + along[0]! * t * halfAlong + across[0]! * off;
     const cz = box.cz + along[1]! * t * halfAlong + across[1]! * off;
     const cand = { cx, cz, ux: along[0]!, uz: along[1]!, halfL: sz / 2, halfW: sx / 2 };

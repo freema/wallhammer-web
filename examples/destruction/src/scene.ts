@@ -116,9 +116,14 @@ function spec(id: number, rings: Ring[], roof: RoofKind, eave: number, ridge: nu
   };
 }
 
-/** Five structures around the middle of the plain. */
-export function structures(): BuildingSpec[] {
+/** Five structures around the middle of the plain. With `shed` the pitched roofs are mono-pitched (`#roofs=shed`). */
+export function structures(shed = false): BuildingSpec[] {
   const c = SIZE / 2;
+  const all = structuresBase(c);
+  return shed ? all.map((b, i) => (b.roof === 'gable' || b.roof === 'hip' ? { ...b, roof: 'shed' as const, roofFlip: i % 2 === 1 } : b)) : all;
+}
+
+function structuresBase(c: number): BuildingSpec[] {
   return [
     spec(
       1,

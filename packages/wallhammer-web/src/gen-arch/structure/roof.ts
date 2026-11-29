@@ -356,6 +356,46 @@ export function ridgeRoof(rings: Ring[], o: RidgeRoofOptions): RoofGeometry | nu
   return { tris: lift(tris2, topAt), topAt, creases, eaveY, tier: 1 };
 }
 
+export interface ShedRoofOptions {
+  box: OrientedBox;
+  /** The roof rises along the longer axis of the rectangle instead of across it. */
+  ridgeAcross: boolean;
+  /** The high side is on the negative side of the slope axis instead of the positive one. */
+  flip: boolean;
+  pitch: PitchSpec;
+}
+
+/**
+ * Level 1, one plane: the roof rises from the eave on one side of a rotated rectangle to the ridge height on the
+ * opposite side. The slope axis is the rectangle's shorter axis (-uz, ux), or with `ridgeAcross` its longer axis
+ * (ux, uz); the high side is on the positive side of it, with `flip` on the negative side. The run is the full extent of
+ * the footprint along the slope axis. One plane needs no creases, so it is the footprint triangulation lifted as it is.
+ */
+export function shedRoof(rings: Ring[], o: ShedRoofOptions): RoofGeometry | null {
+  const tri = triangulate(rings);
+  if (!tri) return null;
+  const { box } = o;
+  const sign = o.flip ? -1 : 1;
+  // Slope axis, pointing to the high side.
+  const sx = (o.ridgeAcross ? box.ux : -box.uz) * sign;
+  const sz = (o.ridgeAcross ? box.uz : box.ux) * sign;
+  // Footprint extent along the slope axis, measured from the rectangle centre.
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 0; i < tri.coords.length; i += 2) {
+    const s = (tri.coords[i]! - box.cx) * sx + (tri.coords[i + 1]! - box.cz) * sz;
+    lo = Math.min(lo, s);
+    hi = Math.max(hi, s);
+  }
+  const run = hi - lo;
+  if (run < 1) return null;
+  const { eaveY, roofHeight } = resolvePitch(o.pitch, run);
+  const topAt = (x: number, z: number): number => eaveY + roofHeight * Math.max(0, Math.min(1, ((x - box.cx) * sx + (z - box.cz) * sz - lo) / run));
+  const tris2: number[] = [];
+  for (const i of tri.indices) tris2.push(tri.coords[i * 2]!, tri.coords[i * 2 + 1]!);
+  return { tris: lift(tris2, topAt), topAt, creases: [], eaveY, tier: 1 };
+}
+
 
 /** Collapses short edges of a ring to their midpoint. Returns a new ring, does not change the original. */
 function collapseShortEdges(ring: Ring, minEdge: number): number[] {

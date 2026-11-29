@@ -369,6 +369,17 @@ Import from `wallhammer-web/gen-arch`. It turns structure recipes into one mesh 
 | `STRUCTURE_MATERIAL(S)`, `DESTRUCT_DIM` | Destructible materials and description sizes. |
 | `windowLightSlot`, `windowShare`, `DEFAULT_WINDOWS` | Environment slot for lit windows at night, in the free lanes `u_time.zw`. |
 
+**Roof kinds** (`BuildingSpec.roof`, type `RoofKind`). A pitched roof keeps the spec's `ridgeY` and takes its eave from `eaveY` within the slope limits of `ArchDims` (`roofSlopeMin`, `roofSlopeMax`, never below `minWallHeight`); when it cannot be built the structure gets a flat roof at `ridgeY` and counts in `stats.roofFallbacks`. The walls close up to the roof, so their tops follow every slope.
+
+| Kind | Shape |
+| --- | --- |
+| `flat` | A flat roof at `eaveY`, with a parapet of `parapetHeight`. |
+| `gable` | A ridge along the long axis of `box` (across it with `ridgeAcross`), two faces and gable walls at the ends. |
+| `hip` | The same ridge, shortened, with sloped faces at the ends. |
+| `shed` | One plane (lean-to, mono-pitched): it rises from the eave on one side of `box` to `ridgeY` on the opposite side, across the short axis of the box (along the long one with `ridgeAcross`). The high side is toward +(-uz, ux) of the box (+(ux, uz) with `ridgeAcross`); `roofFlip: true` puts it on the other side. The run of the slope is the whole extent of the footprint along the axis, so the high wall is full height, the low wall ends at the eave and the side walls have sloping tops. Any footprint `gable` takes works (concave, with holes); chimneys stand near the high wall. |
+| `field` | Irregular footprints: a plane rises from every outline edge (see the cost below). |
+| `apex`, `dome`, `mansard` | See [Compositions](#compositions). |
+
 **Cost of `field` roofs.** A `field` roof (an irregular pitched roof: a plane rises from every footprint edge) is refined in rounds that halve every edge longer than 1.5 m. Without a budget a large or ragged footprint becomes very expensive: one hall of a test town came out at 396 000 triangles. With `dims.fieldRoofMaxTriangles` a round that would leave more triangles than the budget is not taken, so large roofs stop at coarser edges. Roofs that stay under the budget come out exactly as without one. The cuts where planes meet are added after the refinement, so the final roof may exceed the budget by a few per cent. The default is no budget, so existing output does not change. A whole town with 537 field roofs used a budget of 1000.
 
 The colour shader uses `#include <snow>`. Register a slot named `snow`, for example `snowSlot()` from `gen-ground`.

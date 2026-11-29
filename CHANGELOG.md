@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.8.4
+
+### Added
+
+- **A mono-pitched roof** (in `gen-arch`): the roof kind `shed` (`RoofKind`), one plane that rises from the eave on one side of the structure's box to `ridgeY` on the opposite side, with no ridge inside the footprint (a lean-to, pent or skillion roof). Like `gable` it rises across the short axis of the box, along the long one with `ridgeAcross`; the new optional `BuildingSpec.roofFlip` puts the high side on the other side. The slope limits apply as to the other pitched kinds, with the whole extent of the footprint along the slope as the run, and a roof that cannot be built falls back to flat (`roofFallbacks`). It works for any footprint `gable` takes (concave, with holes); the walls close up to the plane, chimneys stand near the high wall, and the roof cover, the destructible model and the massing level take it like any pitched roof. Every other roof kind gives the bytes it gave before. See [Roof kinds](packages/wallhammer-web/docs/generators.md#content-module-gen-arch).
+- **The mono-pitched roof in the examples**: `#roofs=shed` in `destruction` gives the pitched roofs one slope.
+
 ## 0.8.3
 
 ### Added

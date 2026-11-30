@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Changed
+
+- **The neon-city example**: a sun that goes round the planet (a turn in 24 minutes of the animation clock; `#day=<minutes>`, `#day=0` holds it, `#sun=<degrees>`, key `T` a quarter turn, `P` pauses it, `__wh.setSun` and `__wh.sun()`). The lit side is an overcast, rainy day (mid-grey concrete under a soft sky light, glass mirroring a pale clouded sky, haze lightening the far towers, a faint contact shadow, about one lit zone of windows in eight kept, signs dimmer, street lamps off), with a band of dusk (a warm band low toward the sun under a grey-violet sky) where each street lamp comes on at its own height of the sun. New views `day-street`, `day-above`, `dusk-skyline` and `terminator`. At load the sun stands where the release's fixed sun stood and the night views are drawn as before; `orbit` and `high` take a sun of their own that keeps their discs night, and the limb's violet glow shows where the limb lies in the night.
+
 ## 0.9.0
 
 ### Added

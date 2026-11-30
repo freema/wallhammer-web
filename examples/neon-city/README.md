@@ -16,9 +16,19 @@ Run it with the other examples (`docker compose up -d`) at <http://localhost:528
 | 1.5 km – 200 m | every building with its windows, neon and screens, the flying traffic lanes (running on across the cube's seams; the lanes over a seam end at gates on the corner plazas), drones |
 | the street | shopfronts, signs, wet streets with the streaks of the lights, cars on the streets, people on the pavements (walking, standing under shop signs and big screens, umbrellas in the wet) out to 230 m, steam, flames, rain |
 
-It is night over the start, not over the whole planet: one sun for the whole planet stands 112° from the start's
-zenith, so the hemisphere the camera starts over and every preset lie in the night, the side toward the sun is a dim
-day seen only from orbit (or after flying round the planet), and the limb toward the sun shows a band of dawn.
+One sun goes round the whole planet (the planet turns under it): a turn takes 24 minutes of the animation clock
+(`P` stops it with everything else, `T` moves it a quarter turn on). At load it stands 112° from the start's zenith,
+where the release's fixed sun stood, so the start and the night presets near it lie in the night as before; `orbit`
+(131°) and `high` (180°) take a sun of their own that keeps the disc they see a night planet. The lit side is an
+overcast, rainy day in the same city: mid-grey concrete under a soft sky light (faces turned up lightest, the walls a
+little darker low in the canyons between the towers), glass mirroring the pale sky, a pale grey sky with darker and
+lighter banks of cloud, haze that lightens the far towers, the cloud deck white on top, wet streets; about one zone of
+windows in eight of those lit at night keeps its light, signs and shop fronts dimmer but on, street lamps off. The sun
+through the cloud is a small share of the light, cut by the shadow map: only a faint contact shadow. Between them a
+band of dusk: a warm band low over the horizon toward the sun under a grey-violet sky, the walls turned to the sun
+warm on their upper floors, the street lamps coming on one by one (each at its own height of the sun) and the
+windows zone by zone. The thin violet glow of the limb is the night city's light: it shows where the limb lies in the
+night. The views `day-street`, `day-above`, `dusk-skyline` and `terminator` show it.
 
 ## How it is made
 
@@ -91,13 +101,13 @@ day seen only from orbit (or after flying round the planet), and the limb toward
 | * Bloom | `RendererOptions.bloom` (materials add their emission themselves, not through the `emission` include); the panel and `__wh.stats().bloom.pass` show the pass's real state from `renderer.bloom.stats()` (a fallback to an rgba8 target reads "off (rgba8)") | `main.ts` |
 | * Kept shadow maps | `shadows: { reuse: true }` | `main.ts` |
 | Planet up and depth | `radialUp`, `depth: 'reversed'` | `main.ts`, the materials that need the planet's up |
-| Atmosphere | `atmosphereFor`, `env.observer` | `main.ts` |
+| Atmosphere | `atmosphereFor`, `env.observer` (a sun that goes round the planet; the engine's light follows the sun of the place under the camera) | `main.ts`, `sun.ts` |
 | Instances with LODs | car and walker archetypes, near and far mesh each | `cell.ts`, `traffic.ts` |
 | Point lights | `PointLightSet` | `main.ts` |
 | Free flight | `FreeRig`, `bindFreeInput`, `viewerTickets` | `main.ts` |
 | Weather | precipitation, `fogLayer` | `main.ts` |
 | Own layers | `MeshLayer` with uniforms (sky, cloud deck, ships, craft, thruster plumes) | `main.ts` |
-| Animation clock | `env.time` (`play`, `pause`, `set`) | `main.ts` |
+| Animation clock | `env.time` (`play`, `pause`, `set`; it also turns the sun) | `main.ts` |
 
 Not used: octahedral normals, patch masks, groups, level sheets, keyed share, `CachedCellProvider`, `gen-arch`.
 The same list is on the page (key `I`).
@@ -107,7 +117,9 @@ The same list is on the page (key `I`).
 | Key | Meaning |
 | --- | --- |
 | `seed` | the city |
-| `view` | `orbit`, `limb`, `high`, `skyline`, `above`, `between`, `street`, `crossing`, `shops`, `sign`, `up` |
+| `view` | `orbit`, `limb`, `high`, `skyline`, `above`, `between`, `street`, `crossing`, `shops`, `sign`, `up` (by night; `orbit` and `high` with their own sun); `day-street`, `day-above`, `dusk-skyline`, `terminator` (with their own sun) |
+| `sun` | the sun's angle from the start's zenith in degrees: 0 noon over the start, 90 sunset, 112 the default night, 180 midnight, 270 sunrise |
+| `day` | minutes of one turn of the sun (default 24); `day=0` holds it |
 | `x`, `y`, `z`, `yaw`, `pitch` | a view by position (metres from the planet's centre) |
 | `fly=1` | the scripted descent from orbit to the street (key `F`) |
 | `drive=1` | start in a flying car in a traffic lane (key `Enter`) |
@@ -124,11 +136,14 @@ The same list is on the page (key `I`).
 | `cells`, `px`, `gpu` | cell budget, tolerance in pixels, GPU ceiling in MB |
 
 Keys: W A S D fly, E / Q up and down, Shift fast, drag looks, wheel speed (the speed also follows the height); `F`
-descent, `1` orbit, `2` street, `L` levels, `G` glow, `P` pause, `I` features, `H` panel. `Enter` takes a flying car:
+descent, `1` orbit, `2` street, `T` the sun a quarter turn on, `L` levels, `G` glow, `P` pause (the sun too), `I` features, `H` panel. `U` turns the debug tools (the panel, the features list, the levels tint) off and on together; a menu of the keys with
+their state stays at the bottom of the page (`M` hides it). While you fly a car, a drag turns the camera round it, the
+wheel moves the camera nearer or farther and `C` puts it back behind the car. `Enter` takes a flying car:
 W / S thrust, A / D turn, arrows or E / Q climb, Shift boost, `V` another car, `Enter` leaves it.
 
-`window.__wh` has `presets()`, `setView`, `setDescent`, `descentSeconds`, `drive`, `setTime`, `settled`, `stats` and
-`benchmark`.
+`window.__wh` has `presets()`, `setView` (a view may carry `sun`), `setDescent`, `descentSeconds`, `drive`, `setTime`,
+`setSun(degrees)`, `sun()` (its angle, direction, height over the camera's horizon and the length of a day), `settled`,
+`stats` and `benchmark`.
 
 ## Check
 
@@ -155,3 +170,6 @@ Numbers (host GPU through ANGLE Metal, 1400 × 800, `benchmark` of 30 frames, a 
 instances are the stable numbers, the milliseconds vary by a few tenths): orbit 42 km 24 cells, 0.07 M triangles,
 1.4 ms; skyline 5 km 0.72 M, 3.4 ms; above 1.5 km 1.39 M, 2,120 instances, 4.1 ms; street 1.41 M, 6,511 instances,
 4.7 ms; crossing 1.54 M, 7,383, 4.4 ms; shops 1.42 M, 4,926, 4.9 ms; craft in the canyon 1.46 M, 6,609, 4.6 ms.
+The moving sun costs about 0.4–0.7 ms on the city views at night against the release (`benchmark(60)`, rounds
+alternated at the same load) and nothing measurable from orbit; by day: day-street 4.9 ms, day-above 4.4 ms,
+dusk-skyline 3.8–4.1 ms, terminator 1.5 ms.

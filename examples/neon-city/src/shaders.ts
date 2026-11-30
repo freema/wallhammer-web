@@ -19,6 +19,7 @@ import { BEAM_TILT, CAR_BLOB_M, CITY_ATTRIBS, GLOW_ATTRIBS, GLOW_GROW_M, SIGN_AT
 import { PLANE_FACE_M } from './layout.ts';
 import { fontGlsl } from './glyphs.ts';
 import { lineKeyGlsl } from './lanes.ts';
+import { LAMP_ON_DEG, SUN_GLSL } from './sun.ts';
 
 /**
  * The far light map as the ground shows it: `gain · v / (1 + knee · v)` of the decoded linear light `v` (cell.ts
@@ -40,6 +41,7 @@ uniform float u_cellLevel;
 uniform vec4 u_flash;      // x lightning as the eye's air feels it (0–1); yzw the strike's direction from the centre times its flash
 uniform vec2 u_carClock;   // x the clock modulo 64 s, y the whole periods (cars of the lanes and of the streets)
 uniform vec4 u_anim;      // x the clock modulo 3600 s, y the whole hours: every other animation (bounded float phases)
+uniform vec4 u_sun;       // xyz the unit direction to the sun in the world (the true one, also at night), w the day at the eye
 `;
 
 /** Shared functions: periodic noise, the neon palette (equal to `neonRgb` of blocks.ts), the city's fog. */
@@ -64,6 +66,48 @@ vec3 planeOf(vec3 world, int face) {
 }
 // The render-space point the shading functions measure their footprint at (detailVisibleAt).
 vec3 g_world;
+${SUN_GLSL}
+// The sun of the place being shaded (sunHere, called first in every main): its height in degrees, the day 0–1 and
+// the dusk 0–1. At the release's night every preset has the sun 22° or more under its horizon: g_day and g_dusk
+// are then exactly 0 and every day term below drops out (mix(a, b, 0) is a).
+float g_sunEl;
+float g_day;
+float g_dusk;
+void sunHere(vec3 w) {
+  g_sunEl = sunElevation(w);
+  g_day = dayShare(g_sunEl);
+  g_dusk = duskShare(g_sunEl) * smoothstep(-9.0, -2.0, g_sunEl);
+}
+// Daylight under the deck: the overcast sky as a soft dome (faces turned up lightest, walls less, faces turned down
+// least) and the sun through the cloud as a small soft share, warm when low, that the shadow map cuts (vis: under an
+// overcast sky only a faint contact shadow, under a low sun a longer one).
+vec3 dayLightOn(vec3 n, vec3 w, float vis) {
+  vec3 up = localUp(w);
+  float nu = dot(n, up);
+  float s = sin(radians(g_sunEl));
+  float sky = smoothstep(-0.12, 0.3, s);
+  vec3 skyC = mix(vec3(0.62, 0.56, 0.64), vec3(0.9, 0.91, 0.93), smoothstep(0.02, 0.3, s));
+  vec3 l = skyC * sky * (0.8 + 0.3 * nu);
+  float ndl = max(dot(n, u_sun.xyz), 0.0);
+  l += mix(vec3(1.2, 0.72, 0.45), vec3(0.95, 0.9, 0.82), smoothstep(0.05, 0.4, s)) * ndl * 0.3 * mix(0.35, 1.0, vis) * smoothstep(-0.02, 0.1, s);
+  return l;
+}
+// The sky a wall sees by day: less of it low in the canyon between the towers, all of it near the top of its tier
+// (a cheap stand-in for occlusion; h the height on the wall, top the tier's top).
+float dayCanyon(float h, float top) {
+  return mix(0.55, 1.0, smoothstep(0.0, clamp(top * 0.7, 10.0, 180.0), h));
+}
+// The low sun under the deck's edge: a warm light along the horizon that reaches the upper floors of the walls
+// turned toward it (the streets lie in the shade of the blocks between); none once the sun is well under.
+vec3 duskLight(vec3 n, vec3 w, float aboveM) {
+  if (g_dusk <= 0.0) return vec3(0.0);
+  vec3 up = localUp(w);
+  vec3 sh = u_sun.xyz - up * dot(u_sun.xyz, up);
+  float l = length(sh);
+  if (l < 1e-4) return vec3(0.0);
+  float face = max(dot(n, sh / l), 0.0);
+  return vec3(1.0, 0.56, 0.32) * 1.35 * g_dusk * smoothstep(-3.0, 0.5, g_sunEl) * face * smoothstep(15.0, 260.0, aboveM);
+}
 float pnoise(vec2 p, int mask, uint seed) {
   vec2 f = floor(p);
   ivec2 i = ivec2(f);
@@ -108,8 +152,11 @@ float glowKeep(vec3 w) {
 vec3 hazeAt(float y) {
   float low = exp(-max(y, 0.0) / 260.0);
   vec3 street = u_cityFog.rgb * vec3(1.9, 1.55, 1.35) + vec3(0.03, 0.012, 0.0);
+  vec3 night = mix(u_cityFog.rgb * 0.8, street, low * (0.55 + 0.45 * u_glow.y));
+  // By day the rain haze is lit by the overcast sky: a pale grey-violet, brighter low down; warmer at dusk.
+  vec3 day = mix(mix(vec3(0.52, 0.53, 0.56), vec3(0.62, 0.63, 0.65), low), mix(vec3(0.27, 0.25, 0.31), vec3(0.4, 0.34, 0.36), low), g_dusk * (1.0 - 0.5 * g_day));
   // Lightning in the deck lights the haze from above, bluish white.
-  return mix(u_cityFog.rgb * 0.8, street, low * (0.55 + 0.45 * u_glow.y)) + vec3(0.35, 0.38, 0.55) * u_flash.x * (0.35 + 0.65 * (1.0 - low));
+  return mix(night, day, g_day) + vec3(0.35, 0.38, 0.55) * u_flash.x * (0.35 + 0.65 * (1.0 - low));
 }
 vec3 hazeFor(vec3 w) {
   return hazeAt(mix(max(localHeight(w), 0.0), min(max(localHeight(u_eye), 0.0), 1500.0), 0.35));
@@ -225,6 +272,10 @@ vec4 windows(int kind, vec3 w, vec3 n, float litShare, float warm, float seed, i
   float wingShare = clamp(0.8 * litShare + 1.6 * (hash3(wid, 71u) - 0.5), 0.0, 1.0);
   float zh = hash3(zid, 23u);
   float zoneShare = zh < wingShare ? 0.86 : 0.02;
+  // By day most zones put their light out, each at its own height of the sun (sun.ts windowDay); the far forms take
+  // the mean over all zones.
+  float zDay = windowDay(hash3(zid, 101u), hash3(zid, 103u), g_sunEl);
+  float mDay = windowDayMean(g_sunEl);
   vec3 warmC = tintWarm(tint);
   vec3 coolC = tintCool(tint);
   // The building's light, a little warmer or cooler by zone; a few zones in another light (screens, a lab, a club).
@@ -267,16 +318,16 @@ vec4 windows(int kind, vec3 w, vec3 n, float litShare, float warm, float seed, i
   c *= mix(1.0, (0.8 + 0.35 * smoothstep(box.z, box.w, q.y)) * blind, detailVisibleAt(0.4, g_world));
   // A few windows flicker (a broken tube, a screen).
   float flick = hash3(id, 41u) < 0.004 ? step(0.3, hash1(uint(floor(u_anim.x * 6.0)) * 977u + uint(id.x + id.y * 512))) : 1.0;
-  vec3 nearE = c * on * inWin * level * flick + rowE;
+  vec3 nearE = (c * on * inWin * level * flick + rowE) * zDay;
   // Middle: the zone's mean on this floor (roles kept), then the zone's mean over its floors.
   float a = atriumCol ? 0.92 : area;
-  vec3 rowMean = (zoneC * zoneShare * a * level * 0.9 + rowE * 0.12) * farGain;
+  vec3 rowMean = (zoneC * zoneShare * a * level * 0.9 + rowE * 0.12) * farGain * zDay;
   float roles = mech > 0.5 ? 1.0 - 1.0 / mech : 1.0;
   float zh2 = hash3(zid, 23u);
-  vec3 zoneMean = zoneC * (zh2 < wingShare ? 0.86 : 0.02) * area * level * 0.9 * roles * farGain;
-  vec3 wingMean = mix(coolC, warmC, warm) * (wingShare * 0.86 + (1.0 - wingShare) * 0.02) * area * level * 0.9 * roles * farGain;
+  vec3 zoneMean = zoneC * (zh2 < wingShare ? 0.86 : 0.02) * area * level * 0.9 * roles * farGain * zDay;
+  vec3 wingMean = mix(coolC, warmC, warm) * (wingShare * 0.86 + (1.0 - wingShare) * 0.02) * area * level * 0.9 * roles * farGain * mDay;
   // Far: the building's mean (with the crowns and the lit share of its zones).
-  vec3 farE = mix(coolC, warmC, warm) * (litShare * 0.86 + (1.0 - litShare) * 0.02) * area * level * 0.9 * roles * farGain;
+  vec3 farE = mix(coolC, warmC, warm) * (litShare * 0.86 + (1.0 - litShare) * 0.02) * area * level * 0.9 * roles * farGain * mDay;
   float vWin = detailVisibleAt(winW, g_world) * detailVisibleAt(floorH * 0.5, g_world);
   float vRow = detailVisibleAt(floorH, g_world);
   float vZone = detailVisibleAt(winW * zoneW * 0.5, g_world) * detailVisibleAt(floorH * zoneF, g_world);
@@ -318,7 +369,7 @@ vec4 shopfront(vec3 w, vec3 n, float hue, float seed, float h0, float h1) {
   float posts = 1.0 - 0.6 * step(fract(u / 1.25 + hh), 0.08) * step(y, 0.85) * (door ? 0.0 : 1.0);
   float inside = (0.6 + 1.6 * strip + 0.7 * display) * shelves * posts;
   float far = 0.6 + 1.6 * 0.07 + 0.7 * 0.12;
-  return vec4(c * mix(far * 0.85, inside, vis), 1.0);
+  return vec4(c * mix(far * 0.85, inside, vis) * mix(1.0, 0.6, g_day), 1.0);
 }
 
 // Small lights on roofs: units, hatches and a lit helipad rim on the largest.
@@ -344,7 +395,7 @@ vec3 roofLights(vec3 w, float seed, float litShare, float warm, int look, float 
   vec2 sq = abs(fract(w.xz / 16.0) - 0.5);
   float spot = step(max(sq.x, sq.y), 0.25) * 4.0;
   body *= mix(1.0, spot, detailVisibleAt(9.0, g_world));
-  return col * mix(0.02, near * 2.2, vis) + body * far;
+  return (col * mix(0.02, near * 2.2, vis) + body * far * windowDayMean(g_sunEl)) * mix(1.0, 0.3, g_day);
 }
 
 void main() {
@@ -353,6 +404,7 @@ void main() {
   vec3 n = normalize(v_normal);
   vec3 nl = normalize(v_local);
   g_world = v_world;
+  sunHere(v_world);
   int kind = int(v_surf.x + 0.5);
   float litShare = v_surf.y / 255.0;
   float warm = v_surf.z / 255.0;
@@ -368,7 +420,7 @@ void main() {
   if (kind == 5) {
     // Neon strip: the building's hue, a slow breath on some.
     float breathe = 0.85 + 0.15 * sin(u_anim.x * 1.3 + v_info.x);
-    emis = neonColor(hue) * 3.2 * breathe;
+    emis = neonColor(hue) * 3.2 * breathe * mix(1.0, 0.5, g_day);
     albedo = vec3(0.02);
   } else if (kind == 7) {
     float fl = 0.75 + 0.25 * sin(u_anim.x * 11.0 + w.x) * sin(u_anim.x * 7.3 + w.z);
@@ -424,23 +476,38 @@ void main() {
     ivec2 c = ivec2(floor(f)) & 1023;
     vec2 q = fract(f) - vec2(0.5, 0.75);
     float lamp = step(hash2(c, 41u), 0.15) * step(length(q * vec2(16.0, 6.0)), 0.35) * step(floor(f.y), 0.5);
-    emis = vec3(1.0, 0.7, 0.35) * 3.0 * lamp;
+    emis = vec3(1.0, 0.7, 0.35) * 3.0 * lamp * (1.0 - g_day);
   } else if (wall < 0.5 && nl.y > 0.5 && kind != 4) {
     emis = roofLights(w, v_info.x, litShare, warm, look, hue);
   }
-  // Rain wets every surface: darker, and roofs hold puddles.
+  // Rain wets every surface: darker, and roofs hold puddles (by day the wet grey still reads as concrete).
   float wet = u_weather.y;
-  albedo *= 1.0 - 0.35 * wet;
+  albedo *= 1.0 - mix(0.35, 0.2, g_day) * wet;
+  // By day the walls show their own mid grey (the night's albedos are kept dark for the lights to carry the city);
+  // the lights left burning by day show less against it.
+  albedo *= mix(1.0, 6.0, g_day);
+  emis *= mix(1.0, 0.75, g_day);
   if (u_showLevels > 0.5) albedo = mix(albedo, levelTint(u_cellLevel), 0.6);
   float sun = sunVisibility(v_world, n, 1.0);
-  vec3 light = lightOn(n, sun, 1.0) + pointLights(v_world, n, 0.2);
+  float canyon = 1.0;
+  vec3 light = lightOn(n, sun, 1.0);
+  vec3 dusk = duskLight(n, v_world, w.y) * mix(0.3, 1.0, sun);
+  if (g_day > 0.0) {
+    canyon = wall > 0.5 ? dayCanyon(w.y, top) : 1.0;
+    light = mix(light, dayLightOn(n, v_world, sun) * canyon, g_day);
+  }
+  light += pointLights(v_world, n, 0.2) + dusk;
   vec3 lit = toDisplay(albedo * u_warmTint.rgb * light);
   // Glass and wet walls mirror the glowing haze a little (a cheap reflection of the sky over the city).
   vec3 toEye = normalize(u_eye - v_world);
   float fres = pow(1.0 - max(dot(n, toEye), 0.0), 4.0);
   // What a wall mirrors is the haze level with it and above it: dark over the roofs, so high and far walls stay dark
   // and the window light carries them.
-  lit += hazeAt(w.y + 250.0) * fres * (0.2 * glass + 0.15 * wet) * (1.0 - step(0.5, nl.y));
+  float side = 1.0 - step(0.5, nl.y);
+  lit += hazeAt(w.y + 250.0) * fres * (0.2 * glass + 0.15 * wet) * side;
+  // By day the glass mirrors the pale sky of the deck (lighter than the wall, more at a grazing view, less low in the
+  // canyon where it mirrors the walls across), at dusk the low sun on the facades turned toward it.
+  if (g_day > 0.0 || g_dusk > 0.0) lit += (vec3(0.66, 0.67, 0.71) * (0.6 + 0.4 * fres) * mix(1.0, canyon, 0.6) * g_day + dusk * 0.22) * glass * side;
   o_color = cityOut(lit, emis, v_world);
 }`;
 
@@ -611,6 +678,7 @@ vec4 streetCars(float alongLocal, float off, int face, int axis, int line, float
 void main() {
   ditherFade();
   g_world = v_world;
+  sunHere(v_world);
   vec3 up = localUp(v_world);
   int face = faceOf(v_world - u_upCenter.xyz);
   vec3 w = planeOf(v_world, face);
@@ -621,6 +689,8 @@ void main() {
   bool road = roadX || roadZ;
   bool walk = !road && (sx.x < sx.y + 4.0 || sz.x < sz.y + 4.0);
   vec3 albedo = road ? vec3(0.045, 0.045, 0.05) : walk ? vec3(0.11, 0.105, 0.1) : vec3(0.08, 0.08, 0.085);
+  // By day the paving shows its own grey (asphalt darker than the sidewalks), the markings and kerbs a worn white.
+  albedo *= mix(1.0, 5.0, g_day);
   float vis = detailVisibleAt(0.5, v_world);
   // Markings: centre lines and lane dashes on the avenues, crossings at the corners.
   float mark = 0.0;
@@ -637,7 +707,7 @@ void main() {
     float cross = step(sx.x, sx.y + 4.0) * step(sx.y + 0.8, sx.x);
     mark = max(mark, cross * step(fract(w.z / 1.2), 0.5) * step(d, sz.y - 0.5));
   }
-  albedo = mix(albedo, vec3(0.32, 0.3, 0.26), clamp(mark, 0.0, 1.0) * vis);
+  albedo = mix(albedo, mix(vec3(0.32, 0.3, 0.26), vec3(0.62, 0.6, 0.56), g_day), clamp(mark, 0.0, 1.0) * vis);
   // Traffic on the streets (not inside the crossings, where the lanes of both roads meet).
   vec3 carLight = vec3(0.0);
   float fwC = max(length(fwidth(w.xz)), 1e-3);
@@ -650,15 +720,22 @@ void main() {
   }
   // Kerb line between road and sidewalk.
   float kerb = (step(abs(sx.x - sx.y), 0.15) + step(abs(sz.x - sz.y), 0.15)) * vis;
-  albedo = mix(albedo, vec3(0.16), clamp(kerb, 0.0, 1.0));
+  albedo = mix(albedo, vec3(mix(0.16, 0.5, g_day)), clamp(kerb, 0.0, 1.0));
   // Puddles and wetness, from plane metres.
   float puddle = smoothstep(0.55, 0.72, pnoise(w.xz / 8.0, 127, 5u) * 0.7 + pnoise(w.xz / 2.0, 511, 6u) * 0.3);
   float wet = u_weather.y * (road || walk ? 0.55 + 0.45 * puddle : 0.4);
-  albedo *= 1.0 - 0.45 * wet;
+  albedo *= 1.0 - mix(0.45, 0.3, g_day) * wet;
+  // By day seen from far (the levels that draw the ground alone) the built city is a mottled grey, darker where it is
+  // dense (the roofs and canyons a pixel then averages).
+  float farDay = g_day * smoothstep(80.0, 400.0, distance(v_world, u_eye)) * step(u_cellLevel, 2.5);
+  if (farDay > 0.0) albedo = mix(albedo, vec3(0.3, 0.3, 0.32) * (0.75 + 0.5 * pnoise(w.xz / 700.0, 4095, 31u)) * (1.05 - 0.45 * smoothstep(0.2, 0.9, v_built)), farDay);
   if (u_showLevels > 0.5) albedo = mix(albedo, levelTint(u_cellLevel), 0.6);
   float sun = sunVisibility(v_world, up, 1.0);
   vec3 emisCars = carLight;
-  vec3 lit = toDisplay(albedo * u_warmTint.rgb * (lightOn(up, sun, 1.0) + pointLights(v_world, up, 0.0)));
+  vec3 light = lightOn(up, sun, 1.0);
+  // By day the street floor sees less of the sky inside the built city than in the open (the canyon).
+  if (g_day > 0.0) light = mix(light, dayLightOn(up, v_world, sun) * mix(1.0, 0.7, smoothstep(0.2, 0.8, v_built) * (1.0 - farDay)), g_day);
+  vec3 lit = toDisplay(albedo * u_warmTint.rgb * (light + pointLights(v_world, up, 0.0)));
   // Mirror of the haze on wet ground (lit part) and of the lights (emissive part: it is their light).
   vec3 toEye = normalize(u_eye - v_world);
   float fres = 0.04 + 0.96 * pow(1.0 - max(dot(toEye, up), 0.0), 5.0);
@@ -741,7 +818,12 @@ void main() {
                + trainC * trains * 3.0 * (0.2 + 0.8 * dens)
                + vec3(1.0, 0.6, 0.3) * av * 0.8 * (0.05 + 0.95 * d2) * segV * pool
                + vec3(0.72, 0.82, 1.0) * st * 0.3 * (0.05 + 0.95 * d2) * pool;
-    emis += lines * city * farL * (0.7 + 0.5 * wet);
+    // By day the street lamps are out (each at its own height of the sun: the mean share still burning), the trains
+    // and the cars' lights stay.
+    float lampsOn = 1.0 - clamp((g_sunEl - ${LAMP_ON_DEG.from.toFixed(4)}) / ${(LAMP_ON_DEG.to - LAMP_ON_DEG.from).toFixed(4)}, 0.0, 1.0);
+    vec3 trainL = trainC * trains * 3.0 * (0.2 + 0.8 * dens);
+    // (At night lampsOn is exactly 1 and this is lines as before.)
+    emis += ((lines - trainL * (1.0 - lampsOn)) * lampsOn + trainL * (1.0 - lampsOn)) * city * farL * (0.7 + 0.5 * wet);
     // The light map of the blocks between the streets (cell.ts): all of it on the levels without buildings, a share
     // on the coarse levels with buildings (the light of what they leave out), none near. The map is the light of a
     // block's own forms; seen from afar it is taken through a soft knee, so the mean of a district equals what its
@@ -766,7 +848,7 @@ void main() {
     // Lights in the yards and on the low roofs: one lit point in seven cells of 24 m, the mean once they blur.
     float hs = hash2(ivec2(floor(w.xz / 24.0)) & 4095, 91u);
     float spark = mix(1.0, step(0.857, hs) * 7.0, 1.0 - smoothstep(10.0, 30.0, px));
-    emis += lmL * spark * (1.0 - max(max(av, st), art)) * lm * farL;
+    emis += lmL * spark * (1.0 - max(max(av, st), art)) * lm * farL * windowDayMean(g_sunEl);
   }
   o_color = cityOut(lit, emis + emisCars, v_world);
 }`;
@@ -809,6 +891,7 @@ void main() {
   // whole 2 × 2 quad.
   float glyphPx = max(fwidth(v_uv.x * 7.0), fwidth(v_uv.y * 7.0));
   ditherFade();
+  sunHere(v_world);
   int code = int(v_glyph.x + 0.5);
   float hue = v_glyph.y;
   int style = int(v_glyph.z + 0.5);
@@ -846,6 +929,9 @@ void main() {
     emis = neon * 1.4 * flick * rim;
     lit = vec3(0.015, 0.015, 0.02);
   }
+  // By day the signs stay on but dimmer (screens less so), and a panel shows its dark grey face in the daylight.
+  emis *= mix(1.0, style == 1 ? 0.7 : 0.45, g_day);
+  lit = mix(lit, vec3(0.07, 0.07, 0.08), g_day * (style == 0 ? 0.0 : 1.0));
   o_color = cityOut(lit, emis, v_world);
 }`;
 
@@ -867,6 +953,8 @@ uniform vec4 u_anim;
 uniform vec3 u_cellOffset;
 uniform vec3 u_eye;
 uniform vec4 u_glow;
+uniform vec4 u_sun;
+${SUN_GLSL}
 in vec3 a_pos;
 in vec4 a_corner; // x, y the corner (±1), z the phase (0–1)
 in vec4 a_color;  // rgb, a kind (GLOW_KIND) / 255
@@ -935,6 +1023,12 @@ void main() {
   if (kind < 1.5) {
     float q = base / (mpp * 2.2);
     float keep = kind < 0.5 ? smoothstep(0.08, 0.25, q) : smoothstep(0.15, 0.4, q);
+    // Street lamps (over 0.4 m; the shops' lights are 0.35 m) burn only under their own height of the sun (the phase byte, sun.ts lampOn); the
+    // small lights of the shops stay on by day, dimmer. Warning lights burn day and night.
+    if (kind < 0.5) {
+      float e = sunElevation(c);
+      keep *= base > 0.4 ? lampOn(floor(a_corner.z * 127.0 + 0.5), e) : mix(1.0, 0.4, dayShare(e));
+    }
     v_gain *= keep;
     if (keep <= 0.0) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -960,6 +1054,7 @@ flat in float v_life;
 out vec4 o_color;
 void main() {
   ditherFade();
+  sunHere(v_world);
   int kind = int(v_color.a + 0.5);
   float t = u_anim.x;
   if (kind == 5) {
@@ -967,7 +1062,8 @@ void main() {
     float x = v_corner.x;
     float along = v_corner.y;
     float k = exp(-x * x * 4.0) * pow(1.0 - along, 1.6) * smoothstep(0.0, 0.015, along);
-    vec3 e = v_color.rgb * k * 0.16 * (0.6 + 0.8 * u_weather.z);
+    // By day a searchlight is lost in the daylight.
+    vec3 e = v_color.rgb * k * 0.16 * (0.6 + 0.8 * u_weather.z) * (1.0 - g_day);
     o_color = vec4(e * u_glow.x * fogKeep(v_world), 1.0);
     return;
   }
@@ -995,7 +1091,7 @@ void main() {
       k = fract(t * 0.75 + ph) < 0.18 ? 1.8 : 0.06;
     } else if (kind == 6) {
       // A drone's strobe over its steady light.
-      k = 0.5 + (fract(t * 1.1 + v_life * 7.0) < 0.08 ? 3.0 : 0.0);
+      k = (0.5 + (fract(t * 1.1 + v_life * 7.0) < 0.08 ? 3.0 : 0.0)) * mix(1.0, 0.5, g_day);
     } else if (kind == 2) {
       vec3 q = v_world - u_upCenter.xyz;
       k = 1.0 + 0.35 * sin(t * 9.0 + mod(q.x, 6.2832)) * sin(t * 6.1 + mod(q.z, 6.2832));
@@ -1116,6 +1212,7 @@ flat in float v_tail;
 out vec4 o_color;
 void main() {
   ditherFadeBand();
+  sunHere(v_world);
   vec3 emis = vec3(0.0);
   vec3 lit = vec3(0.0);
   vec3 neon = neonColor(v_look);
@@ -1133,8 +1230,8 @@ void main() {
     emis = neon * 2.5;
   } else {
     vec3 n = normalize(v_normal);
-    vec3 albedo = mix(vec3(0.05, 0.055, 0.065), vec3(0.18, 0.18, 0.2), step(0.7, fract(v_look * 0.61)));
-    lit = toDisplay(albedo * (lightOn(n, 1.0, 1.0) + pointLights(v_world, n, 0.3)));
+    vec3 albedo = mix(vec3(0.05, 0.055, 0.065), vec3(0.18, 0.18, 0.2), step(0.7, fract(v_look * 0.61))) * mix(1.0, 3.0, g_day);
+    lit = toDisplay(albedo * (mix(lightOn(n, 1.0, 1.0), dayLightOn(n, v_world, 1.0), g_day) + pointLights(v_world, n, 0.3)));
     vec3 toEye = normalize(u_eye - v_world);
     lit += u_cityFog.rgb * pow(1.0 - max(dot(n, toEye), 0.0), 3.0) * 0.6;
   }
@@ -1268,6 +1365,7 @@ vec3 skin(uint h) {
 }
 void main() {
   ditherFadeBand();
+  sunHere(v_world);
   uint h = uint(v_info.y);
   float part = v_info.x;
   vec3 neon = neonColor(float((h >> 2) & 255u));
@@ -1305,7 +1403,7 @@ void main() {
     // Hair or a cap: dark, now and then the coat's colour.
     albedo = ((h >> 14) & 3u) == 0u ? albedo : vec3(0.03, 0.025, 0.02) + 0.06 * float((h >> 14) & 1u);
   }
-  vec3 lit = toDisplay(albedo * (lightOn(n, 1.0, 1.0) + pointLights(v_world, n, 0.3) + 0.25));
+  vec3 lit = toDisplay(albedo * (mix(lightOn(n, 1.0, 1.0), dayLightOn(n, v_world, 1.0), g_day) + pointLights(v_world, n, 0.3) + 0.25));
   vec3 toEye = normalize(u_eye - v_world);
   lit += u_cityFog.rgb * pow(1.0 - max(dot(n, toEye), 0.0), 3.0) * 0.5;
   o_color = cityOut(lit, emis, v_world);
@@ -1350,12 +1448,15 @@ out vec4 o_color;
 // and the rim of the air show, and only a glow of the city's haze stays along the planet's limb.
 void main() {
   vec3 d = normalize(v_dir);
+  sunHere(u_eye);
   vec3 up = localUp(u_eye);
   float he = max(localHeight(u_eye), 0.0);
   float y = max(dot(d, up), 0.0);
   // The haze a ray along the ground would run through, as the city's materials see it (hazeFor).
   vec3 horizon = hazeAt(0.35 * min(he, 1500.0));
-  vec3 zenith = vec3(0.012, 0.012, 0.03);
+  // By day the deck's underside: a pale grey, a little darker overhead where the cloud is thickest; at dusk a
+  // grey-violet over the warm band.
+  vec3 zenith = mix(vec3(0.012, 0.012, 0.03), vec3(0.44, 0.44, 0.49), g_day) + vec3(0.1, 0.07, 0.14) * g_dusk * (1.0 - g_day);
   vec3 c = mix(horizon, zenith, smoothstep(0.0, 0.55, y));
   // A cloud deck at 1,500 m lit from below by the city: brighter where it is near (low over the horizon it merges).
   float t = max(1500.0 - he, 50.0) / max(y, 0.02);
@@ -1363,8 +1464,29 @@ void main() {
   vec2 q = dl.xz * t / 900.0 + vec2(u_anim.x * 0.004 + u_anim.y * 14.4, u_anim.x * 0.002 + u_anim.y * 7.2);
   float cl = vnoise(q, 71u) * 0.6 + vnoise(q * 2.3, 72u) * 0.3 + vnoise(q * 5.1, 73u) * 0.1;
   float cover = smoothstep(0.35, 0.75, cl + 0.25 * u_snow.w);
-  vec3 under = horizon * (1.2 + 0.6 * u_glow.y) * (0.65 + 0.35 * cl);
+  vec3 under = horizon * (1.2 + 0.6 * u_glow.y * (1.0 - g_day)) * (0.65 + 0.35 * cl);
+  // By day the deck's banks show as darker and lighter billows of grey (thick cloud darker), not one flat sheet.
+  if (g_day > 0.0) under = mix(under, mix(vec3(0.36, 0.36, 0.41), vec3(0.7, 0.7, 0.74), smoothstep(0.25, 0.85, 1.0 - cl + 0.15 * vnoise(q * 9.0, 74u))), g_day);
   c = mix(c, under, cover * smoothstep(0.02, 0.12, y) * (1.0 - smoothstep(0.6, 1.0, y) * 0.5));
+  // Dusk and dawn: the low sun under the deck's edge lights a band along the horizon toward it, and the underside of
+  // the clouds over that band from below, warm.
+  if (g_dusk > 0.0) {
+    vec3 sl = transpose(localFrame(u_eye)) * u_sun.xyz;
+    vec2 sh = sl.xz / max(length(sl.xz), 1e-4);
+    vec2 dh = dl.xz / max(length(dl.xz), 1e-4);
+    float toward = pow(max(dot(sh, dh), 0.0), 2.5);
+    // A narrow warm band at the horizon, a wider rose-grey skirt over it, the cloud undersides just over the band
+    // warm where they are thin; higher up the sky stays the grey-violet of the dusk.
+    // The band glows behind the far skyline: a little under the eye's level (on this small planet the true horizon
+    // lies 14° under it from 800 m, hidden by the city), fading out above and below, so the sky box under it stays the
+    // haze and not a flat warm backdrop.
+    float rr = u_upCenter.w / (u_upCenter.w + he);
+    float yb = dot(d, up) + 0.3 * sqrt(max(1.0 - rr * rr, 0.0));
+    float band = exp(-yb * yb / 0.006) + 0.22 * exp(-yb * yb / 0.04);
+    float glowK = g_dusk * smoothstep(-7.0, -1.0, g_sunEl) * toward;
+    c += vec3(1.0, 0.5, 0.24) * 0.85 * glowK * band;
+    c += vec3(0.75, 0.42, 0.34) * 0.3 * glowK * cover * smoothstep(0.02, 0.08, yb) * (1.0 - smoothstep(0.08, 0.3, yb)) * (1.2 - cl);
+  }
   // Above the deck: the box goes, the limb glow stays.
   float keep = 1.0 - smoothstep(1400.0, 2600.0, he);
   vec3 e = u_eye - u_upCenter.xyz;
@@ -1373,8 +1495,17 @@ void main() {
   float over = rmin - u_upCenter.w;
   // A thin limb: the city's light scattered in the lowest air, a bright line hugging the disc and a faint violet
   // shell above it.
+  // It is the night city's light: it shows where the limb itself lies in the night, wherever the eye is.
   float limb = b < 0.0 && over > 0.0 ? (1.0 - keep) : 0.0;
-  vec3 glowC = (vec3(0.5, 0.55, 1.0) * 0.35 * exp(-over / 450.0) + hazeAt(0.0) * 0.9 * exp(-over / 1800.0)) * limb;
+  float limbDay = limb > 0.0 ? dayShare(degrees(asin(clamp(dot(normalize(e - d * b), u_sun.xyz), -1.0, 1.0)))) : 1.0;
+  // (The haze of that night: the day terms set aside while it is taken.)
+  float dayEye = g_day;
+  float duskEye = g_dusk;
+  g_day = 0.0;
+  g_dusk = 0.0;
+  vec3 glowC = (vec3(0.5, 0.55, 1.0) * 0.35 * exp(-over / 450.0) + hazeAt(0.0) * 0.9 * exp(-over / 1800.0)) * limb * (1.0 - limbDay);
+  g_day = dayEye;
+  g_dusk = duskEye;
   o_color = vec4(c * keep + glowC, keep);
 }`;
 
@@ -1417,6 +1548,7 @@ float deckNoise(vec3 d, float k, uint s) {
 }
 void main() {
   vec3 d = normalize(v_dir);
+  sunHere(v_world);
   float k = u_upCenter.w / 2200.0;
   vec2 drift = vec2(u_anim.x * 0.0003 + u_anim.y * 1.08, 0.0);
   // Weather systems of some ten kilometres with their own banks of a few: from orbit a separate layer with breaks.
@@ -1429,6 +1561,16 @@ void main() {
   // edges of its breaks, where the light from below comes through.
   float edge = smoothstep(0.0, 0.35, cover) * (1.0 - smoothstep(0.35, 0.9, cover));
   vec3 c = vec3(0.018, 0.018, 0.03) + hazeAt(0.0) * (0.08 + 0.6 * edge) * (0.7 + 0.3 * u_glow.y);
+  // The sun's side: the tops lit from above, white-grey, thicker banks brighter, the thin edges of the breaks a
+  // little darker; across the terminator a soft band, warm where the sun grazes the tops (its light reaches the deck
+  // a few degrees after it has set on the ground under it). Kept under the bloom's threshold.
+  float mu = dot(d, u_sun.xyz);
+  float topLit = smoothstep(-0.1, 0.3, mu);
+  if (topLit > 0.0) {
+    vec3 top = mix(vec3(0.78, 0.44, 0.3), vec3(0.63, 0.64, 0.69), smoothstep(0.03, 0.35, mu)) * (0.3 + 0.7 * smoothstep(-0.06, 0.55, mu));
+    top *= 0.72 + 0.35 * smoothstep(0.3, 1.0, cover) - 0.15 * edge;
+    c = mix(c, top, topLit);
+  }
   // Lightning lights some of the clouds from inside.
   // A strike lights the clouds within a few kilometres of its point (u_flash.yzw), patchy.
   float fl = length(u_flash.yzw);
@@ -1464,11 +1606,11 @@ void main() {
     // Sub-pixel channels keep their light over the pixel instead of growing.
     bolt = vec3(0.85, 0.85, 1.0) * clamp(fl, 0.0, 1.0) * max(main, br) * min(1.0, 12.0 / wdt) * 10.0 * (0.35 + 0.65 * cover) * fadeIn;
   }
-  float a = cover * 0.85 * fadeIn;
+  float a = cover * mix(0.85, 0.95, topLit) * fadeIn;
   // Lit from below: the cloud lets through a share of the city's light under it, scattered (thick banks less than
   // thin ones), so over a bright centre the deck glows with it and over the dark belts it stays dark. With the
-  // premultiplied blend the alpha is what the cloud takes away from what is behind it.
-  float through = mix(0.42, 0.22, smoothstep(0.5, 1.0, cover));
+  // premultiplied blend the alpha is what the cloud takes away from what is behind it. A lit top hides more.
+  float through = mix(0.42, 0.22, smoothstep(0.5, 1.0, cover)) * mix(1.0, 0.4, topLit);
   o_color = vec4(c * a + bolt, a * (1.0 - through));
 }`;
 
@@ -1518,6 +1660,7 @@ in vec4 v_color;
 out vec4 o_color;
 void main() {
   vec3 n = normalize(v_normal);
+  sunHere(v_world);
   vec3 albedo = v_color.rgb;
   float e = v_color.a;
   // A thruster's mouth (alpha 254/255) burns with the thrust: a dim idle glow, bright at full thrust and boost.
@@ -1531,7 +1674,7 @@ void main() {
   vec3 amb = haze * (0.45 + 0.55 * clamp(-sky, 0.0, 1.0)) * 0.9 + vec3(0.05, 0.06, 0.1) * clamp(sky, 0.0, 1.0);
   // Facets in their own shades: the craft's own axes against the facet's normal.
   albedo *= 0.72 + 0.28 * abs(dot(n, normalize(u_craftRight * 0.6 + u_craftFwd * 0.8)));
-  vec3 lit = toDisplay(albedo * u_warmTint.rgb * (lightOn(n, 1.0, 1.0) + pointLights(v_world, n, 0.3))) + albedo * amb;
+  vec3 lit = toDisplay(albedo * u_warmTint.rgb * (mix(lightOn(n, 1.0, 1.0), dayLightOn(n, v_world, 1.0), g_day) + pointLights(v_world, n, 0.3))) + albedo * amb * (1.0 - 0.6 * g_day);
   // The rim: the glow of the city round it on the edges facing away from the eye.
   vec3 toEye = normalize(u_eye - v_world);
   float fres = pow(1.0 - max(dot(toEye, n), 0.0), 3.0);
@@ -1577,6 +1720,7 @@ in vec4 v_color;
 in vec3 v_world;
 out vec4 o_color;
 void main() {
+  sunHere(v_world);
   float across = 1.0 - smoothstep(0.0, 1.0, abs(v_plume.x));
   float along = pow(1.0 - v_plume.y, 1.6);
   // A white-hot core near the mouth, the neon colour further back, flickering a little.

@@ -13,10 +13,15 @@
 //   bloom=0: no bloom (bs strength, bt threshold, bk knee, br radius)
 //   fade=0: no dither fade (fadems, band)            reuse=0: shadow maps drawn anew every frame
 //   lights=0: no point lights                        levels=1: tint by quadtree level (key L)
+//   sun=<degrees>: the sun's angle from the start's zenith (0 noon over the start, 90 sunset, 112 the default night,
+//   270 sunrise)                                      day=<minutes>: one turn of the planet (default 24, 0 holds the sun)
 //   src=main: cells made on the main thread          cells, px: cell budget and tolerance in pixels; gpu: MB ceiling
 // Controls: W A S D fly along the view, E / Q up and down, Shift fast, drag looks, wheel speed; the speed follows the
-// height. F the descent, 1 orbit, 2 street, L levels, G glow, P pause, I features, H panel. Enter takes a flying car
-// (W / S thrust, A / D turn, arrows or E / Q climb, Shift boost, V another car) and gives it back.
+// height. F the descent, 1 orbit, 2 street, L levels, G glow, P pause (the sun too), T the sun a quarter turn on,
+// I features, H panel. Enter takes a flying car
+// (W / S thrust, A / D turn, arrows or E / Q climb, Shift boost, V another car; a drag turns the camera round the craft,
+// the wheel moves it nearer or farther, C puts it back) and gives it back. U turns the debug tools (panel, features,
+// levels) off and on together, M hides the menu of keys at the bottom.
 
 import { DEFAULT_WEATHER, definePalette } from 'wallhammer-web';
 import type { WeatherState } from 'wallhammer-web';
@@ -41,6 +46,8 @@ import { insideAny } from './solids.ts';
 import { WALKER_MATERIAL, CAR_MATERIAL, CITY_MATERIAL, CLOUD_MATERIAL, CRAFT_MATERIAL, DECK_M, GLOW_MATERIAL, GROUND_MATERIAL, PLUME_MATERIAL, SHIP_MATERIAL, SIGN_MATERIAL, SKY_MATERIAL } from './shaders.ts';
 import { carMeshFar, carMeshNear, lightningAt, shellMesh, shipsMesh, skyBoxMesh, walkerMeshFar, walkerMeshNear } from './traffic.ts';
 import { WALKER_FAR_M, WALKER_NEAR_M } from './crowds.ts';
+import { DAY_MINUTES, SUN_NIGHT_DEG, dayShare, lampOn, lampThresholdByte, sunCircle, sunDegAt, sunDirection, sunElevationDeg } from './sun.ts';
+import type { SunAnchor } from './sun.ts';
 
 type V3 = [number, number, number];
 const q = new URLSearchParams(location.hash.slice(1));
@@ -124,19 +131,21 @@ const crossZ = Math.round(tallest.z / (BLOCK_M * 4)) * BLOCK_M * 4 + BLOCK_M * 4
 const at = (X: number, h: number, Z: number): V3 => planeToWorld(FACE0, X, Math.max(h, 0.01), Z);
 const startDir = SHAPE.directionOf(at(tallest.x, 0.01, tallest.z));
 
-// --- Night ------------------------------------------------------------------------------------------------------------
-// One sun for the whole planet, fixed 112° from the zenith of the start: the half of the planet the camera starts over
-// and every preset lie in the night, the sun's side is a dim day the camera sees only from orbit, and between them the
-// limb toward the sun shows a band of dawn. (A planet "at night everywhere" would need a sun that is not a direction;
-// a sun this far round keeps the engine's sky, atmosphere and light colours as they are.)
-const SUN_FROM_ZENITH_DEG = 112;
-const sunDir: V3 = (() => {
-  const t = Math.abs(startDir[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-  const s: V3 = [startDir[1] * t[2]! - startDir[2] * t[1]!, startDir[2] * t[0]! - startDir[0] * t[2]!, startDir[0] * t[1]! - startDir[1] * t[0]!];
-  const l = Math.hypot(...s);
-  const a = (SUN_FROM_ZENITH_DEG * Math.PI) / 180;
-  return [startDir[0] * Math.cos(a) + (s[0] / l) * Math.sin(a), startDir[1] * Math.cos(a) + (s[1] / l) * Math.sin(a), startDir[2] * Math.cos(a) + (s[2] / l) * Math.sin(a)];
-})();
+// --- The sun ---------------------------------------------------------------------------------------------------------
+// One sun for the whole planet that goes round it (sun.ts): it moves on a great circle through the start's zenith, its
+// angle from that zenith turning once in `day` minutes of the animation clock (P stops it with the rest; `day=0` holds
+// it). At load it stands 112° from the start's zenith, as the release's fixed sun did: the start and the night presets
+// near it lie in the night, 22° or more under the sun's horizon, and the day terms of every material are then exactly
+// zero (orbit and high, which see much of the planet, take a sun of their own that keeps their discs night). Each
+// material takes the sun of the place it shades (`u_sun`): the lit side of the planet is an overcast day,
+// a soft band of dusk between them. The engine's own light (`env.observer`) follows the sun of the place under the
+// camera, in steps of a quarter degree so a kept shadow map is drawn again about once a second, not every frame.
+const dayMinutes = num('day', DAY_MINUTES, 0, 24 * 60);
+const startSunDeg = num('sun', SUN_NIGHT_DEG, -3600, 3600);
+let sunAnchor: SunAnchor = { deg: startSunDeg, clockS: 0 };
+const sunDegNow = (): number => sunDegAt(sunAnchor, env.time.time, dayMinutes);
+/** Puts the sun at an angle from the start's zenith, from the clock's present moment on. */
+const setSun = (deg: number): void => void (sunAnchor = { deg, clockS: env.time.time });
 
 // --- Engine ----------------------------------------------------------------------------------------------------------
 /** Thickness of the air shell: thin, so the limb shows a lit rim and not a haze over half the disc. */
@@ -266,6 +275,10 @@ let craft: CraftState | null = null;
 let driving = false;
 let chase: V3 | null = null;
 let lastDriveMs = 0;
+/** The chase camera's turn round the craft (radians: to the side, up) and its boom's length factor: a drag and the
+ * wheel set them while driving, C puts the camera back behind the craft. */
+const orbit = { yaw: 0, pitch: 0, zoom: 1 };
+const resetOrbit = (): void => void ((orbit.yaw = 0), (orbit.pitch = 0), (orbit.zoom = 1));
 const held = new Set<string>();
 window.addEventListener('keydown', (e) => void held.add(e.code));
 window.addEventListener('keyup', (e) => void held.delete(e.code));
@@ -327,6 +340,7 @@ function setDriving(on: boolean, fromLane = false): void {
   }
   chase = null;
   lastDriveMs = 0;
+  resetOrbit();
 }
 /** One frame of the craft and of the chase camera. */
 function drive(now: number): void {
@@ -337,7 +351,20 @@ function drive(now: number): void {
   const up = SHAPE.directionOf(c.pos);
   const back = 13 + Math.abs(c.speed) * 0.03;
   const lift = 4 + Math.abs(c.speed) * 0.012;
-  const target: V3 = [c.pos[0] - c.fwd[0] * back + up[0] * lift, c.pos[1] - c.fwd[1] * back + up[1] * lift, c.pos[2] - c.fwd[2] * back + up[2] * lift];
+  // The boom: behind and above the craft, turned round the craft's up by the orbit's yaw and raised by its pitch.
+  const boom = Math.hypot(back, lift) * orbit.zoom;
+  const rise = Math.max(-0.35, Math.min(1.45, Math.atan2(lift, back) + orbit.pitch));
+  const cy = Math.cos(orbit.yaw);
+  const sy = Math.sin(orbit.yaw);
+  // up × (−fwd): the horizontal direction a quarter turn from "behind".
+  const side: V3 = [-(up[1] * c.fwd[2] - up[2] * c.fwd[1]), -(up[2] * c.fwd[0] - up[0] * c.fwd[2]), -(up[0] * c.fwd[1] - up[1] * c.fwd[0])];
+  const hz = Math.cos(rise) * boom;
+  const vt = Math.sin(rise) * boom;
+  const target: V3 = [
+    c.pos[0] + (-c.fwd[0] * cy + side[0] * sy) * hz + up[0] * vt,
+    c.pos[1] + (-c.fwd[1] * cy + side[1] * sy) * hz + up[1] * vt,
+    c.pos[2] + (-c.fwd[2] * cy + side[2] * sy) * hz + up[2] * vt,
+  ];
   // The boom sweeps outward from the craft and stops before the first sample inside a building (or under the
   // street): no wall stands between the camera and the craft. The smoothed camera keeps to that clear segment: when
   // its own place, or the way from the craft to it, is not clear, it jumps to the clear end.
@@ -363,7 +390,9 @@ function drive(now: number): void {
   rig.velocity[0] = c.fwd[0] * c.speed;
   rig.velocity[1] = c.fwd[1] * c.speed;
   rig.velocity[2] = c.fwd[2] * c.speed;
-  rig.lookAt([c.pos[0] + c.fwd[0] * 25 + up[0] * 1.5, c.pos[1] + c.fwd[1] * 25 + up[1] * 1.5, c.pos[2] + c.fwd[2] * 25 + up[2] * 1.5]);
+  // From behind the camera looks ahead of the craft; turned to the side or the front it looks at the craft.
+  const ahead = 25 * Math.max(0, cy) * Math.max(0, Math.cos(orbit.pitch));
+  rig.lookAt([c.pos[0] + c.fwd[0] * ahead + up[0] * 1.5, c.pos[1] + c.fwd[1] * ahead + up[1] * 1.5, c.pos[2] + c.fwd[2] * ahead + up[2] * 1.5]);
   rig.roll = c.bank * 0.5;
 }
 const hud = document.querySelector<HTMLDivElement>('#hud') ?? document.createElement('div');
@@ -376,6 +405,9 @@ engine.animateWhile(() => env.time.playing || flight !== null || driving);
 // of, while the eye is low. The set is filled again when the eye enters another block or the render origin moves
 // (lights live in render space). The loop covers at most (2·2 + 1)² blocks round the eye, across a seam too.
 let lightsKey = '';
+/** The near lights that follow the sun: street lamps by their own threshold (as their glow points), shop lights dimmer
+ * by day; with their intensity at night and the direction of their place. */
+let sunLamps: { light: PointLight; night: number; dir: V3; threshold: number | null }[] = [];
 const LIGHT_BLOCKS = 2;
 const LIGHTS_BELOW_M = 600;
 function refreshLights(eye: WorldPos): void {
@@ -388,6 +420,7 @@ function refreshLights(eye: WorldPos): void {
   if (key === lightsKey) return;
   lightsKey = key;
   lights.clear();
+  sunLamps = [];
   if (!lightsOn || key === 'high') return;
   const out: PointLight[] = [];
   const p: V3 = [0, 0, 0];
@@ -415,11 +448,23 @@ function refreshLights(eye: WorldPos): void {
       const pl = plan(f, i, j);
       const ox = i * BLOCK_M;
       const oz = j * BLOCK_M;
-      for (const l of pl.lamps) out.push({ position: put(ox + l.x, l.y, oz + l.z), color: [l.r, l.g, l.b], radius: l.radius, intensity: l.kind === 0 ? 1.6 : 1.1, flicker: l.kind === 1 ? 0.15 : 0 });
+      pl.lamps.forEach((l, index) => {
+        const light: PointLight = { position: put(ox + l.x, l.y, oz + l.z), color: [l.r, l.g, l.b], radius: l.radius, intensity: l.kind === 0 ? 1.6 : 1.1, flicker: l.kind === 1 ? 0.15 : 0 };
+        out.push(light);
+        sunLamps.push({ light, night: light.intensity, dir: blockDirection(f, i + l.x / BLOCK_M, j + l.z / BLOCK_M), threshold: l.kind === 0 ? lampThresholdByte(seed, f, i, j, index) : null });
+      });
       for (const b of pl.buildings) for (const fl of b.flames) out.push({ position: put(ox + fl[0], fl[1] + fl[3], oz + fl[2]), color: [1, 0.5, 0.18], radius: 60, intensity: 2, flicker: 0.6 });
     }
   }
   lights.addAll(out);
+}
+
+/** The near lamps' intensities by the sun of their place (the same rule their glow points follow in the shader). */
+function lampsBySun(sunDir: V3): void {
+  for (const s of sunLamps) {
+    const e = sunElevationDeg(s.dir, sunDir);
+    s.light.intensity = s.night * (s.threshold !== null ? lampOn(s.threshold, e) : 1 - 0.6 * dayShare(e));
+  }
 }
 
 // --- The descent -----------------------------------------------------------------------------------------------------
@@ -460,6 +505,22 @@ function applyWeather(): void {
   env.weather = { ...DEFAULT_WEATHER, ...(WEATHER[weatherName] ?? {}), ...(raining ? {} : { precipitation: 0 }) };
 }
 const input = bindFreeInput(engine.canvas, rig, { onChange: () => engine.invalidate() });
+// While driving, a drag turns the chase camera round the craft and the wheel moves it nearer or farther (the free
+// camera's own drag is overruled by the chase camera every frame).
+let orbitDrag = false;
+engine.canvas.addEventListener('pointerdown', () => void (orbitDrag = true));
+window.addEventListener('pointerup', () => void (orbitDrag = false));
+window.addEventListener('pointermove', (e) => {
+  if (!driving || !orbitDrag || scripted) return;
+  orbit.yaw = (orbit.yaw - e.movementX * 0.006) % (Math.PI * 2);
+  orbit.pitch = Math.max(-0.6, Math.min(1.2, orbit.pitch + e.movementY * 0.005));
+  engine.invalidate();
+});
+engine.canvas.addEventListener('wheel', (e) => {
+  if (!driving || scripted) return;
+  orbit.zoom = Math.max(0.5, Math.min(4, orbit.zoom * Math.exp(e.deltaY * 0.001)));
+  engine.invalidate();
+}, { passive: true });
 let scripted = false;
 function ticketPixels(): number {
   const se = config.screenError!;
@@ -467,6 +528,7 @@ function ticketPixels(): number {
 }
 renderer.beforeFrame.unshift(() => {
   const now = performance.now();
+  if (scripted) help?.classList.add('hidden');
   if (pendingFlight && world.settled && !world.busy) {
     pendingFlight = false;
     flight = newFlight();
@@ -482,7 +544,11 @@ renderer.beforeFrame.unshift(() => {
   } else if (!scripted) input.step();
   const p = rig.position;
   const eyeW: V3 = [p[0], p[1], p[2]];
-  env.observer = { up: SHAPE.directionOf(eyeW), sunDir };
+  const sunDeg = sunDegNow();
+  const sunDir = sunDirection(startDir, sunDeg);
+  const eyeUp = SHAPE.directionOf(eyeW);
+  env.observer = { up: eyeUp, sunDir: sunDirection(startDir, Math.round(sunDeg * 4) / 4) };
+  const eyeDay = dayShare(sunElevationDeg(eyeUp, sunDir));
   world.setFocus(eyeW);
   rig.origin = [world.origin[0], world.origin[1], world.origin[2]];
   world.setEye(eyeW);
@@ -496,6 +562,7 @@ renderer.beforeFrame.unshift(() => {
   const o = world.origin;
   const eye: V3 = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
   refreshLights(eyeW);
+  lampsBySun(sunDir);
   // The craft's landing light: re-placed every frame under its nose (the set is cleared when the block changes).
   lights.remove(landingLight);
   if (driving && craft && lightsOn) {
@@ -520,6 +587,8 @@ renderer.beforeFrame.unshift(() => {
     // Every other animation takes the clock in whole hours and the rest (split in double here, so phases stay exact).
     u_anim: { vec4: [t - Math.floor(t / 3600) * 3600, Math.floor(t / 3600), 0, 0] as [number, number, number, number] },
     u_flash: { vec4: flashUniform(bolt, eyeW) },
+    // The true sun (also under the horizon) and the day at the eye: every material lights its own place by it.
+    u_sun: { vec4: [sunDir[0], sunDir[1], sunDir[2], eyeDay] as [number, number, number, number] },
   };
   ships.uniforms = uniforms;
   world.uniforms = uniforms;
@@ -576,6 +645,8 @@ interface ViewSpec {
   overlay?: boolean;
   /** Seconds of the animation clock (signs, screens, cars): pictures meant to be identical give the same value. */
   time?: number;
+  /** The sun's angle from the start's zenith (degrees); without it `setView` puts the sun where the page started it. */
+  sun?: number;
 }
 /** A street of low houses with shops: the first block of low houses east of the tallest tower. */
 function lowStreet(): { x: number; z: number } {
@@ -612,12 +683,30 @@ function roundFrom(angleRad: number, h: number): V3 {
   return [(d[0] * c + (t[0] / l) * s) * r, (d[1] * c + (t[1] / l) * s) * r, (d[2] * c + (t[2] / l) * s) * r];
 }
 const limbH = 9000;
+/** A point `m` metres from the start along the ground away from the sun (on the sun's circle), raised by `h`: the
+ * views that look toward the low sun stand there. */
+function awayFromSun(m: number, h: number): V3 {
+  const { up, side } = sunCircle(startDir);
+  const a = -m / RADIUS_M;
+  const r = RADIUS_M + h;
+  return [(up[0] * Math.cos(a) + side[0] * Math.sin(a)) * r, (up[1] * Math.cos(a) + side[1] * Math.sin(a)) * r, (up[2] * Math.cos(a) + side[2] * Math.sin(a)) * r];
+}
+/** The sun of the day views (high in an overcast sky), of dusk (5° over the start's horizon: on a planet of 25 km the
+ * sun's height changes by 2.3° a kilometre, so the dusk view's eye 3 km back has it 2° under) and of the terminator. */
+const SUN_DAY_DEG = 25;
+const SUN_DUSK_DEG = 85;
+const SUN_EDGE_DEG = 84;
+/** The suns of the two views from space that the release drew as a night planet: from orbit the start's night in the
+ * middle and the sun just past the upper limb (at 112° the lit cloud tops crept over that limb); from 50 km, whose eye
+ * stands 34° from the start toward the sun's side, the sun behind the planet, so the whole disc it sees is night. */
+const SUN_ORBIT_DEG = 131;
+const SUN_HIGH_DEG = 180;
 const PRESETS: ViewSpec[] = [
   // The whole disc, the start's night side in the middle, the dawn on one rim.
-  { name: 'orbit', position: roundFrom(0.35, ORBIT_M), target: [0, 0, 0], time: 12 },
+  { name: 'orbit', position: roundFrom(0.35, ORBIT_M), target: [0, 0, 0], time: 12, sun: SUN_ORBIT_DEG },
   // Low over the night side, looking along the limb toward the sun's side.
   { name: 'limb', position: roundFrom(-0.2, limbH), target: roundFrom(-0.2 + Math.acos(RADIUS_M / (RADIUS_M + limbH)) + 0.15, 0), time: 12 },
-  { name: 'high', position: roundFrom(-0.6, 50_000), target: roundFrom(0, 0), time: 12 },
+  { name: 'high', position: roundFrom(-0.6, 50_000), target: roundFrom(0, 0), time: 12, sun: SUN_HIGH_DEG },
   { name: 'skyline', position: at(tallest.x + 4000, 5000, tallest.z + 4000), target: at(tallest.x, 200, tallest.z), time: 12 },
   { name: 'above', position: at(tallest.x + 900, 1500, tallest.z + 900), target: at(tallest.x, 300, tallest.z), time: 12 },
   { name: 'between', position: at(avenueX - 2, 200, tallest.z + 420), target: at(avenueX - 2, 260, tallest.z - 400), time: 12 },
@@ -627,6 +716,13 @@ const PRESETS: ViewSpec[] = [
   { name: 'shops', position: at(low.x, 1.7, low.z), target: at(low.x, 1.7, low.z - 100), pitchDeg: -3, time: 12 },
   signClose(),
   { name: 'up', position: at(corner.x, 1.7, corner.z), target: at(tallest.x, tallest.top * 0.75, tallest.z), time: 12 },
+  // The day: the same street and the same towers from 1.5 km under an overcast sky.
+  { name: 'day-street', position: at(avenueX + 3, 1.7, tallest.z + 260), target: at(avenueX + 3, 1.7, tallest.z - 200), pitchDeg: -4, time: 12, sun: SUN_DAY_DEG },
+  { name: 'day-above', position: at(tallest.x + 900, 1500, tallest.z + 900), target: at(tallest.x, 300, tallest.z), time: 12, sun: SUN_DAY_DEG },
+  // Dusk: the skyline from 3 km on the side away from the sun, looking toward it as it sets under the deck's edge.
+  { name: 'dusk-skyline', position: awayFromSun(3000, 800), target: at(tallest.x, 260, tallest.z), time: 12, sun: SUN_DUSK_DEG },
+  // From orbit straight over the start with the sun 6° over its horizon: the terminator across the disc.
+  { name: 'terminator', position: awayFromSun(0, ORBIT_M), target: [0, 0, 0], time: 12, sun: SUN_EDGE_DEG },
 ];
 function applyView(v: ViewSpec): void {
   if (v.position) rig.setState({ position: v.position });
@@ -642,6 +738,8 @@ function applyView(v: ViewSpec): void {
   const hz = num('z', NaN);
   const r = Math.hypot(hx, hy, hz);
   if (named) applyView(named);
+  // A view of the hash with its own sun (the day and dusk views) starts there, unless the hash names the sun.
+  if (named?.sun !== undefined && !q.has('sun')) sunAnchor = { deg: named.sun, clockS: 0 };
   else if (Number.isFinite(r) && r >= RADIUS_M + 1 && r <= RADIUS_M + 300_000) rig.setState({ position: [hx, hy, hz], yawDeg: num('yaw', 0, -720, 720), pitchDeg: num('pitch', 0, -90, 90) });
   else applyView(PRESETS.find((p) => p.name === 'street')!);
 }
@@ -663,7 +761,7 @@ const FEATURES = [
   '* RendererOptions.bloom         half-float target, glow of what passes the threshold',
   '* kept shadow maps              shadows: { reuse }',
   '  radialUp, depth reversed      the planet\'s up in every material; a metre and the whole planet in one view',
-  '  atmosphere (atmosphereFor)    stars, the lit limb, env.observer for the sun of a sphere',
+  '  atmosphere (atmosphereFor)    stars, the lit limb, env.observer: a sun that goes round the planet (T)',
   '  instance archetypes + LODs    flying cars, people (near and far mesh)',
   '  PointLightSet                 street lamps and flames near the eye',
   '  FreeRig + bindFreeInput       free flight, speed by height; viewerTickets for the streaming',
@@ -675,13 +773,38 @@ const FEATURES = [
 const overlay = document.querySelector<HTMLPreElement>('#overlay')!;
 const info = document.querySelector<HTMLPreElement>('#info');
 if (info) info.textContent = FEATURES;
+const help = document.querySelector<HTMLPreElement>('#help');
+/** The debug tools: the panel (H), the features list (I), the levels tint (L). U turns all of them off, or back on. */
+function debugToolsOn(): boolean {
+  return !overlay.classList.contains('hidden') || !(info?.classList.contains('hidden') ?? true) || showLevels;
+}
+function setDebugTools(on: boolean): void {
+  overlay.classList.toggle('hidden', !on);
+  info?.classList.toggle('hidden', !on);
+  if (!on) showLevels = false;
+}
+const mark = (on: boolean): string => (on ? 'on ' : 'off');
+function helpText(): string {
+  return [
+    driving
+      ? 'CRAFT   W/S thrust · A/D turn · E/Q or ↑/↓ climb · Shift boost · drag: camera round the craft · wheel: nearer/farther · C camera back · V another craft · Enter leave'
+      : 'FLIGHT  WASD fly · E/Q up/down · Shift fast · drag look · wheel speed · Enter take a craft · F descent from orbit · 1 orbit · 2 street',
+    `SUN     T quarter turn · now ${fmt(sunDegNow(), 0)}° from the start's zenith (0 noon, 90 sunset, 270 sunrise) · ${dayMinutes > 0 ? `a turn in ${fmt(dayMinutes, 0)} min${env.time.playing ? '' : ', held by P'}` : 'held (#day=0)'}`,
+    `DEBUG   U all tools ${mark(debugToolsOn())} · H panel ${mark(!overlay.classList.contains('hidden'))} · I engine features ${mark(!(info?.classList.contains('hidden') ?? true))} · L cell levels ${mark(showLevels)} · G glow ${mark(glowGain > 0)} · P pause ${mark(!env.time.playing)} · M this menu`,
+  ].join('\n');
+}
 const KEYS: Record<string, () => void> = {
+  KeyU: () => setDebugTools(!debugToolsOn()),
+  KeyM: () => void help?.classList.toggle('hidden'),
+  KeyC: () => resetOrbit(),
   KeyL: () => void (showLevels = !showLevels),
   KeyH: () => void overlay.classList.toggle('hidden'),
   KeyI: () => void info?.classList.toggle('hidden'),
   KeyG: () => void (glowGain = glowGain > 0 ? 0 : 1),
   // Pause stops the animation clock (signs, screens, cars, rain); the loop then rests until something moves.
   KeyP: () => env.time.toggle(),
+  // The sun a quarter turn on (its run goes on from there).
+  KeyT: () => setSun(sunDegNow() + 90),
   KeyF: () => void (driving ? undefined : (flight = flight ? null : newFlight())),
   Enter: () => ((scriptedInput = null), setDriving(!driving)),
   KeyV: () => {
@@ -716,10 +839,11 @@ function overlayText(): string {
     `memory gpu ${mb(gm.total)} (cells ${mb(s.gpuBytes)})  cpu ${mb(s.cpuBytes)}   upload ${s.uploadMsAvg.toFixed(2)} ms/cell   ${s.settled ? 'settled' : 'streaming…'}`,
     `frame  ${r.cpuMs.toFixed(1)} ms cpu  ${engine.loop.fps ? `${engine.loop.fps.toFixed(0)} fps` : 'idle'}   ${r.drawCalls} draws  ${fmt(r.triangles)} tris  (cells ${s.drawCalls} draws, ${fmt(s.instances)} cars)`,
     `lights ${lights.count} of ${lights.lights.length} near   glow ×${fmt(glowGain, 2)}   bloom ${bloomState()}   w ${weatherName}${env.time.playing ? '' : '   paused'}`,
+    `sun    ${fmt(sunDegNow(), 1)}° from the start's zenith   ${fmt(sunElevationDeg(SHAPE.directionOf(rig.position), sunDirection(startDir, sunDegNow())), 1)}° over the horizon here   ${dayMinutes > 0 ? `day ${fmt(dayMinutes)} min` : 'held'}`,
     ...(f ? [`fade   ${fmt(fadeOptions.durationMs)} ms, band ${fmt(fadeOptions.bandShare * 100)} %   in ${f.incoming}  out ${f.outgoing}${world.fading ? '  fading' : ''}`] : []),
     driving
-      ? 'craft: W/S thrust · A/D turn · ↑/↓ or E/Q climb · Shift boost · V another car · Enter leave'
-      : 'WASD fly · E/Q up/down · Shift fast · drag look · wheel speed · Enter take a car · F descent · 1 orbit · 2 street · L levels · G glow · P pause · I features · H hide',
+      ? 'craft: W/S thrust · A/D turn · ↑/↓ or E/Q climb · Shift boost · drag/wheel camera · C camera back · V another car · Enter leave'
+      : 'WASD fly · E/Q up/down · Shift fast · drag look · wheel speed · Enter take a car · F descent · 1 orbit · 2 street · T sun · L levels · G glow · P pause · I features · H hide · U all debug tools · M menu',
   ].join('\n');
 }
 /** The hash of the view: the page's own keys, with every other key of the hash kept as it came. */
@@ -742,11 +866,19 @@ function viewHash(): string {
   else h.delete('glow');
   if (showLevels) h.set('levels', '1');
   else h.delete('levels');
+  // The sun as it stands now (a reload starts it there); left out while it is where the page starts by default.
+  const sd = Math.round(sunDegNow() * 10) / 10;
+  if (sd !== SUN_NIGHT_DEG || q.has('sun')) h.set('sun', String(sd));
+  else h.delete('sun');
   return h.toString();
 }
 let lastHash = '';
 setInterval(() => {
   if (!overlay.classList.contains('hidden')) overlay.textContent = overlayText();
+  if (help) {
+    if (scripted) help.classList.add('hidden');
+    else if (!help.classList.contains('hidden')) help.textContent = helpText();
+  }
   if (driving && craft) {
     const h = SHAPE.altitude(craft.pos);
     hud.textContent = `${fmt(Math.abs(craft.speed) * 3.6)} km/h   height ${fmt(h)} m   heading ${fmt(craftHeadingDeg(craft))}°   climb ${fmt(craft.vUp, 1)} m/s${craftInput().boost ? '   BOOST' : ''}`;
@@ -787,6 +919,8 @@ async function settle(limit = 8000): Promise<boolean> {
     applyView(named ? { ...named, ...v } : v);
     if (v.hour !== undefined) env.day.set(v.hour);
     if (v.time !== undefined) (env.time.pause(), env.time.set(v.time));
+    // The sun of the view, or where the page started it (the night presets near the start: the release's night).
+    setSun((named ? { ...named, ...v } : v).sun ?? startSunDeg);
     showLevels = v.levels ?? false;
     overlay.classList.toggle('hidden', !v.overlay);
     info?.classList.toggle('hidden', true);
@@ -843,6 +977,18 @@ async function settle(limit = 8000): Promise<boolean> {
   },
   isSettled: pictureReady,
   setTime: (s: number) => (env.time.pause(), env.time.set(s), engine.renderNow()),
+  /** The sun at an angle from the start's zenith (0 noon over the start, 90 sunset, 112 the default night, 270 sunrise);
+   * it turns on from there while the clock runs. */
+  setSun: (deg: number): void => {
+    if (typeof deg !== 'number' || !Number.isFinite(deg)) throw new RangeError('setSun: degrees must be a finite number');
+    setSun(deg);
+    engine.renderNow();
+  },
+  sun: () => {
+    const deg = sunDegNow();
+    const dir = sunDirection(startDir, deg);
+    return { deg, dir, elevationHereDeg: sunElevationDeg(SHAPE.directionOf(rig.position), dir), dayMinutes, startDeg: startSunDeg };
+  },
   setTick: (): void => {},
   setWeather: (name: string) => ((weatherName = weatherKnown(name) ? name : weatherName), applyWeather(), engine.renderNow()),
   stats: () => ({ ...renderer.lastStats, renderer: engine.device.name, seed, heightM: height(), gpu: engine.device.memory(), streaming: world.stats(), lights: { selected: lights.count, near: lights.lights.length }, bloom: { asked: BLOOM.asked, pass: renderer.bloom?.stats() ?? null }, deckM: DECK_M }),

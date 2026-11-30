@@ -31,6 +31,8 @@
 //      edge have one owner and end at gates at the 8 corners; the craft flies a lane across a seam;
 //  17. the people keep to the pavements, plazas and park paths (never a roadway or a building), walk at a person's
 //      pace, are denser in bright districts, and the cells' bounds hold them.
+//  18. the sun's angle is a pure, periodic function of the clock; its default is the release's night exactly; the
+//      street lamps' and windows' thresholds are deterministic and cover the dusk band
 
 import { CUBE_FACE_AXES, cellId, cubeFaceCoords, cubeFaceOf, cubeWarp } from 'wallhammer-web/gen-core';
 import { LOOP_M, lineKey, loopAlong } from '../src/lanes.ts';
@@ -46,6 +48,7 @@ import type { CraftState } from '../src/craft.ts';
 import { blockSolids, insideAny, solidsNear } from '../src/solids.ts';
 import { BEAM_TILT, CAR_BLOB_M, DRONE_LIGHT_M, GLOW_GROW_M, GLOW_KIND } from '../src/geometry.ts';
 import { BLOCKS_PER_FACE, RADIUS_M, SHAPE, SINK_M, blockDirection, planeToWorld } from '../src/layout.ts';
+import { DAY_MINUTES, LAMP_ON_DEG, SUN_NIGHT_DEG, WINDOW_KEEP_SHARE, WINDOW_OFF_DEG, dayShare, duskShare, lampOn, lampThresholdByte, lampThresholdDeg, sunDegAt, sunDirection, sunElevationDeg, windowDay, windowDayMean } from '../src/sun.ts';
 
 const si = process.argv.indexOf('--seed');
 const seed = si >= 0 ? Number(process.argv[si + 1]) : 7;
@@ -988,6 +991,90 @@ const centre = strongestCentre(seed, 4);
   }
   if (people === 0 || instances === 0) fail('people: none');
   console.log(`people: ${people} in ${blocks} blocks (${standing} standing), all on the pavements, the plazas and the park paths, none on a roadway or in a building; ${mean(bright).toFixed(1)} a block in bright districts, ${mean(dim).toFixed(1)} in dim ones; 64 leaf cells round the middle carry ${instances} (at most ${most} a cell), all within their bounds`);
+}
+
+// 18: the sun. Its angle is a pure function of the anchor, the clock and the length of a day: the same input gives the
+// same angle, one day brings it back, `day=0` holds it, and it wraps into 0–360. Its direction at the default angle is
+// the release's fixed sun (the same formula, here for several starts). The street lamps' thresholds are deterministic,
+// spread over the whole dusk band (every tenth of it used), none burns in full day and all burn in the night; the
+// windows' day factors cover their band, a share stays lit, and their mean is exactly 1 at night. At the default angle
+// the start lies 22° under the sun's horizon, where every day term of the materials is exactly zero.
+{
+  const anchor = { deg: SUN_NIGHT_DEG, clockS: 12 };
+  const a1 = sunDegAt(anchor, 345.5, DAY_MINUTES);
+  if (a1 !== sunDegAt({ ...anchor }, 345.5, DAY_MINUTES)) fail('sun: the same clock gives another angle');
+  if (Math.abs(sunDegAt(anchor, 12 + DAY_MINUTES * 60, DAY_MINUTES) - SUN_NIGHT_DEG) > 1e-9) fail('sun: one day does not bring it back');
+  if (sunDegAt(anchor, 12, DAY_MINUTES) !== SUN_NIGHT_DEG) fail('sun: at its anchor it is not where it was put');
+  if (sunDegAt(anchor, 9999, 0) !== SUN_NIGHT_DEG) fail('sun: day=0 does not hold it');
+  if (Math.abs(sunDegAt(anchor, 12 + (DAY_MINUTES * 60) / 4, DAY_MINUTES) - (SUN_NIGHT_DEG + 90)) > 1e-9) fail('sun: a quarter day is not a quarter turn');
+  for (const deg of [-725, -1, 0, 359.9, 360, 1000]) {
+    const d = sunDegAt({ deg, clockS: 0 }, 0, DAY_MINUTES);
+    if (!(d >= 0 && d < 360)) fail(`sun: ${deg}° wraps to ${d}`);
+  }
+  let worstDir = 0;
+  let worstEl = 0;
+  for (const f of [0, 2, 4, 5]) {
+    const start = blockDirection(f, BLOCKS_PER_FACE * 0.37, BLOCKS_PER_FACE * 0.61);
+    // The release's sun, as main.ts computed it before the sun moved.
+    const t = Math.abs(start[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const sv = [start[1] * t[2]! - start[2] * t[1]!, start[2] * t[0]! - start[0] * t[2]!, start[0] * t[1]! - start[1] * t[0]!];
+    const l = Math.hypot(...sv);
+    const a = (112 * Math.PI) / 180;
+    const old = [0, 1, 2].map((k) => start[k]! * Math.cos(a) + (sv[k]! / l) * Math.sin(a));
+    const now = sunDirection(start, SUN_NIGHT_DEG);
+    worstDir = Math.max(worstDir, ...now.map((v, k) => Math.abs(v - old[k]!)));
+    worstEl = Math.max(worstEl, Math.abs(sunElevationDeg(start, now) + 22));
+  }
+  if (worstDir > 1e-12) fail(`sun: the default differs from the release's sun by ${worstDir}`);
+  if (worstEl > 1e-9) fail(`sun: the start is not 22° under the default sun (off by ${worstEl})`);
+  // The dusk light of the shaders is duskShare × smoothstep(-9, -2, e): zero under -9°.
+  const duskGate = (e: number): number => Math.max(0, Math.min(1, (e + 9) / 7)) ** 2 * (3 - 2 * Math.max(0, Math.min(1, (e + 9) / 7)));
+  if (dayShare(-22) !== 0 || duskShare(-22) * duskGate(-22) !== 0 || windowDayMean(-22) !== 1) fail('sun: the night default has a day term');
+  // Lamps.
+  const buckets = new Array<number>(10).fill(0);
+  let lamps = 0;
+  let lowest = Infinity;
+  let highest = -Infinity;
+  for (let f = 0; f < 6; f++) {
+    for (let bi = 0; bi < 24; bi++) {
+      for (let bj = 0; bj < 24; bj++) {
+        for (let index = 0; index < 6; index++) {
+          const b = lampThresholdByte(seed, f, bi, bj, index);
+          if (b !== lampThresholdByte(seed, f, bi, bj, index)) fail('lamps: a threshold differs between two calls');
+          if (!Number.isInteger(b) || b < 0 || b > 127) fail(`lamps: threshold byte ${b}`);
+          const t = lampThresholdDeg(b);
+          lowest = Math.min(lowest, t);
+          highest = Math.max(highest, t);
+          buckets[Math.min(9, Math.floor(((t - LAMP_ON_DEG.from) / (LAMP_ON_DEG.to - LAMP_ON_DEG.from)) * 10))]!++;
+          if (lampOn(b, LAMP_ON_DEG.to + 1) !== 0) fail(`lamps: threshold ${b} burns by day`);
+          if (lampOn(b, LAMP_ON_DEG.from - 1) !== 1) fail(`lamps: threshold ${b} is off at night`);
+          lamps++;
+        }
+      }
+    }
+  }
+  const leastBucket = Math.min(...buckets);
+  if (leastBucket < lamps / 20) fail(`lamps: the dusk band is not covered (tenths ${buckets.join(', ')})`);
+  if (lowest > LAMP_ON_DEG.from + 0.2 || highest < LAMP_ON_DEG.to - 0.2) fail(`lamps: thresholds span only ${lowest.toFixed(2)}…${highest.toFixed(2)}°`);
+  // Windows.
+  let zones = 0;
+  let kept = 0;
+  const offAt: number[] = [];
+  for (let z = 0; z < 4000; z++) {
+    const h = (z * 0.618034) % 1;
+    const keep = ((z * 0.381966 + 0.13) * 7.13) % 1;
+    zones++;
+    if (windowDay(h, keep, WINDOW_OFF_DEG.from - 1) !== 1) fail('windows: a zone is dark at night');
+    if (windowDay(h, keep, WINDOW_OFF_DEG.to + 1) === 1) kept++;
+    else if (windowDay(h, keep, WINDOW_OFF_DEG.to + 1) !== 0) fail('windows: a zone is half lit in full day');
+    else offAt.push(WINDOW_OFF_DEG.from + (WINDOW_OFF_DEG.to - WINDOW_OFF_DEG.from) * h);
+  }
+  if (Math.abs(kept / zones - WINDOW_KEEP_SHARE) > 0.03) fail(`windows: ${((kept / zones) * 100).toFixed(1)}% stay lit by day`);
+  if (windowDayMean(WINDOW_OFF_DEG.from) !== 1 || Math.abs(windowDayMean(WINDOW_OFF_DEG.to) - WINDOW_KEEP_SHARE) > 1e-12) fail('windows: the mean does not run from 1 to the kept share');
+  const offLow = Math.min(...offAt);
+  const offHigh = Math.max(...offAt);
+  if (offLow > WINDOW_OFF_DEG.from + 0.2 || offHigh < WINDOW_OFF_DEG.to - 0.2) fail(`windows: zones go dark only over ${offLow.toFixed(2)}…${offHigh.toFixed(2)}°`);
+  console.log(`sun: pure and periodic (a turn in ${DAY_MINUTES} min, held by day=0), the default is the release's sun (off by ${worstDir.toExponential(1)}), the start 22° under it with no day term; ${lamps} street lamps come on between ${lowest.toFixed(2)}° and ${highest.toFixed(2)}° (each tenth of the band holds ${leastBucket} or more), none by day; ${((kept / zones) * 100).toFixed(1)}% of window zones stay lit by day, the rest go dark between ${offLow.toFixed(2)}° and ${offHigh.toFixed(2)}°`);
 }
 
 if (failures > 0) {

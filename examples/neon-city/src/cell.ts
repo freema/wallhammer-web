@@ -22,13 +22,14 @@ import type { CellContent, CellId, CellInstances, CellMesh } from 'wallhammer-we
 import { BLOCK_M, KIND, MAT, blockSummary, isOpenKind, planBlock } from './blocks.ts';
 import type { BlockPlan, Building, Detail, Sign } from './blocks.ts';
 import { crowdOf } from './crowds.ts';
+import { lampThresholdByte } from './sun.ts';
 import { BEAM_TILT, CAR_BLOB_M, CITY_LAYOUT, DRONE_LIGHT_M, GLOW_GROW_M, GLOW_KIND, GLOW_LAYOUT, MeshWriter, SIGN_LAYOUT, writeBox, writeCylinder, writeGlow, writeSignQuad } from './geometry.ts';
 import type { PartLook } from './geometry.ts';
 import { BLOCKS_PER_FACE, MEAN_BLOCK_M, RADIUS_M, SHAPE, blockDirection, blockFrame, planeToWorld } from './layout.ts';
 
 export { SHAPE } from './layout.ts';
 /** Raise when the output of the generator changes on purpose (it is written into every cell). */
-export const DOMAIN_VERSION = 5;
+export const DOMAIN_VERSION = 6;
 export const ROOT_LEVEL = 0;
 export const LEAF_LEVEL = 7;
 
@@ -467,15 +468,19 @@ export function generateCell(seed: number, cell: CellId): CellContent {
     if (rule.signDetail >= 0) for (const s of plan.signs) if (s.detail <= rule.signDetail) writeSign(signs, s, ox, oz, s.vertical && s.w < 2.5);
     if (rule.lamps > 0) {
       let k = 0;
-      for (const l of plan.lamps) {
+      const bi = bi0 + Math.round(ox / BLOCK_M);
+      const bj = bj0 + Math.round(oz / BLOCK_M);
+      plan.lamps.forEach((l, index) => {
         if (l.kind === 1) {
           if (rule.signDetail >= 2) writeGlow(glow, ox + l.x, l.y, oz + l.z, l.r, l.g, l.b, 0.35, 0);
-          continue;
+          return;
         }
-        if (rule.lamps === 1 && (l.radius < 20 || k++ % 2 === 1)) continue;
-        writeGlow(glow, ox + l.x, l.y, oz + l.z, l.r, l.g, l.b, rule.lampGlowM, 0);
+        if (rule.lamps === 1 && (l.radius < 20 || k++ % 2 === 1)) return;
+        // A street lamp carries in its phase byte the sun's height under which it burns (sun.ts, the same threshold
+        // its point light takes in main.ts).
+        writeGlow(glow, ox + l.x, l.y, oz + l.z, l.r, l.g, l.b, rule.lampGlowM, 0, lampThresholdByte(seed, cell.face, bi, bj, index) / 127);
         glowMax = Math.max(glowMax, rule.lampGlowM);
-      }
+      });
     }
     // Drones over the near blocks: lights flying rounds of 12–40 m between 30 m and the lower roofs, strobing.
     if (rule.signDetail >= 1) {

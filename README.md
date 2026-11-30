@@ -128,6 +128,7 @@ Then open <http://localhost:5281/>. It lists the examples, each at `http://local
 - [`destruction`](examples/destruction/) ([live](https://freema.github.io/wallhammer-web/destruction/)): generated structures on plain ground that break part by part. Uses the content modules (`gen-arch`, `sim/destruction`).
 - [`movement`](examples/movement/) ([live](https://freema.github.io/wallhammer-web/movement/)): a movement test course: walking, riding a steed, driving cars and flying a glider over a collision world, with a follow camera.
 - [`rivers`](examples/rivers/) ([live](https://freema.github.io/wallhammer-web/rivers/)): rivers and paths: an island whose sea, lakes and rivers follow one rule (the ground is cut down to a planned level of water, and water stands wherever the ground lies under it), with footpaths of seven kinds and walkers on them. Engine only.
+- [`neon-city`](examples/neon-city/) ([live](https://freema.github.io/wallhammer-web/neon-city/)): a whole planet of 25 km radius covered by a streamed procedural megacity by night, flown from orbit down to the street without a loading screen: lights of the districts seen from orbit, the skyline, towers up to a kilometre, lit windows, neon signs from code glyphs, wet streets with point lights and flying traffic, in rain and haze under a cloud deck, with bloom (`#bloom=0` turns it off) and a scripted descent (`#fly=1`). Engine only.
 - [`minimal-3d`](examples/minimal-3d/) ([live](https://freema.github.io/wallhammer-web/minimal-3d/)): a perspective orbit view of an island with standing stones. Engine only.
 
 ## Building with an AI agent
@@ -196,6 +197,7 @@ The one service `dev` installs the dependencies, serves every example on one por
 | <http://localhost:5281/movement/> | `examples/movement` |
 | <http://localhost:5281/outpost/> | `examples/outpost` |
 | <http://localhost:5281/rivers/> | `examples/rivers` |
+| <http://localhost:5281/neon-city/> | `examples/neon-city` |
 
 In general `http://localhost:5281/<name>/` serves `examples/<name>`. Another host port: `EXAMPLES_PORT=5291 docker compose up -d`. Port 5280 is left to the app of the city repository. The service is healthy once the dependencies are installed and the server answers. Stop it with `docker compose down`.
 
@@ -223,6 +225,8 @@ docker compose exec -T dev sh -c 'cd /app && pnpm check:mesh'         # check:me
 docker compose exec -T dev sh -c 'cd /app && pnpm check:motion'       # motion: N of N scenarios ok, … ms
 docker compose exec -T dev sh -c 'cd /app && pnpm check:walk'         # walk: N of N scenarios ok, … ms
 docker compose exec -T dev sh -c 'cd /app && pnpm check:follow'       # N/N follow cases passed in … ms
+docker compose exec -T dev sh -c 'cd /app && pnpm check:streaming'    # streaming: N of N cases ok, … ms
+docker compose exec -T dev sh -c 'cd /app && pnpm check:post'         # post: all N passed
 docker compose exec -T dev sh -c 'cd /app && pnpm test:marks'         # marks: N of N cases ok
 docker compose exec -T dev sh -c 'cd /app && pnpm check:pack'         # ok: the packed package installs, loads and type-checks
 docker compose exec -T dev sh -c 'cd /app/examples/planet && pnpm verify'  # planet: all checks passed
@@ -232,7 +236,7 @@ docker compose exec -T dev sh -c 'cd /app/examples/planet && pnpm verify'  # pla
 - `test:golden` runs two sets of fixed recipes and compares the hash of each output with the stored one. First the engine alone (`tools/golden/engine/golden.ts`, hashes in `tools/golden/engine/hashes.json`), then the recipes that need example code (`tools/golden/golden.ts`, hashes in `tools/golden/hashes.json`); the second set runs only when the first passes. `test:golden:engine` and `test:golden:examples` run one set. To accept a deliberate change, run `node tools/golden/engine/golden.ts --accept` or `node tools/golden/golden.ts --accept` in the container. Each rewrites all hashes of its set at once, so read first what changed. Rules: [`docs/tools.md`](packages/wallhammer-web/docs/tools.md).
 - `check:docs` type-checks the code samples in the documentation and checks the links.
 - `check:mesh` and `check:motion` test, in plain Node, the mesh builder with bare shapes (`gen-mesh`) and the motion module (`motion`).
-- `check:walk` tests, in plain Node, the collision world, the walker (including saving and restoring its state), the follow camera and the course of `examples/movement`. It fails also when the run takes over 8 s. `check:follow` tests the follow camera (`FollowRig`).
+- `check:walk` tests, in plain Node, the collision world, the walker (including saving and restoring its state), the follow camera and the course of `examples/movement`. It fails also when the run takes over 8 s. `check:follow` tests the follow camera (`FollowRig`). `check:streaming` tests, in plain Node with worker threads, failed cell jobs (back-off, reporting, errors from workers), the generation time of worker cells, the keyed share across workers, the kept stores and the keeping provider. `check:post` tests bloom without a graphics card: filter weights, level sizes, options, energy, and that with bloom off every WebGL call equals the engine before it.
 - `test:marks` tests the marks' dev-server store and the command-line tool `wallhammer-marks` on a scratch folder.
 - `check:pack` checks the package in the shape it is published to npm (see below), its `bin` included. It needs the network.
 - `pnpm verify` in `examples/planet` is that example's own headless check (generator, flight, streaming, movie). `examples/endless` has one too (`pnpm verify --seed 7`), for its baked cells; it needs `pnpm bake` first and is not part of CI.

@@ -13,14 +13,16 @@
 // `DrawState` keeps one meaning in every mode: `'less'` passes what is nearer, a positive polygon offset pushes away.
 // Samples (`setMainSamples`): with 2 samples the standard mode draws into the offscreen target too (standard depth
 // convention, 32-bit float depth), as a canvas cannot be asked for a sample count. `setReadableDepth(true)` does the
-// same with the samples it has, so `sceneDepth` can read the depth in the standard mode.
+// same with the samples it has, so `sceneDepth` can read the depth in the standard mode. `setSceneFormat` draws
+// offscreen too and chooses the colour format of the target: `'rgba16f'` keeps colours above 1 for a pass after the
+// scene (bloom of render), handed to `present` as a `PresentPass`.
 
 import { texelBytes } from '../base/data.ts';
 import type { InstanceData, MeshData, ScalarType, TextureData, TextureFormat, TextureSampling, VertexLayout } from '../base/data.ts';
 import type { BlendFactor, BlendSpec, CullMode, DrawState, Uniforms } from '../base/material.ts';
 import type { DepthMode } from '../base/view.ts';
 import type { GL, GpuBuffer, MainSamples, Mesh, Texture } from './gl.ts';
-import { Program, bindAttribs, createBuffer, createTexture, drawMesh, forgetContextExtensions, rendererName } from './gl.ts';
+import { Program, bindAttribs, createBuffer, createTexture, drawMesh, forgetContextExtensions, rendererName, tryCreateTexture } from './gl.ts';
 import type { AttribSpec } from './gl.ts';
 
 /** A per-instance buffer shared by several meshes; culling rewrites its start. */
@@ -52,7 +54,7 @@ export interface BakeInput {
 }
 
 /** Full-screen triangle without vertex data, built from `gl_VertexID`. */
-const FULLSCREEN_VS = /* glsl */ `#version 300 es
+export const FULLSCREEN_VS = /* glsl */ `#version 300 es
 void main() {
   // One triangle across the whole target.
   vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
@@ -95,6 +97,18 @@ export interface ColorTarget {
 interface ColorTargetImpl extends ColorTarget {
   fbo: WebGLFramebuffer;
   textures: Texture[];
+  /** False when its owner makes it again after a restore (`ColorTargetOptions.restore`). */
+  restore: boolean;
+}
+
+/** Options of `Device.colorTarget`. */
+export interface ColorTargetOptions {
+  /**
+   * False: a context restore does not make the target again; it is left without framebuffer and textures (its
+   * `textures` entries are null) for its owner, who deletes it and makes a new one (`onRestored`). Saves allocating
+   * a target that is thrown away at once. Default true.
+   */
+  restore?: boolean;
 }
 
 /** What a volume target stores per texel: one channel or four, 8 bits each, read as 0–1. */
@@ -181,9 +195,16 @@ interface SceneTarget {
   resolved: Texture;
   width: number;
   height: number;
+  /** Colour format of the samples and of `resolved`. */
+  format: SceneFormat;
+  /** Samples per pixel of `color` and `depth`. */
+  samples: number;
   /** One depth value per pixel, made on the first `sceneDepth` call. */
   depthCopy: { texture: Texture; fbo: WebGLFramebuffer } | null;
 }
+
+/** Why `makeScene` failed when the context hands out no objects (lost): no other format is tried then. */
+const NO_OBJECTS = 'Cannot create the offscreen main target';
 
 /** Copies the resolved main target to the canvas, pixel for pixel. */
 const PRESENT_FS = /* glsl */ `#version 300 es
@@ -214,23 +235,133 @@ export interface DisplayGrade {
 /** The grade that changes nothing. */
 export const DEFAULT_DISPLAY_GRADE: DisplayGrade = { exposure: 1, contrast: 1, saturation: 1, lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1] };
 
+/**
+ * The uniforms of a `DisplayGrade` in a program that copies the main target to the canvas (`PRESENT_GRADE_FS`, or the
+ * program of a `PresentPass`); `present` sets them while `Device.grade` is set.
+ */
+export const GRADE_UNIFORMS_GLSL = /* glsl */ `uniform vec4 u_gradeLift;  // rgb lift, w exposure
+uniform vec4 u_gradeGamma; // rgb 1 / gamma, w saturation
+uniform vec4 u_gradeGain;  // rgb gain, w contrast
+`;
+
+/** The grade after the exposure, on `vec3 c` (statements; the result still to clamp to 0–1). */
+export const GRADE_GLSL = /* glsl */ `  c = (c + u_gradeLift.rgb * (1.0 - c)) * u_gradeGain.rgb;
+  c = pow(max(c, 0.0), u_gradeGamma.rgb);
+  c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, u_gradeGamma.w);
+  c = (c - 0.5) * u_gradeGain.w + 0.5;
+`;
+
 /** The same copy with a `DisplayGrade`. */
 const PRESENT_GRADE_FS = /* glsl */ `#version 300 es
 precision highp float;
 precision highp sampler2D;
 uniform sampler2D u_src;
-uniform vec4 u_gradeLift;  // rgb lift, w exposure
-uniform vec4 u_gradeGamma; // rgb 1 / gamma, w saturation
-uniform vec4 u_gradeGain;  // rgb gain, w contrast
-out vec4 o_color;
+${GRADE_UNIFORMS_GLSL}out vec4 o_color;
 void main() {
   vec3 c = texelFetch(u_src, ivec2(gl_FragCoord.xy), 0).rgb * u_gradeLift.w;
-  c = (c + u_gradeLift.rgb * (1.0 - c)) * u_gradeGain.rgb;
-  c = pow(max(c, 0.0), u_gradeGamma.rgb);
-  c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, u_gradeGamma.w);
-  c = (c - 0.5) * u_gradeGain.w + 0.5;
-  o_color = vec4(clamp(c, 0.0, 1.0), 1.0);
+${GRADE_GLSL}  o_color = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`;
+
+/** Time a stretch of work takes on the graphics card (`Device.gpuTimer`). */
+export interface GpuTimer {
+  /** Starts the stretch (skipped while all queries wait for results). */
+  begin(): void;
+  /** Ends the stretch begun last. */
+  end(): void;
+  /** Milliseconds of the latest stretch whose result has come in, or null before the first (and after a restore). */
+  readonly ms: number | null;
+  /** Deletes the timer's queries; the timer does nothing afterwards. */
+  dispose(): void;
+}
+
+/** The `EXT_disjoint_timer_query_webgl2` extension object (typed here: not every DOM library version knows it). */
+interface TimerQueryExt {
+  readonly TIME_ELAPSED_EXT: number;
+  readonly GPU_DISJOINT_EXT: number;
+}
+
+/** A `GpuTimer` over a small ring of queries, read when their results are in. */
+class QueryTimer implements GpuTimer {
+  ms: number | null = null;
+  private free: WebGLQuery[] = [];
+  private readonly waiting: WebGLQuery[] = [];
+  private running: WebGLQuery | null = null;
+  private readonly gl: GL;
+  private ext: TimerQueryExt | null;
+  /** Unregisters `reset` from the device's restore (set by `Device.gpuTimer`). */
+  unlisten: () => void = () => {};
+  constructor(gl: GL, ext: TimerQueryExt) {
+    this.gl = gl;
+    this.ext = ext;
+  }
+
+  begin(): void {
+    const gl = this.gl;
+    const ext = this.ext;
+    if (!ext || this.running || gl.isContextLost()) return;
+    // Results in order of their stretches; a stretch during which the GPU was disjoint is dropped.
+    while (this.waiting.length > 0 && gl.getQueryParameter(this.waiting[0]!, gl.QUERY_RESULT_AVAILABLE)) {
+      const q = this.waiting.shift()!;
+      const ns = gl.getQueryParameter(q, gl.QUERY_RESULT) as number;
+      if (!gl.getParameter(ext.GPU_DISJOINT_EXT)) this.ms = ns / 1e6;
+      this.free.push(q);
+    }
+    let q = this.free.pop() ?? null;
+    if (!q && this.waiting.length < 4) q = gl.createQuery();
+    if (!q) return;
+    gl.beginQuery(ext.TIME_ELAPSED_EXT, q);
+    this.running = q;
+  }
+
+  end(): void {
+    if (!this.running || !this.ext) return;
+    this.gl.endQuery(this.ext.TIME_ELAPSED_EXT);
+    this.waiting.push(this.running);
+    this.running = null;
+  }
+
+  /**
+   * After a context loss: the queries are gone with the old context, its reading no longer applies, and the extension
+   * is asked for again in the fresh one (null where it lacks it: the timer then does nothing).
+   */
+  reset(): void {
+    this.free = [];
+    this.waiting.length = 0;
+    this.running = null;
+    this.ms = null;
+    // Asked every time, also after a restore that lacked it: a later restore may have it again.
+    this.ext = this.gl.getExtension('EXT_disjoint_timer_query_webgl2') as TimerQueryExt | null;
+  }
+
+  dispose(): void {
+    const gl = this.gl;
+    if (this.running && this.ext && !gl.isContextLost()) gl.endQuery(this.ext.TIME_ELAPSED_EXT);
+    for (const q of [...this.free, ...this.waiting, ...(this.running ? [this.running] : [])]) gl.deleteQuery(q);
+    this.free = [];
+    this.waiting.length = 0;
+    this.running = null;
+    this.ext = null;
+    this.unlisten();
+  }
+}
+
+/** Colour format of the offscreen main target (`Device.setSceneFormat`). */
+export type SceneFormat = 'rgba8' | 'rgba16f';
+
+/**
+ * A copy of the main target to the canvas that adds something of its own (`Device.present`), such as bloom. Its
+ * fragment shader reads the resolved main target from `u_src` on unit 0 at `gl_FragCoord` and writes the colour to
+ * show, clamped to 0–1; with `graded` it also declares `GRADE_UNIFORMS_GLSL` and applies the exposure and
+ * `GRADE_GLSL`, whose uniforms the device sets.
+ */
+export interface PresentPass {
+  /** The program, with the grade (`graded`) or without. */
+  program(graded: boolean): Program;
+  /** Binds the pass's own textures (units 1 and up) and sets its uniforms, with `program` in use. */
+  bind(program: Program): void;
+  /** Called after the draw, to unbind what `bind` bound. */
+  done(): void;
+}
 
 /** Samples per pixel of the offscreen main target (what a canvas with antialiasing usually has). */
 const SCENE_SAMPLES = 4;
@@ -257,6 +388,10 @@ export class Device {
   private standardOffscreen = false;
   /** The standard mode draws offscreen so its depth can be read (`setReadableDepth`). */
   private readableDepth = false;
+  /** The colour format asked for with `setSceneFormat`, or null: no call, the main target as before. */
+  private sceneFormatWanted: SceneFormat | null = null;
+  /** True between `resolveScene` and `present`: the samples of this frame are resolved already. */
+  private sceneResolved = false;
   private clip: ClipControl | null = null;
   private scene: SceneTarget | null = null;
   private presentProgram: Program | null = null;
@@ -374,9 +509,40 @@ export class Device {
     this.readableDepth = on;
   }
 
+  /**
+   * Draws the main target offscreen, as `setReadableDepth(true)` does in the standard depth mode, with colours of
+   * `format`: `'rgba16f'` (half floats, which keep values above 1 for a pass after the scene) needs
+   * `EXT_color_buffer_float` or `EXT_color_buffer_half_float`; without them the target stays `'rgba8'`. Returns the
+   * format in effect. Call it once, before the first frame, and create the context as for `setReadableDepth`
+   * (`createContext(canvas, mode, samples, true)`). With `'rgba16f'` the samples are at most what the format allows
+   * (`MAX_SAMPLES` of RGBA16F). The target is resolved to a texture of the same format with linear filtering.
+   */
+  setSceneFormat(format: SceneFormat): SceneFormat {
+    if (format !== this.sceneFormatWanted) {
+      this.dropScene();
+      this.sceneFormatWanted = format;
+    }
+    return this.sceneFormat;
+  }
+
+  /**
+   * The colour format of the main target: `'rgba16f'` where `setSceneFormat('rgba16f')` was called and the context
+   * can draw half floats (also after a context loss, in the fresh context), otherwise `'rgba8'`.
+   */
+  get sceneFormat(): SceneFormat {
+    if (this.scene) return this.scene.format;
+    return this.sceneFormatWanted === 'rgba16f' && this.halfFloatColor() ? 'rgba16f' : 'rgba8';
+  }
+
+  /** True where half-float colour can be drawn into (asking for the extension switches it on). */
+  private halfFloatColor(): boolean {
+    const gl = this.gl;
+    return !gl.isContextLost() && (gl.getExtension('EXT_color_buffer_float') !== null || gl.getExtension('EXT_color_buffer_half_float') !== null);
+  }
+
   /** True when the main target is the device's offscreen target rather than the canvas. */
   private offscreen(): boolean {
-    return this.depth !== 'standard' || this.standardOffscreen || this.readableDepth;
+    return this.depth !== 'standard' || this.standardOffscreen || this.readableDepth || this.sceneFormatWanted !== null;
   }
 
   /** Switches clip range, depth comparison and polygon offset to the convention of the target just bound. */
@@ -419,40 +585,102 @@ export class Device {
     p.depthBias(o ? o[0] : 0, o ? o[1] : 0);
   }
 
-  /** The offscreen main target, (re)allocated to the size of the drawing surface. */
+  /**
+   * The offscreen main target, (re)allocated to the size of the drawing surface. A half-float target that the driver
+   * will not complete is tried again without samples and then given up for `RGBA8` (`sceneFormat` then reports
+   * `'rgba8'`), and `RGBA8` too is tried again without samples; what a failed try made is deleted again. Throws when no
+   * try succeeds, with a message that tells a context lost meanwhile from a target no format completes.
+   */
   private sceneTarget(): SceneTarget {
     const gl = this.gl;
     const width = gl.drawingBufferWidth;
     const height = gl.drawingBufferHeight;
     if (this.scene && this.scene.width === width && this.scene.height === height) return this.scene;
     this.dropScene();
+    let s: SceneTarget | string | null = null;
+    if (this.sceneFormatWanted === 'rgba16f' && this.halfFloatColor()) {
+      s = this.makeScene(width, height, 'rgba16f', () => this.halfFloatSamples());
+      if (typeof s === 'string' && s !== NO_OBJECTS) s = this.makeScene(width, height, 'rgba16f', () => 0);
+    }
+    if (s === null || typeof s === 'string') {
+      let samples = 0;
+      s = this.makeScene(width, height, 'rgba8', () => (samples = Math.min(this.sceneSamples, gl.getParameter(gl.MAX_SAMPLES) as number)));
+      // A driver may complete RGBA8 with depth only without samples.
+      if (typeof s === 'string' && s !== NO_OBJECTS && samples > 0) s = this.makeScene(width, height, 'rgba8', () => 0);
+    }
+    if (typeof s === 'string') {
+      // A context lost while the target was made is not a missing format: the frame is dropped, the restore makes it again.
+      if (gl.isContextLost()) throw new Error(`The graphics context was lost while the offscreen main target was made (${s})`);
+      throw new Error(`The offscreen main target cannot be made in any format (${s})`);
+    }
+    // Four bytes of colour (eight in half floats) and four of depth per sample, and the resolved colour.
+    const colorBytes = s.format === 'rgba16f' ? 8 : 4;
+    this.track(s, 'targets', width * height * (Math.max(1, s.samples) * (colorBytes + 4) + colorBytes));
+    this.presentProgram ??= this.program('present', FULLSCREEN_VS, PRESENT_FS);
+    this.scene = s;
+    return s;
+  }
+
+  /** A main target of `format`, or why it cannot be made; a failed try deletes what it made. */
+  private makeScene(width: number, height: number, format: SceneFormat, samplesOf: () => number): SceneTarget | string {
+    const gl = this.gl;
     const fbo = gl.createFramebuffer();
     const resolveFbo = gl.createFramebuffer();
     const color = gl.createRenderbuffer();
     const depth = gl.createRenderbuffer();
-    if (!fbo || !resolveFbo || !color || !depth) throw new Error('Cannot create the offscreen main target');
-    const samples = Math.min(this.sceneSamples, gl.getParameter(gl.MAX_SAMPLES) as number);
+    let resolved: Texture | null = null;
+    const undo = (why: string): string => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(fbo);
+      gl.deleteFramebuffer(resolveFbo);
+      gl.deleteRenderbuffer(color);
+      gl.deleteRenderbuffer(depth);
+      if (resolved) gl.deleteTexture(resolved);
+      return why;
+    };
+    if (!fbo || !resolveFbo || !color || !depth) return undo(NO_OBJECTS);
+    const samples = samplesOf();
     gl.bindRenderbuffer(gl.RENDERBUFFER, color);
-    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, width, height);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format === 'rgba16f' ? gl.RGBA16F : gl.RGBA8, width, height);
     gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
     gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT32F, width, height);
     gl.bindRenderbuffer(gl.RENDERBUFFER, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('The offscreen main target is incomplete');
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return undo('The offscreen main target is incomplete');
     // The texture is created on the active unit; the renderer and the layers bind what they need before every draw.
-    const resolved = createTexture(gl, { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, width, height });
+    resolved =
+      format === 'rgba16f'
+        ? tryCreateTexture(gl, { internalFormat: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT, width, height, minFilter: gl.LINEAR, magFilter: gl.LINEAR })
+        : tryCreateTexture(gl, { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, width, height });
+    if (!resolved) return undo('Cannot create the resolve texture');
     gl.bindTexture(gl.TEXTURE_2D, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, resolveFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, resolved, 0);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('The resolve target is incomplete');
-    const s: SceneTarget = { fbo, color, depth, resolveFbo, resolved, width, height, depthCopy: null };
-    // Four bytes of colour and four of depth per sample, and the resolved colour.
-    this.track(s, 'targets', width * height * (Math.max(1, samples) * 8 + 4));
-    this.presentProgram ??= this.program('present', FULLSCREEN_VS, PRESENT_FS);
-    this.scene = s;
-    return s;
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return undo('The resolve target is incomplete');
+    return { fbo, color, depth, resolveFbo, resolved, width, height, format, samples, depthCopy: null };
+  }
+
+  /**
+   * Samples of a half-float main target: the asked count, at most the largest the format allows, and one that the
+   * depth format allows too (colour and depth must have the same count); the smallest common count above the asked
+   * one where none is below it, 0 where they share none.
+   */
+  private halfFloatSamples(): number {
+    const gl = this.gl;
+    const colors = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) as Int32Array | null;
+    const depths = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, gl.SAMPLES) as Int32Array | null;
+    const cap = Math.min(this.sceneSamples, gl.getParameter(gl.MAX_SAMPLES) as number);
+    if (cap <= 0 || !colors) return 0;
+    let below = 0;
+    let above = 0;
+    for (const c of colors) {
+      if (c <= 0 || (depths && !depths.includes(c))) continue;
+      if (c <= cap) below = Math.max(below, c);
+      else above = above === 0 ? c : Math.min(above, c);
+    }
+    return below > 0 ? below : above;
   }
 
   private dropScene(): void {
@@ -518,19 +746,23 @@ export class Device {
    * Shows the frame. In the reversed and logarithmic depth modes this resolves the samples of the offscreen main
    * target and copies the result to the canvas; in the standard mode the canvas was drawn directly and nothing
    * happens. Afterwards the canvas is the bound framebuffer in every mode, so `finish` reads from it. The copy changes
-   * the viewport, the draw state and the texture on unit 0; the next frame sets them again.
+   * the viewport, the draw state and the texture on unit 0; the next frame sets them again. With `pass` the copy is
+   * drawn with the pass's program (`PresentPass`), which adds its own part, instead of the plain or graded copy.
    */
-  present(): void {
+  present(pass?: PresentPass): void {
     const s = this.scene;
     if (!s || !this.presentProgram || !this.offscreen()) return;
     const grade = this.grade;
-    if (grade) this.gradeProgram ??= this.program('present (graded)', FULLSCREEN_VS, PRESENT_GRADE_FS);
-    const program = grade ? this.gradeProgram! : this.presentProgram;
+    let program: Program;
+    if (pass) program = pass.program(grade !== null);
+    else {
+      if (grade) this.gradeProgram ??= this.program('present (graded)', FULLSCREEN_VS, PRESENT_GRADE_FS);
+      program = grade ? this.gradeProgram! : this.presentProgram;
+    }
     const gl = this.gl;
     // Samples → one colour per pixel. Same size and same format on both sides, as a multisample resolve requires.
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, s.fbo);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, s.resolveFbo);
-    gl.blitFramebuffer(0, 0, s.width, s.height, 0, 0, s.width, s.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    if (!this.sceneResolved) this.resolveSamples(s);
+    this.sceneResolved = false;
     // Resolved colour → canvas, as a plain draw: valid whatever format and antialiasing the canvas has.
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.boundFbo = null;
@@ -544,9 +776,50 @@ export class Device {
       program.set('u_gradeGamma', { vec4: [1 / Math.max(grade.gamma[0], 1e-3), 1 / Math.max(grade.gamma[1], 1e-3), 1 / Math.max(grade.gamma[2], 1e-3), grade.saturation] });
       program.set('u_gradeGain', { vec4: [grade.gain[0], grade.gain[1], grade.gain[2], grade.contrast] });
     }
+    if (pass) pass.bind(program);
     this.drawFullscreen();
     this.texture(0, null);
+    if (pass) pass.done();
     gl.bindVertexArray(null);
+  }
+
+  /** Blits the samples of the main target into its resolved texture. */
+  private resolveSamples(s: SceneTarget): void {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, s.fbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, s.resolveFbo);
+    gl.blitFramebuffer(0, 0, s.width, s.height, 0, 0, s.width, s.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  }
+
+  /**
+   * The main target as drawn so far, one colour per pixel: resolves its samples into a texture of the drawing
+   * surface's size and format (`sceneFormat`; linear filtering for `'rgba16f'`) and returns it, for a pass after the
+   * scene that reads it before `present`. The framebuffer bound before is bound again; `present` then does not resolve
+   * a second time unless something is drawn into the main target in between (`target`). Null where the main target is
+   * the canvas or nothing was drawn, and while the context is lost.
+   */
+  resolveScene(): Texture | null {
+    const s = this.scene;
+    if (!s || !this.offscreen() || this.gl.isContextLost()) return null;
+    this.resolveSamples(s);
+    this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, this.boundFbo);
+    this.sceneResolved = true;
+    return s.resolved;
+  }
+
+  /**
+   * A timer of a stretch of work on the graphics card (`EXT_disjoint_timer_query_webgl2`), or null without the
+   * extension. Its result comes some frames late. Only one timer may run at a time on a context: do not start one
+   * while a tool that times whole frames (tools/bench) measures.
+   */
+  gpuTimer(): GpuTimer | null {
+    const gl = this.gl;
+    if (gl.isContextLost()) return null;
+    const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2') as TimerQueryExt | null;
+    if (!ext) return null;
+    const timer = new QueryTimer(gl, ext);
+    timer.unlisten = this.onRestored(() => timer.reset());
+    return timer;
   }
 
   /** True while the graphics context is lost: nothing can be drawn or uploaded until it is restored. */
@@ -616,7 +889,7 @@ export class Device {
     }
     for (const t of this.colorTargets) {
       this.untrack(t);
-      const made = this.makeColorTarget(t.width, t.height, t.textures.length, t.format);
+      const made = t.restore ? this.makeColorTarget(t.width, t.height, t.textures.length, t.format) : null;
       // A fresh context that cannot hold the format any more leaves the target without textures; fills are skipped.
       Object.assign(t, made ?? { fbo: null, textures: t.textures.map(() => null as unknown as Texture) });
       if (made) this.track(t, 'targets', colorTargetBytes(t));
@@ -784,13 +1057,14 @@ export class Device {
   /**
    * A colour target of `count` textures (one per output of the fragment shader that fills it). Returns null where
    * the format cannot be drawn into: `'rgba16f'` needs `EXT_color_buffer_float` or `EXT_color_buffer_half_float`,
-   * and nothing can be made while the context is lost. The caller then does without the target.
+   * and nothing can be made while the context is lost. The caller then does without the target. A restore makes it
+   * again in place, unless `options.restore` is false.
    */
-  colorTarget(width: number, height: number, count: number, format: ColorTargetFormat): ColorTarget | null {
+  colorTarget(width: number, height: number, count: number, format: ColorTargetFormat, options: ColorTargetOptions = {}): ColorTarget | null {
     if (this.gl.isContextLost()) return null;
     const made = this.makeColorTarget(width, height, count, format);
     if (!made) return null;
-    const t: ColorTargetImpl = { width, height, format, ...made };
+    const t: ColorTargetImpl = { width, height, format, ...made, restore: options.restore ?? true };
     this.colorTargets.add(t);
     this.track(t, 'targets', colorTargetBytes(t));
     return t;
@@ -803,10 +1077,21 @@ export class Device {
     if (format === 'rgba16f' && !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
     const f = format === 'rgba16f' ? { internalFormat: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT } : { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE };
     const textures: Texture[] = [];
-    for (let i = 0; i < count; i++) textures.push(createTexture(gl, { ...f, width, height, minFilter: gl.LINEAR, magFilter: gl.LINEAR }));
+    for (let i = 0; i < count; i++) {
+      const t = tryCreateTexture(gl, { ...f, width, height, minFilter: gl.LINEAR, magFilter: gl.LINEAR });
+      if (!t) {
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        for (const made of textures) gl.deleteTexture(made);
+        return null;
+      }
+      textures.push(t);
+    }
     gl.bindTexture(gl.TEXTURE_2D, null);
     const fbo = gl.createFramebuffer();
-    if (!fbo) throw new Error('Cannot create a colour target');
+    if (!fbo) {
+      for (const t of textures) gl.deleteTexture(t);
+      return null;
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     textures.forEach((t, i) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, t, 0));
     gl.drawBuffers(textures.map((_, i) => gl.COLOR_ATTACHMENT0 + i));
@@ -1006,6 +1291,8 @@ export class Device {
   target(t: DepthTarget | null): void {
     const gl = this.gl;
     this.boundFbo = t ? (t as DepthTargetImpl).fbo : this.offscreen() ? this.sceneTarget().fbo : null;
+    // Drawing into the main target again: `present` resolves its samples anew.
+    if (t === null) this.sceneResolved = false;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.boundFbo);
     this.convention(t === null);
   }
@@ -1459,12 +1746,13 @@ export class Device {
   }
 
   /**
-   * Samples per pixel of the main target: the offscreen target's in the reversed and logarithmic depth modes, the
+   * Samples per pixel of the main target: the offscreen target's in the reversed and logarithmic depth modes (as
+   * allocated, so 0 after a fallback without samples; before the first frame the count it would ask for), the
    * canvas's otherwise (0 without antialiasing). Queries the context; meant for statistics, not for every frame.
    */
   mainSamples(): number {
     const gl = this.gl;
-    if (this.offscreen()) return Math.min(this.sceneSamples, gl.getParameter(gl.MAX_SAMPLES) as number);
+    if (this.offscreen()) return this.scene ? this.scene.samples : this.sceneFormat === 'rgba16f' ? this.halfFloatSamples() : Math.min(this.sceneSamples, gl.getParameter(gl.MAX_SAMPLES) as number);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     const samples = gl.getParameter(gl.SAMPLES) as number;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.boundFbo);

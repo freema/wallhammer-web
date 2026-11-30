@@ -2,6 +2,9 @@
 //   - the generator: a cell's bytes do not depend on which cells were generated before it, they survive a round trip
 //     through the cell format, and every object of a cell (the thinned trees of levels 7 to 9 too) is found again in
 //     exactly one of its children;
+//   - the opt-in cell forms (`grid=1`, `normals=oct16`): a declared grid (format 3 of the cell file) restores the very
+//     indices of the plain cell and saves the bytes of its index list, and octahedral normals keep every position,
+//     shift and index of the plain surface with 4 bytes a vertex fewer;
 //   - the flight: it starts and ends at the same pose, climbs without a step and reaches a height from which the
 //     whole sphere with its air fits the view;
 //   - the streaming along the flight with the real cells: the sphere is covered at every step, nothing is drawn
@@ -18,13 +21,15 @@
 //   - solids (world.ts `OBJECT_SOLIDS`): the objects of the level-10 cells round the start in a `SolidIndex`, a walker
 //     sent at the nearest tree is stopped at its trunk's radius through a `SolidFeed` in its chart, and the within-radius
 //     query finds that tree from the feet.
+//   - stone fields (`patches=1`) with and without their gates, groups round the eye (`groups=1`), level sheets in
+//     hollows near the start and the soundness of the shapes (verify-patches.ts).
 //
 //   node scripts/verify.ts [--seed 2611] [--height 1080] [--width 1920]
 //
 // --height and --width are the size of the drawing surface in physical pixels the flight is checked for.
 
-import { cellKey } from 'wallhammer-web/gen-core';
-import type { CellContent, CellId } from 'wallhammer-web/gen-core';
+import { cellKey, filterGridQuads } from 'wallhammer-web/gen-core';
+import type { CellContent, CellId, CellMesh } from 'wallhammer-web/gen-core';
 import { decodeCell, encodeCell, pixelsPerRadian } from 'wallhammer-web/world';
 import { DEFAULT_FLIGHT, flightDuration, flightPose, wholeSphereHeight } from '../src/flight.ts';
 import { checkFlight } from '../src/flight-check.ts';
@@ -34,7 +39,8 @@ import { ChartWalker, SolidFeed, SolidIndex, newWalkIntent } from 'wallhammer-we
 import { stripGroundHeight } from '../src/strips.ts';
 import { WALK_SETUP, WalkBody, WalkScene, drawnGroundRadius, meetPlace } from '../src/walk.ts';
 import { planetWeatherAt } from '../src/weather.ts';
-import { AIR_HEIGHT_M, DEFAULT_SEED, LEAF_LEVEL, MIN_SPLIT_EDGES, OBJECT_LEVEL, OBJECT_SOLIDS, RADIUS_M, SELECTION, SHAPE, directionAt, findStart, findWalkStart, generatePlanetCell, groundHeight, surfaceHeight } from '../src/world.ts';
+import { verifyPatches } from './verify-patches.ts';
+import { AIR_HEIGHT_M, DEFAULT_SEED, LEAF_LEVEL, MIN_SPLIT_EDGES, OBJECT_LEVEL, OBJECT_SOLIDS, PLAIN_CELLS, RADIUS_M, SELECTION, SHAPE, directionAt, findStart, findWalkStart, generatePlanetCell, groundHeight, planetCellGenerator, surfaceHeight } from '../src/world.ts';
 
 const arg = (name: string, d: number): number => {
   const i = process.argv.indexOf(`--${name}`);
@@ -80,6 +86,76 @@ for (const c of [7, 8, 9].map((l) => SHAPE.cellAt(at, l)).concat([SHAPE.cellAt(a
   }
 }
 console.log(`generator: ${cells.length} cells are independent of the order and survive the cell format; ${objects} objects round the start each have one owner a level below`);
+
+// --- Opt-in cell forms: declared grids (format 3) and octahedral normals ----------------------------------------------
+{
+  const c = SHAPE.cellAt(at, 7);
+  const bytesOf = (v: ArrayBufferView): Uint8Array => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+  const sameMesh = (a: CellMesh, b: CellMesh): boolean => eq(bytesOf(a.mesh.vertices), bytesOf(b.mesh.vertices)) && a.mesh.count === b.mesh.count && a.mesh.indices?.constructor === b.mesh.indices?.constructor && eq(bytesOf(a.mesh.indices!), bytesOf(b.mesh.indices!));
+  /** A cell with one mesh only (the surface), so the difference is that mesh's index list alone. */
+  const single = (cell: CellContent, m: CellMesh): CellContent => ({ ...cell, meshes: [m], instances: [] });
+  const bit = (mask: Uint8Array | undefined, k: number): boolean => !!mask && (mask[k >> 3]! & (1 << (k & 7))) !== 0;
+  for (const split of ['fixed', 'shorter'] as const) {
+    const plain = planetCellGenerator({ ...PLAIN_CELLS, split })(seed, c);
+    const grid = planetCellGenerator({ ...PLAIN_CELLS, split, grid: true })(seed, c);
+    const bytes = encodeCell(grid);
+    const back = decodeCell(bytes);
+    if (new DataView(bytes.buffer).getUint32(4, true) !== 3) fail(`grid=1: cell ${cellKey(c)} is not written in format 3`);
+    if (grid.meshes.length !== plain.meshes.length || grid.meshes.some((m, i) => !sameMesh(m, plain.meshes[i]!) || !sameMesh(back.meshes[i]!, plain.meshes[i]!))) fail(`grid=1 (${split}): the meshes differ from the plain cell's`);
+    if (!eq(encodeCell(back), bytes)) fail(`grid=1 (${split}): the cell does not survive a round trip`);
+    const t = grid.meshes[0]!;
+    const g = t.gridTopology!;
+    let ad = 0;
+    for (let k = 0; k < g.quads * g.quads; k++) if (bit(g.diagonals, k)) ad++;
+    if (split === 'shorter' && !(ad > 0 && ad < g.quads * g.quads)) fail(`split=shorter: ${ad} quads cut a–d, the fixture needs both diagonals`);
+    const saved = encodeCell(single(plain, plain.meshes[0]!)).length - encodeCell(single(grid, t)).length;
+    const want = split === 'fixed' ? 13_824 : 13_696;
+    if (saved !== want) fail(`grid q=${g.quads} ${split}: ${saved} wire bytes saved, expected ${want}`);
+    const ix = back.meshes[0]!.mesh.indices!;
+    console.log(`grid q=${g.quads} skirt=${g.skirt ? 1 : 0} ${split === 'fixed' ? 'fixed' : 'mixed'}: ${ix.length} ${ix instanceof Uint16Array ? 'u16' : 'u32'} indices restored; ${saved} wire bytes saved`);
+    console.log(`  whole cell ${cellKey(c)} (${plain.meshes.length} meshes, ${plain.instances.length} instance batches): ${encodeCell(plain).length} → ${bytes.length} bytes`);
+    if (split !== 'shorter') continue;
+    // An interior 8 × 8 block of quads cut both ways: 64 quads, no skirt segment.
+    let block = -1;
+    for (let o = 1; o + 8 < g.quads && block < 0; o++) {
+      let n = 0;
+      for (let j = o; j < o + 8; j++) for (let i = o; i < o + 8; i++) if (bit(g.diagonals, j * g.quads + i)) n++;
+      if (n > 0 && n < 64) block = o;
+    }
+    if (block < 0) {
+      fail('no interior 8 × 8 block with both diagonals');
+      continue;
+    }
+    const f = filterGridQuads(t.mesh, g, (i, j) => i >= block && j >= block && i < block + 8 && j < block + 8);
+    const fm: CellMesh = { material: t.material, mesh: f.mesh, gridTopology: f.gridTopology };
+    const fb = encodeCell(single(grid, fm));
+    const fsaved = encodeCell(single(grid, { material: t.material, mesh: f.mesh })).length - fb.length;
+    const fix = decodeCell(fb).meshes[0]!.mesh.indices!;
+    if (fsaved !== 512 || fix.length !== 384 || !eq(bytesOf(fix), bytesOf(f.mesh.indices!))) fail(`interior 8 × 8: ${fix.length} indices, ${fsaved} bytes saved, expected 384 and 512`);
+    console.log(`grid q=${g.quads} keep=interior-8x8 mixed: ${fix.length} ${fix instanceof Uint16Array ? 'u16' : 'u32'} indices restored; ${fsaved} wire bytes saved`);
+  }
+  const plain = generatePlanetCell(seed, c);
+  const oct = planetCellGenerator({ ...PLAIN_CELLS, normals: 'oct16' })(seed, c);
+  const a = plain.meshes[0]!.mesh;
+  const b = oct.meshes[0]!.mesh;
+  const sa = a.layout.stride;
+  const sb = b.layout.stride;
+  const va = bytesOf(a.vertices);
+  const vb = bytesOf(b.vertices);
+  const verts = va.length / sa;
+  let changed = 0;
+  for (let v = 0; v < verts; v++) {
+    for (let k = 0; k < 12; k++) if (va[v * sa + k] !== vb[v * sb + k]) changed++;
+    for (let k = 0; k < 4; k++) if (va[v * sa + 24 + k] !== vb[v * sb + 20 + k]) changed++; // the shift
+  }
+  for (let k = 0; k < a.count; k++) if (a.indices![k] !== b.indices![k]) changed++;
+  const vsaved = va.length - vb.length;
+  if (vb.length / sb !== verts || vsaved !== 4 * verts || verts !== 1353 || changed !== 0) fail(`oct16: ${verts} vertices, ${vsaved} bytes saved, ${changed} changed values`);
+  if (!eq(encodeCell(decodeCell(encodeCell(oct))), encodeCell(oct))) fail('oct16: the cell does not survive a round trip');
+  console.log(`oct16: ${verts} vertices; ${vsaved} vertex bytes saved; changed position or index values: ${changed}`);
+  const both = planetCellGenerator({ ...PLAIN_CELLS, split: 'shorter', grid: true, normals: 'oct16' })(seed, c);
+  console.log(`  whole cell ${cellKey(c)} with split=shorter: ${encodeCell(planetCellGenerator({ ...PLAIN_CELLS, split: 'shorter' })(seed, c)).length} bytes plain, ${encodeCell(both).length} with grid=1 and normals=oct16`);
+}
 
 // --- The flight ------------------------------------------------------------------------------------------------------
 const needM = wholeSphereHeight(RADIUS_M, AIR_HEIGHT_M, FOV_DEG);
@@ -488,6 +564,9 @@ try {
   }
   if (!done) fail(`solids: no tree near the start could be approached (${trees.length} trees, ${tried} approaches)`);
 }
+
+// --- Stone fields, groups round the eye, level sheets, the soundness of the shapes (verify-patches.ts) ---------------
+verifyPatches(seed, at, fail);
 
 for (const p of problems) console.log(`FAILED: ${p}`);
 console.log(problems.length ? `planet: ${problems.length} checks failed` : 'planet: all checks passed');

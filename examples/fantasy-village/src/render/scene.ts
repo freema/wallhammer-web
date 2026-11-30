@@ -20,7 +20,7 @@ import { chunkMeshes } from 'wallhammer-web/gen-mesh';
 import { InstanceSetLayer, ParticleLayer, PieceLayer, PointLightSet } from 'wallhammer-web/render';
 import type { Layer, ParticleSource as EngineParticleSource, Renderer } from 'wallhammer-web/render';
 import type { Contribution, FrameInfo, PartSet, ParticleSource } from '../kit/types.ts';
-import { MAX_LIGHTS, PART_MATERIAL, SOLID_MATERIAL, WATER_MATERIAL } from './materials.ts';
+import { MAX_LIGHTS, PART_MATERIAL, SOLID_MATERIAL, WATER_MATERIAL, withGlowEmission } from './materials.ts';
 
 /** Cell size inside the village and in the backdrop; the border between them (metres from the origin). */
 const CELL_NEAR = 56;
@@ -40,6 +40,8 @@ export interface SceneHost {
 export interface SceneOptions {
   /** Most shadow redraws per second of animation time caused by moving parts; 0 (default) = no limit. */
   shadowHz?: number;
+  /** The solids give their glow off as the engine's `emission` too (with bloom on). Default off. */
+  emission?: boolean;
 }
 
 export interface ParticleCounts {
@@ -132,8 +134,8 @@ export class VillageScene {
     // The light set registers `<point-lights>`: before the materials that include it are compiled.
     this.lights = new PointLightSet(renderer, { max: MAX_LIGHTS });
     const lights = this.lights;
-    const solidMat = renderer.material(SOLID_MATERIAL);
-    const partMat = renderer.material(PART_MATERIAL);
+    const solidMat = renderer.material(o.emission ? withGlowEmission(SOLID_MATERIAL) : SOLID_MATERIAL);
+    const partMat = renderer.material(o.emission ? withGlowEmission(PART_MATERIAL) : PART_MATERIAL);
     const waterMat = renderer.material(WATER_MATERIAL);
     this.solid = new PieceLayer({ material: solidMat, lights, order: 'front-to-back', name: 'statics-casting' });
     this.flat = new PieceLayer({ material: solidMat, lights, order: 'front-to-back', passes: ['color'], name: 'statics-flat' });

@@ -11,6 +11,7 @@
 
 import type { MeshData, InstanceData } from '../base/data.ts';
 import type { Vec3 } from '../base/math.ts';
+import type { GridTopology } from './grid-topology.ts';
 import { hashString } from './hash.ts';
 
 /** Face of a flat world (0–5 are reserved for the faces of a cube-sphere, 6 is reserved). */
@@ -222,6 +223,13 @@ export function shapeHash(shape: Pick<WorldShape, 'hashKey'>): number {
 export interface CellMesh {
   material: string;
   mesh: MeshData;
+  /**
+   * The mesh's indices declared as a grid (`GridTopology`): the cell is then encoded in format 3, which writes this
+   * declaration instead of the indices and restores the same index array when read. The mesh keeps its ordinary
+   * indices; the declaration must match them exactly, or `encodeCell` throws. Absent: the indices are written as
+   * they are, and a cell without any declaration keeps format 1 or 2 and its bytes.
+   */
+  gridTopology?: GridTopology;
 }
 
 /** Instances of one archetype (a shared shape with its level-of-detail chain) placed in a cell. */
@@ -246,7 +254,7 @@ export interface CellContent {
   instances: CellInstances[];
   /**
    * `shapeHash` of the world shape the cell was built for. Optional: a cell that states it (or `error`) is encoded in
-   * format 2, a cell without both keeps format 1 and its bytes.
+   * format 2 (or 3, with a grid declaration), a cell without both keeps format 1 and its bytes.
    */
   shapeHash?: number;
   /**
@@ -256,10 +264,18 @@ export interface CellContent {
   error?: number;
 }
 
-/** Bytes of the typed arrays a cell holds. */
+/**
+ * Bytes of the typed arrays a cell holds: vertices, indices (restored ones too), the masks of grid declarations,
+ * instance data and ids. Not the bytes of its file (format 3 writes a declared grid's indices as a few bytes), and
+ * not the distinct buffers behind the arrays (decoded arrays are views into one buffer).
+ */
 export function cellContentBytes(c: CellContent): number {
   let n = 0;
-  for (const m of c.meshes) n += m.mesh.vertices.byteLength + (m.mesh.indices?.byteLength ?? 0);
+  for (const m of c.meshes) {
+    n += m.mesh.vertices.byteLength + (m.mesh.indices?.byteLength ?? 0);
+    const g = m.gridTopology;
+    if (g) n += (g.diagonals?.byteLength ?? 0) + (g.keep?.byteLength ?? 0);
+  }
   for (const i of c.instances) n += i.data.data.byteLength + i.ids.byteLength;
   return n;
 }

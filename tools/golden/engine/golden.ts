@@ -59,6 +59,7 @@ import { RIG_BEND_AXIS, RIG_MOTION, RIG_VERTEX_FLOATS, rigExtended } from '../..
 import type { MeshData, RigDesc, RigPart } from '../../../packages/wallhammer-web/src/base/index.ts';
 import { channelClassesScript, drainageScript, gridWeightsScript, lineTilesScript, planHorizonScript, planGridScript, routesScript } from './plan-scenario.ts';
 import { plotsScript, sitesScript } from './sites-scenario.ts';
+import { bloomScript } from './post-scenario.ts';
 import { precipitationScript } from './precipitation-scenario.ts';
 import { MEDIUM_GLSL, mediumClearDistance, mediumFresnel, mediumPath, mediumThrough } from '../../../packages/wallhammer-web/src/core/index.ts';
 import { WAVES_GLSL, WAVE_TRAINS_MAX, waveDisplace, waveFade, waveHeight, waveNormal, waveTrains, waveUniforms, waveUnresolved } from '../../../packages/wallhammer-web/src/gen-core/index.ts';
@@ -554,6 +555,7 @@ const RECIPES: Record<string, () => string> = {
   'core medium (path below a level over heights of both signs; share let through and the clear distance; reflection at the boundary from both sides with total reflection; the GLSL)': () => hash(mediumScript()),
   'gen-core waves (trains from two winds and seeds; displacement, normal and Jacobian on a grid at three times; the height over a point undoes the shift; fade by sample size; uniforms at a far origin; the GLSL)': () => hash(wavesScript()),
   'env precipitation (fall along the local down with the wind; drops of the visible tiles at one world place from three eyes and in a life; landing marks the same after a move by the period; the ground that follows the weather; the GLSL)': () => hash(precipitationScript()),
+  'render bloom (processor twin of the chain over a fixed picture; levels, glow, composite, shader strings)': () => hash(bloomScript()),
 };
 
 // --- Scripts of the recipes above that do not fit on one line --------------------------------------------------------

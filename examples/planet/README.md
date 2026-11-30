@@ -95,6 +95,20 @@ docker compose run --rm shot --url http://dev:5281/planet/ --presets split-crest
 docker compose run --rm shot --url http://dev:5281/planet/ --hash split=shorter --presets split-crest --name shorter-
 ```
 
+## Cells with a declared grid and octahedral normals
+
+Two opt-in forms of the cells, both off by default (`PlanetCellOptions` in `world.ts`):
+
+- `#grid=1`: the surface and the water declare their indices as grids (`declareGridTopology`), so a cell is written in
+  format 3 of the cell file without its index lists; the meshes are the plain ones, index for index.
+- `#normals=oct16`: the surface stores its normals as octahedral codes (`normalEncoding: 'oct16'`), 4 bytes a vertex
+  fewer, read by the ground's oct16 programs (`terrainMaterial` in `shaders.ts`). Positions, shifts and indices are the
+  plain ones.
+
+`pnpm verify` prints what they save on a cell of level 7 near the start, for example
+`grid q=32 skirt=1 fixed: 6912 u16 indices restored; 13824 wire bytes saved` and
+`oct16: 1353 vertices; 5412 vertex bytes saved; changed position or index values: 0`.
+
 ## Strips
 
 The planet carries one strip 50 km long laid over an edge of the cube; at its far end it forks into two lines of 6

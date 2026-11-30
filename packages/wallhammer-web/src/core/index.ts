@@ -14,6 +14,8 @@ export type { Body, BodyDef, SubPoint } from './bodies.ts';
 export { FADE_GLSL, LevelFade, fadeFragment, withFade } from './level-fade.ts';
 export type { LevelFadeOptions } from './level-fade.ts';
 export { COVER_FADE_GLSL, coverFade, coverKeep } from './cover-fade.ts';
+export { DITHER_BAND_DEPTH_FS, DITHER_BAND_FS_GLSL, DITHER_BAND_VS_GLSL, DITHER_FADE_DEPTH_FS, DITHER_FADE_FS_GLSL, DITHER_FADE_GLSL, ditherBandAt, ditherBandKept, ditherFadeUniform, ditherKept, ditherThreshold } from './dither-fade.ts';
+export type { DitherSide } from './dither-fade.ts';
 export { MEDIUM_GLSL, mediumClearDistance, mediumFresnel, mediumPath, mediumThrough } from './medium.ts';
 export { CONTACT_TRAIL_FADE_FROM, CONTACT_TRAIL_FLOATS, CONTACT_TRAIL_GLSL, ContactStreaks, ContactTrail, contactTrailFade } from './contact-trail.ts';
 export type { ContactMark, ContactStreakOptions } from './contact-trail.ts';

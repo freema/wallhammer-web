@@ -10,9 +10,11 @@ Dev tools live in `tools/`. Run the checks inside the `dev` container from the r
 | `pnpm test:golden` | Output hashes of the engine's generators and deterministic systems (`tools/golden/engine/`), then of those that need example code (`tools/golden/`). `pnpm test:golden:engine` and `pnpm test:golden:examples` run one set. | 1 on `CHANGED` or `MISSING` |
 | `pnpm check:docs` | This documentation: code samples, links, entry names. | 1 on any finding |
 | `pnpm check:pack` | The package as it would be published: it packs, installs into an empty project, loads in Node and type-checks. | 1 when a step fails |
-| `pnpm check:mesh` | The mesh builder core and the bare shapes in plain Node: vertex and index counts, closed shapes (every edge twice, once each way), outward winding (positive volume near the analytic one), mirroring flips the winding, `append` keeps payloads, two different vertex formats, determinism (`tools/mesh/check.ts`; see [Generators](generators.md#building-meshes-in-your-own-vertex-format)). | 1 when a case fails |
+| `pnpm check:mesh` | The mesh builder core and the bare shapes in plain Node: vertex and index counts, closed shapes (every edge twice, once each way), outward winding (positive volume near the analytic one), mirroring flips the winding, `append` keeps payloads, two different vertex formats, determinism; declared grid topology and format 3 of the cell file (both diagonals, skirt on and off, masks, the 16/32-bit threshold, stale declarations, malformed and cut input, mixed cells, the canonical form, pinned bytes of formats 1 and 2) and octahedral normals (axes, fold, poles, the four layouts, the ground's shaders) (`tools/mesh/check.ts`; see [Generators](generators.md#building-meshes-in-your-own-vertex-format)). | 1 when a case fails |
 | `pnpm check:motion` | The motion module in plain Node on made-up bone chains: blends and masks, automatic weights, transitions, marks and events, reach and ground fit, saved state, determinism, layer stacks, processor time for many figures (`tools/motion/check.ts`; see [Motion](motion.md)). | 1 when a scenario fails or the run takes over 5 s |
 | `pnpm check:walk` | The collision world, the walker and the movement example's course in plain Node (comes with the examples, `tools/walk`). | 1 when a scenario fails |
+| `pnpm check:streaming` | The streaming's plumbing in plain Node, with real worker threads: failed cell jobs (the wait between attempts, one report per cell, `stalled`, errors from a worker with their stack), `generateMsAvg` with `WorkerCellProvider`, the keyed share (one build per key for many workers, the same bytes with and without it, a builder that times out or throws, a builder worker, values kept in a store), the kept stores (versions, the byte cap, broken entries, gzip) and `CachedCellProvider` (byte-identical cells, an abort honoured), and cells of format 3 handed alike through the page thread, workers, files and a store. `--numbers` adds a measurement of built once against built per worker (`tools/streaming/check.ts`). | 1 when a case fails |
+| `pnpm check:post` | Bloom without a graphics card (`tools/post/check.ts`): the filter weights sum to 1 and are symmetric, the level sizes and their count from the radius at pixel ratios 1–3, the options and their clamps, the soft threshold, energy (a flat picture below the threshold gives no glow, above it a flat glow of the right height, strength 0 the picture unchanged) with the processor twin of the chain, the shaders written from the same tables; a fake WebGL context traces every call of scripted engine runs: with bloom off they equal the committed digest of the engine before bloom (`tools/post/off-trace.json`), with bloom on the plain canvas, the half-float main target, the fills of the chain, strength 0, a resize, the fallback without half floats and a context loss; `setBloom` asks for a frame only on a change. | 1 when a case fails |
 | `pnpm check:follow` | The following view (`FollowRig`) in plain Node: the boom cut to the clearance, its smooth return, the pivot reaching its target, `forward` against the heading, first person, the cached key, processor time per frame (comes with the examples, `tools/follow-check`; `runFollowChecks()` is exported for other check scripts). | 1 when a case fails |
 
 ```sh
@@ -111,6 +113,54 @@ world.addCylinder(5, 0, 0.5, 0, 2);
 const near = routeClearance(world, [0, 0, 10, 0, 10, 10], { minY: 0, maxY: 1.8 });
 console.log(near.distance, near.solid);
 ```
+
+## Mesh soundness
+
+`meshSoundness(positions, indices, options?)` of `wallhammer-web/tools` checks a generated mesh and returns structured
+findings (`MeshFinding`: `kind`, `label`, `count`, the first place `at`, a `detail` line), with the triangles, the
+connected parts and the signed volume. `indices` null reads a triangle soup in order. Positions are welded first
+(`weld`, default 1e-5 m), so a flat-shaded mesh that repeats its corners per face counts as one surface.
+
+| Kind | Found when |
+| --- | --- |
+| `open-edge` | an edge is used by one triangle only (with `closed`, the default; `closed: false` allows a rim) |
+| `non-manifold-edge` | an edge is used by more than two triangles |
+| `flipped-edge` | two triangles use an edge in the same direction: one of them is wound against its neighbours |
+| `inward` | a closed part has a negative volume: it is wound inside out |
+| `degenerate` | a triangle has no area |
+| `parts` | more connected parts than `maxParts` |
+| `budget` | more triangles than `maxTriangles` |
+| `floating` | with `heightAt`: a part neither near the ground nor touching, through a chain, one that is (`floatingParts`) |
+| `hovering` | with `heightAt`: vertices of the base of a part that rests on the ground stand more than `hoverToleranceM` over it (a flat base on a slope) |
+
+`transform` (an instance record, 12 numbers) puts the mesh where it stands; `groundToleranceM`, `baseBandM` and
+`hoverToleranceM` (5 cm each) set what counts as on the ground and as the base. `ok` is true when nothing was found.
+
+Wiring it into a project's checks: run it over every family of generated meshes for a spread of seeds, print the
+findings and fail the script when one is left. A shape that is open on purpose (a trunk hidden in its crown) is
+checked with the open edges counted and shown rather than dropped, so a change that opens more of it is still seen.
+
+<!-- check: wrap -->
+```ts
+import { meshSoundness } from 'wallhammer-web/tools';
+import type { MeshFinding } from 'wallhammer-web/tools';
+declare const families: { name: string; make: (seed: number) => { positions: Float32Array; indices: Uint32Array | null; stride: number } }[];
+declare const heightAt: (x: number, z: number) => number;
+
+const left: MeshFinding[] = [];
+for (const f of families) {
+  for (let seed = 1; seed <= 32; seed++) {
+    const m = f.make(seed);
+    const s = meshSoundness(m.positions, m.indices, { label: `${f.name} ${seed}`, stride: m.stride, maxTriangles: 3000, heightAt });
+    left.push(...s.findings);
+  }
+}
+for (const x of left) console.log(`${x.kind}: ${x.detail}`);
+if (left.length > 0) throw new Error(`${left.length} findings`);
+```
+
+check:mesh proves each kind on meshes made faulty on purpose (cases `sound-…`); the planet example runs it over its
+shapes in its verify script.
 
 ## Pack check
 

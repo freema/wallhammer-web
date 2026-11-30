@@ -81,5 +81,6 @@
   "env cloud weather (cloud type and precipitation from the cover; typed profiles; the hand-over share by distance; the column over the eye and the share of the rain under it; how overcast the sky is)": "0609c4affc7d29c2",
   "core medium (path below a level over heights of both signs; share let through and the clear distance; reflection at the boundary from both sides with total reflection; the GLSL)": "212695eaf61c516b",
   "gen-core waves (trains from two winds and seeds; displacement, normal and Jacobian on a grid at three times; the height over a point undoes the shift; fade by sample size; uniforms at a far origin; the GLSL)": "308dd018a9e60f44",
-  "env precipitation (fall along the local down with the wind; drops of the visible tiles at one world place from three eyes and in a life; landing marks the same after a move by the period; the ground that follows the weather; the GLSL)": "a2bb2de63892486a"
+  "env precipitation (fall along the local down with the wind; drops of the visible tiles at one world place from three eyes and in a life; landing marks the same after a move by the period; the ground that follows the weather; the GLSL)": "a2bb2de63892486a",
+  "render bloom (processor twin of the chain over a fixed picture; levels, glow, composite, shader strings)": "347e368e30ad8512"
 }

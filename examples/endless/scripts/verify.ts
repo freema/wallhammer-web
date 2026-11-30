@@ -4,6 +4,7 @@
 //   node scripts/verify.ts [--seed 7] [--smooth]
 //
 // --smooth checks the cells of smooth levels of detail (baked with --smooth into the folder named by the shape hash).
+// Before the files: the affine placements of affine=1 (placements-check.ts), on the CPU.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,11 +13,13 @@ import { FileCellProvider, GeneratorCellProvider, encodeCell } from 'wallhammer-
 import { parseCellKey, shapeHash } from 'wallhammer-web/gen-core';
 import { cellFilePath } from 'wallhammer-web/world';
 import { SHAPE, generateCell, generateSmoothCell } from '../src/terrain.ts';
+import { checkPlacements } from './placements-check.ts';
 
 const i = process.argv.indexOf('--seed');
 const seed = i >= 0 ? Number(process.argv[i + 1]) : 7;
 const smooth = process.argv.includes('--smooth');
 const shape = smooth ? shapeHash(SHAPE) : undefined;
+const placementFailures = checkPlacements(seed);
 const seedRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'cells', String(seed));
 // Shaped cells live in a folder named by the shape hash; the folder is the part of `cellFilePath` before the face.
 const shapeDir = shape === undefined ? '' : cellFilePath({ face: 0, level: 0, x: 0, y: 0 }, shape).split('/')[0]!;
@@ -55,4 +58,4 @@ for (const f of files.sort()) {
   }
 }
 console.log(`${files.length - bad} of ${files.length} baked cells equal the generator's bytes`);
-process.exit(bad ? 1 : 0);
+process.exit(bad || placementFailures ? 1 : 0);

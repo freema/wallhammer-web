@@ -14,7 +14,8 @@ Much of the engine runs in plain Node, without a browser or a GPU. The golden te
 | `sim`, `sim/destruction` | yes | Enforced: `sim` may import only `base`, `core`, `gen-core`. |
 | `camera` | yes | Rigs are math. |
 | `runtime` | partly | `createHeadlessEngine` only. `createEngine`, `StreamedWorld` and the layers need a canvas. |
-| `platform`, `gpu`, `render`, `tools` | no | Browser or WebGL. |
+| `platform` | partly | `openMemoryStore`, the worker side of a share (`provideShared`, `sharedValue`) and `KeyedShare` itself load and run in Node; `WorkerPool` needs a global `Worker` (the repository's `tools/streaming/node-worker.ts` gives one over `worker_threads` for its checks). The rest needs a browser. |
+| `gpu`, `render`, `tools` | no | Browser or WebGL. |
 
 Node 22.18 or newer runs the `.ts` sources directly (type stripping). The workspace uses this: `node tools/golden/golden.ts`. Import engine sources by relative path from tools inside the workspace, as the golden test does, or by the package name from a workspace package that depends on `wallhammer-web`.
 

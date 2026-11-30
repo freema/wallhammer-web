@@ -1,7 +1,8 @@
 // World streaming, the execution part: runs the decisions of `StreamingManager` (module world) once per frame.
 // It starts jobs on a provider (workers, files, or the main thread within a time budget), uploads finished cells to
 // the GPU within a time budget, releases what the manager drops, and draws the manager's cover as a renderer layer.
-// Clocks here decide only *when* work is done, never *what*: the manager's decisions do not see them.
+// Clocks here decide only *when* work is done, never *what*: the manager's decisions do not see them (a failing
+// cell's wait before its retry only holds its request back, through `StreamingManager.eligible`).
 //
 // Positions: the authoritative position is a double. The renderer works in a render space whose origin is the
 // camera focus snapped to a coarse grid (`originGridM`), so every number the GPU sees is small. Each cell is drawn
@@ -10,7 +11,7 @@
 // position gives the same image however the camera got there.
 
 import type { MeshData } from '../base/data.ts';
-import type { Uniforms } from '../base/material.ts';
+import type { DrawState, Uniforms } from '../base/material.ts';
 import type { Vec3 } from '../base/math.ts';
 import type { CullVolume, OriginAxes } from '../base/view.ts';
 import { boxInVolume, distanceToBox, snapRenderOrigin } from '../base/view.ts';
@@ -18,11 +19,14 @@ import type { CellContent, CellId, WorldPos } from '../gen-core/cell.ts';
 import { cellContentBytes, cellKey, shapeHash } from '../gen-core/cell.ts';
 import type { InstanceBuffer, Mesh, Texture } from '../gpu/index.ts';
 import type { DrawContext, Layer, Material, Renderer } from '../render/index.ts';
-import { SHADOW_MAP_UNIT } from '../render/index.ts';
+import { SHADOW_MAP_UNIT, passDrawState } from '../render/index.ts';
 import type { CellProvider, CellRequest, CellResult, StreamingConfig, StreamingCounters, Ticket } from '../world/index.ts';
-import { StreamingManager, boxMaxRadius, decodeCell, encodeCell, horizonHidden } from '../world/index.ts';
-import type { CellEdits, CellGenerator, EditableCellGenerator } from '../world/index.ts';
-import { WorkerPool, serveWorker } from '../platform/index.ts';
+import { StreamingManager, boxMaxRadius, horizonHidden } from '../world/index.ts';
+import type { CellErrorListener, CellRetryOptions, FailingCell } from './cell-retry.ts';
+import { CellRetry } from './cell-retry.ts';
+import { ditherFadeUniform } from '../core/index.ts';
+import type { FormBand, ResolvedFade, StreamFadeOptions } from './cell-fade.ts';
+import { FadeBook, formBands, formsBetween, inBands, resolveFade } from './cell-fade.ts';
 
 /** A shape drawn many times: one material and a level-of-detail chain, finest first. */
 export interface StreamArchetype {
@@ -64,8 +68,13 @@ export interface StreamedWorldOptions {
   blockingMsPerFrame?: number;
   /** Called when streaming work wants another frame (a job finished, or more is waiting). */
   onActivity?: () => void;
-  /** Wall clock for the budgets only (ms). Default `performance.now`. */
+  /** Wall clock for the budgets and the retry waits (ms), and for the blend (`fade`) unless `fadeNow` is given. Default `performance.now`. */
   now?: () => number;
+  /**
+   * Clock of the blend only (`fade`, ms): the coming-in and going-out of cells follow it, the budgets keep `now`.
+   * A page that holds this clock (to look at a fade at a known time) still streams within its budgets. Default `now`.
+   */
+  fadeNow?: () => number;
   /**
    * Blend between levels of detail. When on, every program also gets `u_morphEye` (vec4: the viewer in render space
    * and its altitude), `u_morphUp` (vec3) and, per cell, `u_cellMorph` (vec2: where the blend into the parent's shape
@@ -90,6 +99,13 @@ export interface StreamedWorldOptions {
   /** Uniforms per material name, set after the shared `uniforms`. Reachable as `StreamedWorld.materialUniforms`. */
   materialUniforms?: Record<string, Uniforms>;
   /**
+   * Draw order of the materials, by material name: lower first, a material not named takes 0, equal values draw by
+   * name (`materialDrawOrder`). Use it to draw additive or transparent materials after the opaque ones. Every pass
+   * follows it. A value that is not a finite number throws when the world is made. Default: every material 0, so the
+   * materials draw by name.
+   */
+  materialOrder?: Readonly<Record<string, number>>;
+  /**
    * Ceiling of GPU memory in bytes, measured on the device (`Device.memory().total`: everything the page holds, not
    * only the cells). Over it, the manager takes cells off the GPU, least recently wanted first, and holds uploads
    * back (`StreamingConfig.gpuBudgetBytes`, which this sets). Default off.
@@ -99,6 +115,33 @@ export interface StreamedWorldOptions {
   onResident?: (cell: CellId, meshes: readonly { material: Material; mesh: Mesh }[], content: CellContent) => void;
   /** A cell left the GPU (its meshes are deleted). */
   onReleased?: (cell: CellId) => void;
+  /**
+   * A job of a cell failed (the provider rejected, or the cell was built for another world shape): called for every
+   * failed attempt, with the error and the attempt's number (1 for the first), after the failure is recorded (so it
+   * may call `retryFailed`). An exception it throws is logged and does not disturb streaming. Late failures of jobs
+   * that were cancelled or replaced are not reported. Without it, the first failure of each cell is one console
+   * warning and later attempts are silent.
+   */
+  onCellError?: CellErrorListener;
+  /**
+   * Waits before a cell that failed is handed to the provider again: `firstMs` after the first failure (default
+   * 1,000), doubled after each further one up to `maxMs` (default 30,000). It is kept by cell, also while the manager
+   * forgets the cell between requests, and replaces the manager's own wait in steps. Meanwhile the cell is not
+   * requested and takes no slot of `maxInFlight` (other cells go ahead), and no frame is asked for on its behalf
+   * until the wait is over (`onActivity` is then called once). Reset by `refresh` for its cells, by `retryFailed`
+   * and when the content arrives.
+   */
+  retry?: CellRetryOptions;
+  /**
+   * Things that appear without a jump (see `StreamFadeOptions`): a blend band at every `maxDistance` of the
+   * archetypes, and a timed coming-in and going-out of the cells that join or leave the drawn cover (newly uploaded
+   * cells, a parent and its children swapping, a refreshed cell). Drawn by a screen-door dither (`DITHER_FADE_GLSL`
+   * of core), only for materials whose programs take it: a program that uses `u_whFade` gets the fade of its cell per
+   * draw, one that uses `u_whFadeBand` the bands of its archetype (with `u_whFadeEye`). Other materials are drawn as
+   * without the option, and a cell that left the cover keeps only its fading materials until its fade is over.
+   * Default off: nothing of this is set or drawn.
+   */
+  fade?: StreamFadeOptions;
 }
 
 /** Told when a cell of a `StreamedWorld` reaches the GPU or leaves it (`StreamedWorld.listen`); both parts optional. */
@@ -119,6 +162,33 @@ interface GpuCell {
   bytes: number;
   /** With `horizon`: the largest distance from the sphere's centre that the cell's box reaches. Otherwise 0. */
   maxRadius: number;
+  /**
+   * Kept shadow maps (`ShadowOptions.reuse`): the distances from the eye between which the levels of detail of the
+   * cell's instances stay as they were drawn into the map (lo exclusive, hi inclusive; NaN before the first look), and
+   * where its blend between levels stood when its shadow was drawn (wholly before it, under way, wholly beyond it).
+   */
+  lodLo: number;
+  lodHi: number;
+  morphing: 'near' | 'blend' | 'far';
+  /** With `fade` and a step in the shadow pass: the side of its fade its shadow was drawn with. */
+  fadeShadow: string;
+  /** With `fade` and the dither in the shadow pass: the forms per batch its shadow was drawn with (and the snapped eye while in a band). */
+  bandShadow: string;
+}
+
+/** The fade numbers of the last frame (`StreamedWorldStats.fade`, only with the `fade` option). */
+export interface StreamFadeStats {
+  /** Cells coming in, going out, and the GPU bytes of released cells kept drawn while they go out. */
+  incoming: number;
+  outgoing: number;
+  outgoingBytes: number;
+  /** Colour pass: batches drawn with two forms (or a form going out at its end) and the draws that added. */
+  bandBatches: number;
+  bandDraws: number;
+  /** Colour pass: draws of cells going out. */
+  outgoingDraws: number;
+  /** Shadow side: `'dither'` or `'step'` (the resolved `StreamFadeOptions.shadow`). */
+  shadow: 'dither' | 'step';
 }
 
 export interface StreamedWorldStats extends StreamingCounters {
@@ -132,8 +202,13 @@ export interface StreamedWorldStats extends StreamingCounters {
   uploads: number;
   blockingMs: number;
   blockingJobs: number;
-  /** Average generation time of one cell, measured where it ran (worker or main thread). */
+  /**
+   * Average generation time of one cell, measured where it ran (`CellResult.ms`, or the page's clock for a blocking
+   * provider whose results carry none), over `generateSamples` cells. Results read from a file or a store carry no
+   * time and are not samples.
+   */
   generateMsAvg: number;
+  generateSamples: number;
   /** Average upload time of one cell. */
   uploadMsAvg: number;
   renderOrigin: WorldPos;
@@ -141,6 +216,16 @@ export interface StreamedWorldStats extends StreamingCounters {
   shapeMismatches: number;
   /** Cells the last view culling left out because they lie behind the horizon (0 without the `horizon` option). */
   horizonCulled: number;
+  /** Distinct cells whose last job failed and that have not succeeded since. */
+  failingCells: number;
+  /** The failing cells with the most attempts (at most 8): key, attempts, last message, wait before the next one. */
+  failures: FailingCell[];
+  /** Failing cells still waiting for their retry (they are not requested before it). */
+  retriesWaiting: number;
+  /** As `StreamedWorld.stalled`. */
+  stalled: boolean;
+  /** With the `fade` option only. */
+  fade?: StreamFadeStats;
 }
 
 /** What the blend between levels needs for one draw: the viewer and the range of every level in use. */
@@ -157,6 +242,14 @@ interface BlockingJob {
   abort: AbortController;
 }
 
+/** A finished job: its request, its controller, and the page's time for a blocking job. */
+interface Arrived {
+  req: CellRequest;
+  abort: AbortController;
+  result: CellResult;
+  pageMs: number | undefined;
+}
+
 export class StreamedWorld implements Layer {
   /** Name in profiles (`Layer.name`). */
   readonly name: string = 'streamed-world';
@@ -168,6 +261,8 @@ export class StreamedWorld implements Layer {
   /** Textures and uniforms per material name (see the options of the same names). */
   textures: Record<string, Record<string, Texture | null>>;
   materialUniforms: Record<string, Uniforms>;
+  /** `StreamedWorldOptions.materialOrder`, or null. */
+  private readonly materialOrder: Readonly<Record<string, number>> | null;
   private readonly gpuCeiling: number | undefined;
   private readonly uploadAhead: boolean;
   /** Cells on the GPU ahead of need (`uploadAhead`): uploaded, not yet RESIDENT for the manager, with their bytes. */
@@ -186,6 +281,7 @@ export class StreamedWorld implements Layer {
   private readonly blockingMs: number;
   private readonly onActivity: () => void;
   private readonly now: () => number;
+  private readonly fadeNow: () => number;
   private tickets: Ticket[] = [];
   private readonly cpu = new Map<string, CellContent>();
   private readonly gpu = new Map<string, GpuCell>();
@@ -197,11 +293,24 @@ export class StreamedWorld implements Layer {
   private readonly archetypeMeshes = new Map<string, Mesh[]>();
   private readonly running = new Map<string, AbortController>();
   private readonly blocking: BlockingJob[] = [];
-  private readonly arrived: { req: CellRequest; result: CellResult }[] = [];
-  private readonly failedJobs: CellRequest[] = [];
+  private readonly arrived: Arrived[] = [];
+  private readonly failedJobs: { req: CellRequest; error: unknown }[] = [];
+  private readonly retry: CellRetry;
+  /** The wake-up at the end of the earliest retry wait (a frame for the retry), and when it fires (`now`). */
+  private wake: ReturnType<typeof setTimeout> | null = null;
+  private wakeAt = Infinity;
   private pendingUploads: CellId[] = [];
   private drawList: GpuCell[] = [];
   private drawKey = '';
+  /** What the draw list, the scene bounds and the key were made from: the manager's cover, the GPU cells, the origin. */
+  private drawnSeen: readonly CellId[] | null = null;
+  private gpuChanges = 0;
+  private gpuSeen = -1;
+  private originSeen: WorldPos = [NaN, NaN, NaN];
+  private boundsSeen: { min: Vec3; max: Vec3 } | null = null;
+  private morphSeen = '';
+  /** Failing cells still waiting at the last step: one fewer means a wait ended and the manager must plan again. */
+  private retryWaiting = 0;
   private viewList: GpuCell[] = [];
   private shadowList: GpuCell[] = [];
   private eye: Vec3 = [0, 0, 0];
@@ -215,6 +324,25 @@ export class StreamedWorld implements Layer {
   /** Hash of the manager's world shape; a cell that states another one is refused. */
   private readonly shape: number;
   private shapeMismatches = 0;
+  /** With `fade`: its options, the book of cells coming and going, the bands per archetype. Null without it. */
+  private readonly fadeOptions: ResolvedFade | null;
+  private readonly fades: FadeBook<GpuCell> | null;
+  private readonly bands = new Map<string, FormBand[]>();
+  private readonly shadowDither: boolean;
+  /** Grid of the eye the shadow pass measures the bands from (world, so the origin's moves change nothing), in metres. */
+  private readonly shadowEyeGridM: number;
+  private shadowEye: Vec3 = [0, 0, 0];
+  private shadowEyeKey = '';
+  private outView: GpuCell[] = [];
+  private outShadow: GpuCell[] = [];
+  private fadeFrame = { bandBatches: 0, bandDraws: 0, outgoingDraws: 0 };
+  /** With `fade`: the time of this step (read once per step), and the book's set of cells going out the bounds were made with. */
+  private stepNow = 0;
+  /** With `fade`: whether a material's shadow program takes the band (seen at its last shadow draw). */
+  private readonly shadowTakesBand = new Map<Material, boolean>();
+  private fadesSeen = -1;
+  /** Programs by whether they take the cell fade and the band. */
+  private readonly takes = new WeakMap<object, { fade: boolean; band: boolean }>();
 
   constructor(o: StreamedWorldOptions) {
     this.renderer = o.renderer;
@@ -223,6 +351,11 @@ export class StreamedWorld implements Layer {
     this.uploadAhead = o.uploadAhead ?? false;
     this.textures = o.textures ?? {};
     this.materialUniforms = o.materialUniforms ?? {};
+    // The entries are read once: the checked values are the ones kept (a getter cannot answer differently later), and
+    // changing the caller's object afterwards changes nothing (the order is fixed).
+    const orderEntries = o.materialOrder ? Object.entries(o.materialOrder) : null;
+    if (orderEntries) for (const [name, v] of orderEntries) if (!Number.isFinite(v)) throw new Error(`StreamedWorld: materialOrder of '${name}' is ${v}, not a finite number`);
+    this.materialOrder = orderEntries ? Object.freeze(Object.fromEntries(orderEntries)) : null;
     if (o.onResident || o.onReleased) this.listeners = [{ ...(o.onResident ? { resident: o.onResident } : {}), ...(o.onReleased ? { released: o.onReleased } : {}) }];
     this.provider = o.provider;
     this.materials = o.materials;
@@ -233,9 +366,49 @@ export class StreamedWorld implements Layer {
     this.blockingMs = o.blockingMsPerFrame ?? 6;
     this.onActivity = o.onActivity ?? ((): void => {});
     this.now = o.now ?? ((): number => performance.now());
+    this.fadeNow = o.fadeNow ?? this.now;
     this.morph = o.morph ?? false;
     this.horizon = o.horizon ?? null;
     this.shape = shapeHash(o.config.shape);
+    this.retry = new CellRetry(o.retry ?? {}, o.onCellError ?? null, this.now);
+    this.fadeOptions = o.fade ? resolveFade(o.fade) : null;
+    const shape = this.manager.config.shape;
+    // Two cells are one place when one lies in the other: the closer the levels, the closer the relation (a parent
+    // before a grandparent). A copy of the same cell comes last: the two hold the same surface, so where both draw a
+    // pixel it shows the same surface, while two levels drawn at once would fight in depth.
+    const relation = (a: GpuCell, b: GpuCell): number => {
+      let [fine, coarse] = a.cell.level >= b.cell.level ? [a.cell, b.cell] : [b.cell, a.cell];
+      const levels = fine.level - coarse.level;
+      if (fine.face !== coarse.face) return Infinity;
+      while (fine.level > coarse.level) {
+        const up = shape.parent(fine);
+        if (!up) return Infinity;
+        fine = up;
+      }
+      if (!(fine.x === coarse.x && fine.y === coarse.y && fine.face === coarse.face)) return Infinity;
+      return levels > 0 ? levels : 64;
+    };
+    this.fades = this.fadeOptions && this.fadeOptions.durationMs > 0 ? new FadeBook<GpuCell>(this.fadeOptions.durationMs, this.fadeOptions.maxLeavingBytes, relation) : null;
+    const fo = this.fadeOptions;
+    let narrowest = Infinity;
+    if (fo) {
+      for (const [name, arch] of Object.entries(this.archetypes)) {
+        const b = formBands(arch.lods.map((l) => l.maxDistance), fo);
+        this.bands.set(name, b);
+        for (const f of b) {
+          if (f.band[1] > 0) narrowest = Math.min(narrowest, 1 / f.band[1]);
+          if (f.band[3] > 0) narrowest = Math.min(narrowest, 1 / f.band[3]);
+        }
+      }
+    }
+    const mode = fo?.shadow ?? 'step';
+    this.shadowDither = mode === 'dither' || (mode === 'auto' && (o.renderer.shadowReuse || (o.renderer.shadowMode ?? 'single') !== 'single'));
+    this.shadowEyeGridM = Math.max(0.25, Number.isFinite(narrowest) ? narrowest / 16 : 1);
+    // A failing cell is not requested while it waits for its retry: it takes no slot from cells that would succeed.
+    this.manager.eligible = (key) => this.retry.count === 0 || this.retry.waitMs(key) <= 0;
+    // Its answers change only when a wait ends (seen in `step`), with a failure or a success (the manager sees those)
+    // and with `retryFailed` and `refresh`: told to the manager, so a step that changes nothing can skip its plan.
+    this.manager.eligibleSignals = true;
     const hook = (): void => this.step();
     this.renderer.beforeFrame.push(hook);
     // A device that keeps its uploads restores the meshes itself; otherwise the cells are uploaded again.
@@ -259,10 +432,15 @@ export class StreamedWorld implements Layer {
     for (const key of [...this.gpu.keys()]) {
       const g = this.gpu.get(key)!;
       this.gpu.delete(key);
+      this.gpuChanges++;
       if (!this.aheadGpu.has(key)) this.emitReleased(g.cell);
     }
     this.aheadGpu.clear();
     this.aheadBytes = 0;
+    // Cells going out died with the context too: forgotten, not deleted.
+    this.fades?.finish();
+    this.outView = [];
+    this.outShadow = [];
     // The shared archetype meshes died with the context as well: made again on their next use.
     this.archetypeMeshes.clear();
     this.manager.dropResident();
@@ -270,6 +448,7 @@ export class StreamedWorld implements Layer {
     this.viewList = [];
     this.shadowList = [];
     this.drawKey = '';
+    this.drawnSeen = null;
     this.onActivity();
   }
 
@@ -303,9 +482,34 @@ export class StreamedWorld implements Layer {
     this.eyeWorld = [p[0], p[1], p[2]];
   }
 
-  /** True when every wanted cell is on the GPU and drawn, and no upload waits. */
+  /**
+   * True when every wanted cell is on the GPU and drawn, and no upload waits. A wanted cell that keeps failing keeps
+   * it false; `stalled` tells that case apart.
+   */
   get settled(): boolean {
     return this.manager.settled && this.pendingUploads.length === 0 && this.drawList.length === this.manager.drawn().length;
+  }
+
+  /**
+   * True when the image is not settled and only failing cells hold it back: a wanted cell is failing and waits for
+   * its retry, no job runs or waits for the main thread or a slot, no result or upload waits, and nothing new was
+   * loaded that could change the plan. The next change can only come from a retry (or new tickets). A page that
+   * waits for `settled` may stop at `settled || stalled` and show `stats().failures`.
+   */
+  get stalled(): boolean {
+    if (this.settled || this.retry.count === 0) return false;
+    if (this.running.size > 0 || this.blocking.length > 0 || this.arrived.length > 0 || this.failedJobs.length > 0 || this.pendingUploads.length > 0 || this.manager.stale) return false;
+    const c = this.manager.counters();
+    if (c.inFlight > 0 || c.queued > 0) return false;
+    return this.manager.wanted().some((cell) => this.retry.has(cellKey(cell)));
+  }
+
+  /** Forgets every failure: failing cells are tried again at once (for example after the provider's data changed). */
+  retryFailed(): void {
+    this.retry.reset();
+    this.manager.clearFailures();
+    this.manager.invalidate();
+    this.onActivity();
   }
 
   /**
@@ -318,7 +522,7 @@ export class StreamedWorld implements Layer {
     return this.settled && this.manager.prefetched && this.aheadWaiting === 0;
   }
 
-  /** True while jobs run or wait, or uploads wait. */
+  /** True while jobs run or wait for a slot, or uploads wait. A failing cell waiting for its retry does not count. */
   get busy(): boolean {
     const c = this.manager.counters();
     return c.inFlight > 0 || c.queued > 0 || this.pendingUploads.length > 0 || this.blocking.length > 0 || this.arrived.length > 0 || this.manager.stale || this.manager.refreshes().pending > 0;
@@ -330,14 +534,23 @@ export class StreamedWorld implements Layer {
       cellsVisible: this.viewList.length,
       ...this.frame,
       generateMsAvg: this.totals.genJobs ? this.totals.genMs / this.totals.genJobs : 0,
+      generateSamples: this.totals.genJobs,
       uploadMsAvg: this.totals.upCells ? this.totals.upMs / this.totals.upCells : 0,
       renderOrigin: this.origin,
       shapeMismatches: this.shapeMismatches,
       horizonCulled: this.horizonCulled,
+      failingCells: this.retry.count,
+      failures: this.retry.list(),
+      retriesWaiting: this.retry.waiting(),
+      stalled: this.stalled,
+      ...(this.fadeOptions ? { fade: { ...(this.fades?.counts() ?? { incoming: 0, outgoing: 0, outgoingBytes: 0 }), ...this.fadeFrame, shadow: this.shadowDither ? ('dither' as const) : ('step' as const) } } : {}),
     };
   }
 
-  /** Adds generation time measured elsewhere (a worker pool) to the average. */
+  /**
+   * Adds generation time measured elsewhere to the average. Results that carry their own time (`CellResult.ms`, as
+   * `WorkerCellProvider` gives) are counted already; call this only for time the results do not report.
+   */
   recordGeneration(ms: number, jobs: number): void {
     this.totals.genMs += ms;
     this.totals.genJobs += jobs;
@@ -346,12 +559,19 @@ export class StreamedWorld implements Layer {
   /** One streaming step. Runs at the start of every rendered frame (renderer.beforeFrame). */
   step(): void {
     const m = this.manager;
+    // The blend reads the clock once per step: every fade that starts, turns or ends in it shares that time.
+    if (this.fades) this.stepNow = this.fadeNow();
     // 1. Results that arrived since the last frame.
-    for (const { req, result } of this.arrived.splice(0)) this.accept(req, result);
-    for (const req of this.failedJobs.splice(0)) m.fail(req);
+    for (const a of this.arrived.splice(0)) this.accept(a);
+    for (const { req, error } of this.failedJobs.splice(0)) this.failed(req, error);
 
     // 2. Decisions. With a GPU ceiling the manager is told what everything but the cells holds right now.
     // Cells uploaded ahead of need are neither the manager's nor part of the reserve.
+    if (this.retry.count > 0) {
+      const waiting = this.retry.waiting();
+      if (waiting < this.retryWaiting) m.invalidate();
+      this.retryWaiting = waiting;
+    } else this.retryWaiting = 0;
     if (this.gpuCeiling !== undefined) m.gpuReserveBytes = Math.max(0, this.renderer.device.memory().total - m.counters().gpuBytes - this.aheadBytes);
     const a = m.update(this.tickets);
     for (const c of a.cancels) {
@@ -366,7 +586,9 @@ export class StreamedWorld implements Layer {
       this.release(k);
       this.cpu.delete(k);
     }
-    for (const req of a.requests) this.start(req);
+    // The blend's byte ceiling holds before anything new is allocated.
+    this.trimFades();
+    for (const req of a.requests) this.dispatch(req, new AbortController());
 
     // 3. Main-thread jobs within the budget (at least one).
     const t0 = this.now();
@@ -374,12 +596,16 @@ export class StreamedWorld implements Layer {
     while (this.blocking.length > 0 && (jobs === 0 || this.now() - t0 < this.blockingMs)) {
       const job = this.blocking.shift()!;
       const tj = this.now();
+      // The page's time of the call; a result that reports its own time (`CellResult.ms`) is counted by that instead.
+      const timed = { ms: undefined as number | undefined };
       this.provider.request(job.req.cell, job.abort.signal).then(
-        (result) => this.arrived.push({ req: job.req, result }),
-        () => this.failedJobs.push(job.req),
+        (result) => this.arrived.push({ req: job.req, abort: job.abort, result, pageMs: timed.ms }),
+        (error: unknown) => {
+          // Only a job this part cancelled is dropped silently; any other rejection is a failure, whatever its name.
+          if (!job.abort.signal.aborted) this.failedJobs.push({ req: job.req, error });
+        },
       );
-      this.totals.genMs += this.now() - tj;
-      this.totals.genJobs++;
+      timed.ms = this.now() - tj;
       jobs++;
     }
     this.frame.blockingMs = this.now() - t0;
@@ -411,6 +637,7 @@ export class StreamedWorld implements Layer {
       const content = this.cpu.get(k)!;
       const g = this.upload(content);
       this.gpu.set(k, g);
+      this.gpuChanges++;
       m.resident(c, g.bytes);
       this.emitResident(c, g.meshes, content);
       this.totals.upMs += this.now() - tu;
@@ -429,6 +656,7 @@ export class StreamedWorld implements Layer {
         const tu = this.now();
         const g = this.upload(this.cpu.get(k)!);
         this.gpu.set(k, g);
+        this.gpuChanges++;
         this.aheadGpu.set(k, g.bytes);
         this.aheadBytes += g.bytes;
         this.totals.upMs += this.now() - tu;
@@ -442,27 +670,108 @@ export class StreamedWorld implements Layer {
     this.frame.uploads = ups;
 
     // 5. What to draw; scene bounds in render space; shadows refit when the set changes.
+    // Made again only when the cover, the cells on the GPU or the origin changed: a frame that changes nothing
+    // compares a few numbers here.
     const drawn = m.drawn();
-    this.drawList = drawn.map((c) => this.gpu.get(cellKey(c))).filter((g): g is GpuCell => g !== undefined);
-    const key = `${this.origin[0]},${this.origin[1]},${this.origin[2]}|${this.drawList.map((g) => g.key).join(';')}${this.morph ? this.morphKey() : ''}`;
-    if (key !== this.drawKey) {
-      this.drawKey = key;
-      this.renderer.invalidateShadows();
+    const o = this.origin;
+    let listStale = false;
+    if (drawn !== this.drawnSeen || this.gpuChanges !== this.gpuSeen) {
+      this.drawnSeen = drawn;
+      this.gpuSeen = this.gpuChanges;
+      const list = drawn.map((c) => this.gpu.get(cellKey(c))).filter((g): g is GpuCell => g !== undefined);
+      listStale = list.length !== this.drawList.length || list.some((g, i) => g !== this.drawList[i]);
+      if (listStale) {
+        // Kept shadow maps: the places of the cells that came and went are drawn again.
+        if (this.renderer.shadowReuse) this.shadowsChanged(this.drawList, list);
+        // The blend: what joined comes in, what left goes out.
+        this.fades?.changed(this.drawList, list, this.stepNow);
+        this.drawList = list;
+      }
     }
-    this.renderer.bounds = this.sceneBounds();
-    if (this.busy) this.onActivity();
+    const fading = this.fadeOptions ? this.fadeStep() : false;
+    const originMoved = o[0] !== this.originSeen[0] || o[1] !== this.originSeen[1] || o[2] !== this.originSeen[2];
+    if (originMoved) this.originSeen = [o[0], o[1], o[2]];
+    // The scene bounds hold the cells going out as well: made again when that set changes.
+    let boundsStale = listStale || originMoved;
+    if (this.fades && this.fades.revision !== this.fadesSeen) {
+      this.fadesSeen = this.fades.revision;
+      boundsStale = true;
+    }
+    const morphKey = this.morph ? this.morphKey() : '';
+    if (this.renderer.shadowReuse) {
+      // Kept shadow maps: an origin that moved changes nothing; a blend that moved on redraws the cells blending.
+      if (morphKey !== this.morphSeen) {
+        this.morphSeen = morphKey;
+        this.morphShadows();
+      }
+      if (this.fadeOptions) this.bandShadows();
+      else this.lodShadows();
+      if (boundsStale) this.boundsSeen = this.sceneBounds();
+    } else if (listStale || originMoved || morphKey !== this.morphSeen || this.drawKey === '' || fading) {
+      this.morphSeen = morphKey;
+      const key = `${o[0]},${o[1]},${o[2]}|${this.drawList.map((g) => g.key).join(';')}${morphKey}${fading ? `|f${this.now()}` : ''}`;
+      if (key !== this.drawKey) {
+        this.drawKey = key;
+        this.renderer.invalidateShadows();
+      }
+      if (boundsStale) this.boundsSeen = this.sceneBounds();
+    } else if (boundsStale) this.boundsSeen = this.sceneBounds();
+    this.renderer.bounds = this.boundsSeen;
+    if (this.busy || this.fades?.active) this.onActivity();
+    this.armWake();
   }
 
-  /** Accepts a finished job (stale results are dropped by the manager). */
-  private accept(req: CellRequest, result: CellResult): void {
-    this.running.delete(req.key);
+  /** Asks for a frame when the earliest retry wait ends (nothing else may ask for one meanwhile). */
+  private armWake(): void {
+    const ms = this.retry.nextWaitMs();
+    if (ms === null) {
+      this.cancelWake();
+      return;
+    }
+    const at = this.now() + ms;
+    if (this.wake !== null && this.wakeAt <= at) return;
+    this.cancelWake();
+    this.wakeAt = at;
+    this.wake = setTimeout(() => {
+      this.wake = null;
+      this.wakeAt = Infinity;
+      this.onActivity();
+    }, ms + 1);
+    // In Node the wake-up does not keep the process alive.
+    (this.wake as { unref?: () => void }).unref?.();
+  }
+
+  private cancelWake(): void {
+    if (this.wake !== null) clearTimeout(this.wake);
+    this.wake = null;
+    this.wakeAt = Infinity;
+  }
+
+  /**
+   * Accepts a finished job. A stale result (the cell's job was cancelled or replaced meanwhile) changes nothing but the
+   * manager's stale count: not the successor's controller, not the cell's retry state.
+   */
+  private accept(job: Arrived): void {
+    const { req, abort, result } = job;
+    if (this.running.get(req.key) === abort) this.running.delete(req.key);
     const content = result.content;
+    // One time per generated cell: where it was generated (a worker), or the page's for a blocking provider.
+    const ms = result.ms ?? job.pageMs;
+    if (ms !== undefined) {
+      this.totals.genMs += ms;
+      this.totals.genJobs++;
+    }
+    if (!this.manager.isCurrent(req)) {
+      this.manager.complete(req, 0);
+      return;
+    }
     // A cell built for another world shape (another radius, another root edge) must not be drawn in this one.
     if (content.shapeHash !== undefined && content.shapeHash !== this.shape) {
       this.shapeMismatches++;
-      this.manager.fail(req);
+      this.failed(req, new Error(`cell ${req.key} was built for another world shape (${content.shapeHash}, expected ${this.shape})`));
       return;
     }
+    this.retry.succeeded(req.key);
     if (!this.manager.complete(req, cellContentBytes(content), content.error)) return;
     this.cpu.set(req.key, content);
     // New content of a cell drawn with out-of-date content (`refresh`): swapped on the GPU before this frame draws.
@@ -473,12 +782,19 @@ export class StreamedWorld implements Layer {
   private swap(cell: CellId, content: CellContent): void {
     const k = cellKey(cell);
     const tu = this.now();
-    const g = this.upload(content);
+    const before = this.gpu.get(k);
+    // The old data is released first: with the blend, over its byte ceiling, it is deleted before the new is made.
     this.release(k);
+    this.trimFades();
+    const g = this.upload(content);
     this.gpu.set(k, g);
+    this.gpuChanges++;
     this.manager.swapped(cell, g.bytes);
     this.emitResident(cell, g.meshes, content);
-    this.renderer.invalidateShadows();
+    if (this.renderer.shadowReuse) {
+      if (before) this.shadowChangedAt(before);
+      this.shadowChangedAt(g);
+    } else this.renderer.invalidateShadows();
     this.totals.upMs += this.now() - tu;
     this.totals.upCells++;
   }
@@ -517,12 +833,28 @@ export class StreamedWorld implements Layer {
   }
 
   /**
+   * A job failed: the manager is told, the failure is counted and the retry waits, then it is reported
+   * (`onCellError`). The wait of the retry replaces the manager's wait in steps. A late failure of a job that was
+   * cancelled or replaced (its epoch is old) is not counted.
+   */
+  private failed(req: CellRequest, error: unknown): void {
+    if (!this.manager.isCurrent(req)) return;
+    this.manager.fail(req);
+    this.manager.clearFailures([req.cell]);
+    this.retry.failed(req.key, req.cell, error);
+  }
+
+  /**
    * The content of these cells is out of date (`StreamingManager.refresh`): cells on the GPU stay drawn and are
-   * swapped when their new content arrives, other loaded cells are built again when wanted. Returns how many tracked
-   * cells it touched.
+   * swapped when their new content arrives, other loaded cells are built again when wanted. Their failures are
+   * forgotten (they are tried at once). Returns how many tracked cells it touched.
    */
   refresh(cells: Iterable<CellId>): number {
-    const n = this.manager.refresh(cells);
+    const list = [...cells];
+    this.retry.reset(list.map(cellKey));
+    this.manager.clearFailures(list);
+    this.manager.invalidate();
+    const n = this.manager.refresh(list);
     if (n > 0) this.onActivity();
     return n;
   }
@@ -565,8 +897,7 @@ export class StreamedWorld implements Layer {
     return `|m${Math.round(t.center[0] / q)},${Math.round(t.center[1] / q)},${Math.round(t.center[2] / q)},${Math.round((t.altitude ?? 0) / q)},${finest}`;
   }
 
-  private start(req: CellRequest): void {
-    const abort = new AbortController();
+  private dispatch(req: CellRequest, abort: AbortController): void {
     if (this.provider.blocking) {
       this.blocking.push({ req, abort });
       return;
@@ -574,14 +905,15 @@ export class StreamedWorld implements Layer {
     this.running.set(req.key, abort);
     this.provider.request(req.cell, abort.signal).then(
       (result) => {
-        this.arrived.push({ req, result });
+        this.arrived.push({ req, abort, result, pageMs: undefined });
         this.onActivity();
       },
       (e: unknown) => {
         // A cancelled job may already have a successor under the same key; leave that one's controller alone.
         if (this.running.get(req.key) === abort) this.running.delete(req.key);
-        // An aborted job was cancelled by the manager, which already raised the cell's epoch.
-        if ((e as Error)?.name !== 'AbortError') this.failedJobs.push(req);
+        // Only a job this part cancelled (its signal fired; the manager raised the cell's epoch) is dropped silently.
+        // A rejection named AbortError with the signal still live is a failure like any other.
+        if (!abort.signal.aborted) this.failedJobs.push({ req, error: e });
         this.onActivity();
       },
     );
@@ -590,7 +922,7 @@ export class StreamedWorld implements Layer {
   private upload(c: CellContent): GpuCell {
     const r = this.renderer;
     const key = cellKey(c.cell);
-    const g: GpuCell = { cell: c.cell, key, origin: this.manager.config.shape.origin(c.cell), bounds: c.bounds, meshes: [], batches: [], bytes: 0, maxRadius: 0 };
+    const g: GpuCell = { cell: c.cell, key, origin: this.manager.config.shape.origin(c.cell), bounds: c.bounds, meshes: [], batches: [], bytes: 0, maxRadius: 0, lodLo: NaN, lodHi: NaN, morphing: 'near', fadeShadow: '', bandShadow: '' };
     if (this.horizon) {
       const o = g.origin;
       const b = c.bounds;
@@ -626,13 +958,11 @@ export class StreamedWorld implements Layer {
   private release(key: string): void {
     const g = this.gpu.get(key);
     if (!g) return;
-    const d = this.renderer.device;
-    for (const m of g.meshes) d.deleteMesh(m.mesh);
-    for (const b of g.batches) {
-      for (const l of b.lods) d.deleteMesh(l);
-      d.deleteInstances(b.instances);
-    }
+    // The blend: a cell that is drawn (or going out) stays drawn until its going-out is over, then it is deleted.
+    const kept = this.fades !== null && !this.aheadGpu.has(key) && this.fades.release(g, this.drawList.includes(g), g.bytes, this.stepNow);
+    if (!kept) this.deleteGpu(g);
     this.gpu.delete(key);
+    this.gpuChanges++;
     // A cell uploaded ahead of need was never announced as resident.
     const ahead = this.aheadGpu.get(key);
     if (ahead !== undefined) {
@@ -641,6 +971,246 @@ export class StreamedWorld implements Layer {
       return;
     }
     this.emitReleased(g.cell);
+  }
+
+  private deleteGpu(g: GpuCell): void {
+    const d = this.renderer.device;
+    for (const m of g.meshes) d.deleteMesh(m.mesh);
+    for (const b of g.batches) {
+      for (const l of b.lods) d.deleteMesh(l);
+      d.deleteInstances(b.instances);
+    }
+  }
+
+  /** True while a cell comes in or goes out (`fade`): the page keeps drawing frames until it is false. */
+  get fading(): boolean {
+    return this.fades?.active ?? false;
+  }
+
+  /** Over the blend's byte ceiling: the released cells that left first are deleted now. */
+  private trimFades(): void {
+    if (!this.fades) return;
+    const cut = this.fades.trim();
+    for (const g of cut) {
+      if (this.renderer.shadowReuse) this.shadowChangedAt(g);
+      this.deleteGpu(g);
+    }
+    if (cut.length > 0 && !this.renderer.shadowReuse) this.renderer.invalidateShadows();
+  }
+
+  /** Ends every coming-in and going-out at once (after a cut, for a picture that must not wait). */
+  finishFades(): void {
+    if (!this.fades) return;
+    // Kept shadow maps: the places of the cells going out are drawn again too (they may lie outside every drawn cell).
+    if (this.renderer.shadowReuse) for (const g of this.fades.outgoing()) this.shadowChangedAt(g);
+    for (const g of this.fades.finish()) this.deleteGpu(g);
+    this.outView = [];
+    this.outShadow = [];
+    if (this.renderer.shadowReuse) for (const g of this.drawList) this.shadowChangedAt(g);
+    else this.renderer.invalidateShadows();
+    this.onActivity();
+  }
+
+  /**
+   * The blend's part of a step: ends the fades that are over (and deletes the released cells among them), redraws
+   * the shadows of what fades and moves the eye of the shadow pass's bands. Returns true when the shadow map of a
+   * renderer without kept maps must be drawn again this frame.
+   */
+  private fadeStep(): boolean {
+    const now = this.stepNow;
+    let redraw = false;
+    if (this.fades) {
+      const was = this.fades.active;
+      // The shadows of every cell that fades now or ended its fade in this step.
+      const touched: GpuCell[] = [...this.fades.incoming(), ...this.fades.outgoing()];
+      for (const g of this.fades.update(now)) this.deleteGpu(g);
+      if (touched.length > 0) {
+        if (this.shadowDither) {
+          redraw = true;
+          if (this.renderer.shadowReuse) for (const g of touched) this.shadowChangedAt(g);
+        } else {
+          // A step: only where a cell's shadow switches (half way) or the cell is gone.
+          for (const g of touched) {
+            const f = this.fades.fadeOf(g, now);
+            const sig = f ? `${f.side}${f.t > 0.5 ? 1 : 0}` : 'whole';
+            if (sig === g.fadeShadow) continue;
+            g.fadeShadow = sig;
+            redraw = true;
+            if (this.renderer.shadowReuse) this.shadowChangedAt(g);
+          }
+        }
+      }
+      if (was && !this.fades.active) redraw = true;
+    }
+    // The bands of the shadow pass are measured from an eye snapped to a world grid: a shadow changes only in steps.
+    const q = this.shadowEyeGridM;
+    const e = this.eyeWorld;
+    const sx = Math.round(e[0] / q);
+    const sy = Math.round(e[1] / q);
+    const sz = Math.round(e[2] / q);
+    const key = `${sx},${sy},${sz}`;
+    const moved = key !== this.shadowEyeKey;
+    this.shadowEyeKey = key;
+    this.shadowEye = this.toRender([sx * q, sy * q, sz * q]);
+    if (moved && !this.renderer.shadowReuse && this.bands.size > 0) {
+      // Without kept maps: redrawn when a cell lies in a band, or when the forms a cell draws changed (the eye may
+      // have crossed a whole band between two steps).
+      for (const g of this.drawList) {
+        if (g.batches.length === 0) continue;
+        const sig = this.formSignature(g, this.shadowEye);
+        if (sig !== g.bandShadow) {
+          if (g.bandShadow !== '') redraw = true;
+          g.bandShadow = sig;
+        }
+        if (!redraw && this.cellInBand(g, this.shadowEye)) redraw = true;
+      }
+    }
+    return redraw;
+  }
+
+  /** The forms the cell's batches draw in the shadow pass, seen from `eye`, as a string. */
+  private formSignature(g: GpuCell, eye: Vec3): string {
+    const b = this.box(g);
+    const near = distanceToBox(eye, b);
+    const far = farthest(eye, b);
+    let sig = '';
+    for (const batch of g.batches) {
+      if (this.shadowTakesBand.get(batch.material) === false) {
+        const d = distanceToBox(this.eye, b);
+        sig += `l${this.archetypes[batch.archetype]!.lods.findIndex((l) => d <= l.maxDistance)},`;
+      } else sig += `${formsBetween(this.bands.get(batch.archetype)!, near, far).join(' ')},`;
+    }
+    return sig;
+  }
+
+  /** Whether any batch of the cell that takes the band lies across one of its archetype's bands, seen from `eye`. */
+  private cellInBand(g: GpuCell, eye: Vec3): boolean {
+    const b = this.box(g);
+    const near = distanceToBox(eye, b);
+    const far = farthest(eye, b);
+    for (const batch of g.batches) {
+      const bands = this.bands.get(batch.archetype);
+      if (bands && inBands(bands, near, far)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Kept shadow maps with the bands (dither or step): a cell is drawn again when the forms its batches draw change or,
+   * while it lies in a band, when the snapped eye of the shadow pass moved.
+   */
+  private bandShadows(): void {
+    const eye = this.shadowEye;
+    for (const g of this.drawList) {
+      if (g.batches.length === 0) continue;
+      const b = this.box(g);
+      const near = distanceToBox(eye, b);
+      const far = farthest(eye, b);
+      let sig = '';
+      let band = false;
+      for (const batch of g.batches) {
+        const bands = this.bands.get(batch.archetype)!;
+        if (this.shadowTakesBand.get(batch.material) === false) {
+          // A shadow program without the band draws the form of the actual eye's distance, as without the option.
+          const d = distanceToBox(this.eye, b);
+          sig += `l${this.archetypes[batch.archetype]!.lods.findIndex((l) => d <= l.maxDistance)},`;
+          continue;
+        }
+        sig += `${formsBetween(bands, near, far).join(' ')},`;
+        if (inBands(bands, near, far)) band = true;
+      }
+      if (band) sig += this.shadowEyeKey;
+      // The first look after the upload: its place is drawn as it joins the list.
+      if (g.bandShadow !== '' && g.bandShadow !== sig) this.shadowChangedAt(g);
+      g.bandShadow = sig;
+    }
+  }
+
+  /** Kept shadow maps: the place of a cell is drawn again in the next frame. */
+  private shadowChangedAt(g: GpuCell): void {
+    const b = this.box(g);
+    this.renderer.invalidateShadowsIn(b.min, b.max);
+  }
+
+  /** Kept shadow maps: the cells that left the draw list and those that joined it are drawn again. */
+  private shadowsChanged(before: readonly GpuCell[], after: readonly GpuCell[]): void {
+    const was = new Set(before);
+    const now = new Set(after);
+    for (const g of before) if (!now.has(g)) this.shadowChangedAt(g);
+    const blend = this.morph ? this.morphProbe() : null;
+    for (const g of after) {
+      if (was.has(g)) continue;
+      this.shadowChangedAt(g);
+      if (blend) g.morphing = this.blendState(g, blend);
+    }
+  }
+
+  /** The viewer of the blend in render space, its up and altitude, or null without one. */
+  private morphProbe(): { eye: Vec3; up: Vec3; altitude: number } | null {
+    const t = this.manager.viewer();
+    if (!t) return null;
+    return { eye: this.toRender(t.center), up: this.manager.config.shape.upAt(t.center), altitude: t.altitude ?? 0 };
+  }
+
+  /**
+   * Whether part of the cell may lie within its level's blend (between `startM` and `endM` of `morphRange`) as seen
+   * from the viewer ('blend'): the distance in the blend's metric lies between the distance to the box less its
+   * extent along up and the distance to its farthest corner with the altitude added. Otherwise the whole cell lies
+   * before the blend ('near', also without a blend) or beyond it ('far').
+   */
+  private blendState(g: GpuCell, p: { eye: Vec3; up: Vec3; altitude: number }): 'near' | 'blend' | 'far' {
+    const w = this.manager.morphRange(g.cell.level);
+    if (!w || !(w.endM > w.startM)) return 'near';
+    const b = this.box(g);
+    let far = 0;
+    let along = 0;
+    for (let k = 0; k < 8; k++) {
+      const x = (k & 1 ? b.max[0] : b.min[0]) - p.eye[0];
+      const y = (k & 2 ? b.max[1] : b.min[1]) - p.eye[1];
+      const z = (k & 4 ? b.max[2] : b.min[2]) - p.eye[2];
+      far = Math.max(far, x * x + y * y + z * z);
+      along = Math.max(along, Math.abs(x * p.up[0] + y * p.up[1] + z * p.up[2]));
+    }
+    const lower = Math.max(0, distanceToBox(p.eye, b) - along);
+    const upper = Math.sqrt(far + p.altitude * p.altitude);
+    if (lower < w.endM && upper > w.startM) return 'blend';
+    return upper <= w.startM ? 'near' : 'far';
+  }
+
+  /** Kept shadow maps, after the blend moved on: the cells blending now or when their shadow was drawn are drawn again. */
+  private morphShadows(): void {
+    const p = this.morphProbe();
+    if (!p) return;
+    for (const g of this.drawList) {
+      // Blending now or when its shadow was drawn, or moved from wholly before the blend to wholly beyond it (or back).
+      const now = this.blendState(g, p);
+      if (now === 'blend' || now !== g.morphing) this.shadowChangedAt(g);
+      g.morphing = now;
+    }
+  }
+
+  /**
+   * Kept shadow maps: a cell whose instances would now be drawn at another level of detail (the eye crossed one of
+   * the archetypes' `maxDistance`) is drawn again.
+   */
+  private lodShadows(): void {
+    for (const g of this.drawList) {
+      if (g.batches.length === 0) continue;
+      const d = distanceToBox(this.eye, this.box(g));
+      if (d > g.lodLo && d <= g.lodHi) continue;
+      let lo = -Infinity;
+      let hi = Infinity;
+      for (const b of g.batches) {
+        for (const l of this.archetypes[b.archetype]!.lods) {
+          if (l.maxDistance < d) lo = Math.max(lo, l.maxDistance);
+          else hi = Math.min(hi, l.maxDistance);
+        }
+      }
+      // The first look after the upload: its place is drawn as it joins the list.
+      if (!Number.isNaN(g.lodLo)) this.shadowChangedAt(g);
+      g.lodLo = lo;
+      g.lodHi = hi;
+    }
   }
 
   /** Render-space box of a drawn cell. */
@@ -655,10 +1225,11 @@ export class StreamedWorld implements Layer {
   }
 
   private sceneBounds(): { min: Vec3; max: Vec3 } | null {
-    if (this.drawList.length === 0) return null;
+    const cells = this.fades ? [...this.drawList, ...this.fades.outgoing()] : this.drawList;
+    if (cells.length === 0) return null;
     const min: Vec3 = [Infinity, Infinity, Infinity];
     const max: Vec3 = [-Infinity, -Infinity, -Infinity];
-    for (const g of this.drawList) {
+    for (const g of cells) {
       const b = this.box(g);
       for (let i = 0; i < 3; i++) {
         min[i] = Math.min(min[i]!, b.min[i]!);
@@ -681,16 +1252,28 @@ export class StreamedWorld implements Layer {
     }
     if (purpose === 'shadow') this.shadowList = kept;
     else this.viewList = kept;
+    if (this.fades) {
+      // Cells going out are culled alike (the horizon does not hide them: they are few and leave soon).
+      const out: GpuCell[] = [];
+      for (const g of this.fades.outgoing()) if (boxInVolume(this.box(g), volume)) out.push(g);
+      if (purpose === 'shadow') this.outShadow = out;
+      else this.outView = out;
+    }
     return purpose === 'view' ? kept.reduce((s, g) => s + g.batches.reduce((t, b) => t + b.count, 0), 0) : 0;
   }
 
   draw(ctx: DrawContext): void {
+    if (this.fadeOptions) {
+      this.drawFaded(ctx);
+      return;
+    }
     const list = ctx.pass === 'shadow' ? this.shadowList : this.viewList;
     if (list.length === 0) return;
     const counting = ctx.pass === 'color' || ctx.pass === 'data';
     if (counting) this.frame = { ...this.frame, drawCalls: 0, triangles: 0, instances: 0 };
-    const names = Object.keys(this.materials).sort();
+    const names = materialDrawOrder(Object.keys(this.materials), this.materialOrder);
     const morph = this.morph ? this.morphFrame() : null;
+    let stateSet = false;
     for (const name of names) {
       const material = this.materials[name]!;
       const program = material.program(ctx.pass);
@@ -699,8 +1282,7 @@ export class StreamedWorld implements Layer {
       const begin = (): void => {
         if (used) return;
         used = true;
-        const state = material.state[ctx.pass];
-        if (state) ctx.device.setState(state);
+        stateSet = materialState(ctx, material.state[ctx.pass], stateSet);
         ctx.device.use(program);
         if (ctx.pass === 'shadow') program.mat4('u_lightRender', ctx.lightRender);
         else program.int('u_shadowMap', SHADOW_MAP_UNIT);
@@ -762,17 +1344,197 @@ export class StreamedWorld implements Layer {
     }
   }
 
+  /** Whether a program takes the fade of its cell (`u_whFade`) and the bands (`u_whFadeBand`). */
+  private takesOf(program: object): { fade: boolean; band: boolean } {
+    let t = this.takes.get(program);
+    if (!t) {
+      const p = program as { loc?: (name: string) => unknown };
+      t = typeof p.loc === 'function' ? { fade: p.loc('u_whFade') !== null, band: p.loc('u_whFadeBand') !== null } : { fade: false, band: false };
+      this.takes.set(program, t);
+    }
+    return t;
+  }
+
+  /**
+   * `draw` with the `fade` option: as without it for materials that take no fade; for the others every draw gets the
+   * fade of its cell, a batch whose distances meet its archetype's bands draws every form whose span it meets, each
+   * with its ramps, and the cells going out are drawn after the list.
+   */
+  private drawFaded(ctx: DrawContext): void {
+    const shadow = ctx.pass === 'shadow';
+    const list = shadow ? this.shadowList : this.viewList;
+    const out = shadow ? this.outShadow : this.outView;
+    const counting = ctx.pass === 'color' || ctx.pass === 'data';
+    if (counting) this.frame = { ...this.frame, drawCalls: 0, triangles: 0, instances: 0 };
+    if (ctx.pass === 'color') this.fadeFrame = { bandBatches: 0, bandDraws: 0, outgoingDraws: 0 };
+    if (list.length === 0 && out.length === 0) return;
+    const names = materialDrawOrder(Object.keys(this.materials), this.materialOrder);
+    const morph = this.morph ? this.morphFrame() : null;
+    const now = this.stepNow;
+    // A step in the shadow pass: the fade switches half way and every copy in a band shows one form, the one of the
+    // band's middle (the fixed threshold 0.5 in place of the pattern), so outside the bands the shadow has the form
+    // the colour shows. The shadow pass measures from the snapped eye: its shadows change in steps of the grid.
+    const step = shadow && !this.shadowDither;
+    const eye = shadow ? this.shadowEye : this.eye;
+    const book = this.fades;
+    const none = [0, 0, 0, 0] as const;
+    let stateSet = false;
+    for (const name of names) {
+      const material = this.materials[name]!;
+      const program = material.program(ctx.pass);
+      if (!program) continue;
+      const takes = this.takesOf(program);
+      if (shadow) this.shadowTakesBand.set(material, takes.band);
+      let used = false;
+      const begin = (): void => {
+        if (used) return;
+        used = true;
+        stateSet = materialState(ctx, material.state[ctx.pass], stateSet);
+        ctx.device.use(program);
+        if (ctx.pass === 'shadow') program.mat4('u_lightRender', ctx.lightRender);
+        else program.int('u_shadowMap', SHADOW_MAP_UNIT);
+        for (const u in this.uniforms) program.set(u, this.uniforms[u]!);
+        const own = this.materialUniforms[name];
+        if (own) for (const u in own) program.set(u, own[u]!);
+        const textures = this.textures[name];
+        if (textures) {
+          let unit = SHADOW_MAP_UNIT + 1;
+          for (const sampler in textures) {
+            ctx.device.texture(unit, textures[sampler]!);
+            program.int(sampler, unit++);
+          }
+        }
+        if (morph) {
+          program.set('u_morphEye', { vec4: morph.eye });
+          program.vec3('u_morphUp', morph.up[0], morph.up[1], morph.up[2]);
+        }
+        if (takes.band) program.vec3('u_whFadeEye', eye[0], eye[1], eye[2]);
+      };
+      const drawCell = (g: GpuCell, leaving: boolean): void => {
+        // A cell going out keeps only what can fade.
+        if (leaving && !takes.fade) return;
+        const ox = g.origin[0] - this.origin[0];
+        const oy = g.origin[1] - this.origin[1];
+        const oz = g.origin[2] - this.origin[2];
+        const blend = morph ? morph.range(g.cell.level) : null;
+        const f = takes.fade && book ? book.fadeOf(g, now) : null;
+        const cellUniforms = (): void => {
+          program.vec3('u_cellOffset', ox, oy, oz);
+          program.float('u_cellLevel', g.cell.level);
+          if (blend) program.vec2('u_cellMorph', blend[0], blend[1]);
+          if (takes.fade) program.set('u_whFade', { vec4: f ? ditherFadeUniform(f.t, f.side, step) : none });
+        };
+        const drew = (mesh: Mesh, instanced: boolean): void => {
+          ctx.device.draw(mesh);
+          const tris = instanced ? mesh.triangles * mesh.instances : mesh.triangles;
+          ctx.count(tris);
+          if (counting) {
+            this.frame.drawCalls++;
+            this.frame.triangles += tris;
+            if (instanced) this.frame.instances += mesh.instances;
+          }
+          if (leaving && ctx.pass === 'color') this.fadeFrame.outgoingDraws++;
+        };
+        for (const m of g.meshes) {
+          if (m.material !== material) continue;
+          begin();
+          cellUniforms();
+          if (takes.band) program.set('u_whFadeBand', { vec4: none });
+          drew(m.mesh, false);
+        }
+        let near = -1;
+        let far = -1;
+        for (const b of g.batches) {
+          if (b.material !== material) continue;
+          if (takes.band) {
+            if (near < 0) {
+              const box = this.box(g);
+              near = distanceToBox(eye, box);
+              far = farthest(eye, box);
+            }
+            const bands = this.bands.get(b.archetype)!;
+            let n = 0;
+            for (const k of formsBetween(bands, near, far)) {
+              begin();
+              cellUniforms();
+              program.set('u_whFadeBand', { vec4: bands[k]!.band });
+              drew(b.lods[k]!, true);
+              n++;
+            }
+            if (ctx.pass === 'color' && inBands(bands, near, far)) {
+              this.fadeFrame.bandBatches++;
+              this.fadeFrame.bandDraws += Math.max(0, n - 1);
+            }
+            continue;
+          }
+          // Without the band the form is chosen as without the option: from the actual eye, in every pass.
+          const dist = distanceToBox(this.eye, this.box(g));
+          const arch = this.archetypes[b.archetype]!;
+          const lod = arch.lods.findIndex((l) => dist <= l.maxDistance);
+          if (lod < 0) continue;
+          begin();
+          cellUniforms();
+          if (takes.band) program.set('u_whFadeBand', { vec4: none });
+          drew(b.lods[lod]!, true);
+        }
+      };
+      for (const g of list) drawCell(g, false);
+      for (const g of out) drawCell(g, true);
+      // The program may be shared with layers or worlds drawn without the blend: it is left neutral.
+      if (used) {
+        if (takes.fade) program.set('u_whFade', { vec4: none });
+        if (takes.band) program.set('u_whFadeBand', { vec4: none });
+      }
+    }
+  }
+
   /** Releases every GPU resource, aborts jobs and detaches from the renderer. */
   dispose(): void {
     this.undo();
     for (const a of this.running.values()) a.abort();
     this.running.clear();
+    this.cancelWake();
+    if (this.fades) for (const g of this.fades.finish()) this.deleteGpu(g);
     for (const k of [...this.gpu.keys()]) this.release(k);
+    if (this.fades) for (const g of this.fades.finish()) this.deleteGpu(g);
     for (const lods of this.archetypeMeshes.values()) for (const m of lods) this.renderer.device.deleteMesh(m);
     this.archetypeMeshes.clear();
     this.cpu.clear();
     this.renderer.remove(this);
   }
+}
+
+/**
+ * Sets a material's draw state at its turn in a layer that draws several: its own fields on the pass's base state
+ * (`passDrawState`), so it does not inherit what a material before it changed. A material without a state of its own
+ * gets the base, but only after a material before it in this layer set one (the renderer set the base before the
+ * layer). Returns whether the device now holds a material's state rather than the base.
+ */
+function materialState(ctx: DrawContext, own: DrawState | undefined, setBefore: boolean): boolean {
+  const base = passDrawState(ctx.pass);
+  if (own) {
+    const full: DrawState = { ...base, ...own };
+    // `cull` wins over `cullBack`: a material that names only `cullBack` must not get the base's `cull`.
+    if (own.cull === undefined && own.cullBack !== undefined) full.cull = own.cullBack ? 'back' : 'none';
+    ctx.device.setState(full);
+    return true;
+  }
+  // Once the base is back, the device holds it: the next material without a state needs nothing.
+  if (setBefore) ctx.device.setState(base);
+  return false;
+}
+
+/**
+ * The order in which a `StreamedWorld` draws its materials: by `order[name]` (0 for a name it lacks), lower first, and
+ * equal values by name in the order of `Array.prototype.sort` on strings (UTF-16 code units). Without an order this is
+ * `[...names].sort()`. Pure; returns a new array.
+ */
+export function materialDrawOrder(names: readonly string[], order?: Readonly<Record<string, number>> | null): string[] {
+  const sorted = [...names].sort();
+  if (!order) return sorted;
+  const of = (n: string): number => (Object.hasOwn(order, n) ? order[n]! : 0);
+  // Array.prototype.sort is stable: equal orders keep the name order of `sorted`.
+  return sorted.sort((a, b) => of(a) - of(b));
 }
 
 /** Tickets for a viewer: one at the eye, and one at the predicted point ahead when it moves (design: `predict`). */
@@ -843,54 +1605,10 @@ export function preloadTickets(poses: readonly PreloadPose[], prefix = 'preload'
   }));
 }
 
-/** Generator provider running in a pool of module workers. The worker script calls `serveCellGenerator`. */
-export class WorkerCellProvider implements CellProvider {
-  readonly name: string;
-  readonly blocking = false;
-  readonly pool: WorkerPool;
-  readonly seed: number;
-  private readonly edits: CellEdits | undefined;
-
-  /** With `edits`, the edits text of a cell travels with its job when it is not empty (read when the request starts). */
-  constructor(workerUrl: URL | string, seed: number, size?: number, edits?: CellEdits) {
-    this.pool = new WorkerPool(workerUrl, size);
-    this.seed = seed;
-    this.edits = edits;
-    this.name = `generator (${this.pool.size} workers)`;
-  }
-
-  async request(cell: CellId, signal: AbortSignal): Promise<CellResult> {
-    const message: { seed: number; cell: CellId; edits?: string } = { seed: this.seed, cell: { face: cell.face, level: cell.level, x: cell.x, y: cell.y } };
-    const edits = this.edits ? this.edits(cell) : '';
-    if (edits) message.edits = edits;
-    const job = this.pool.run<ArrayBuffer>(message);
-    const onAbort = (): void => job.cancel();
-    signal.addEventListener('abort', onAbort, { once: true });
-    try {
-      const buf = await job.promise;
-      const bytes = new Uint8Array(buf);
-      return { content: decodeCell(bytes), bytes, origin: 'generated' };
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-    }
-  }
-
-  dispose(): void {
-    this.pool.dispose();
-  }
-}
-
-/**
- * Inside a worker script: generates and encodes cells for `WorkerCellProvider`; the bytes are transferred. A job
- * that carries edits text hands it to the generator as the third argument.
- */
-export function serveCellGenerator(generate: CellGenerator): void;
-export function serveCellGenerator(generate: EditableCellGenerator): void;
-export function serveCellGenerator(generate: EditableCellGenerator): void {
-  serveWorker((message) => {
-    const { seed, cell, edits } = message as { seed: number; cell: CellId; edits?: string };
-    const id = Object.freeze({ ...cell });
-    const bytes = encodeCell(typeof edits === 'string' && edits ? generate(seed, id, edits) : generate(seed, id));
-    return { value: bytes.buffer, transfer: [bytes.buffer] };
-  });
+/** Distance from a point to the farthest corner of a box. */
+function farthest(p: Vec3, b: { min: Vec3; max: Vec3 }): number {
+  const dx = Math.max(Math.abs(p[0] - b.min[0]), Math.abs(p[0] - b.max[0]));
+  const dy = Math.max(Math.abs(p[1] - b.min[1]), Math.abs(p[1] - b.max[1]));
+  const dz = Math.max(Math.abs(p[2] - b.min[2]), Math.abs(p[2] - b.max[2]));
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }

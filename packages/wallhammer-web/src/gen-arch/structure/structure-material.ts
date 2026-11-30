@@ -49,7 +49,7 @@ const FRAMED_GROW_DEPTH_VS = GROW_DEPTH_VS.replace('in vec3 a_pos;\n', 'uniform 
 
 /** Name suffix of a shader variant: `-framed`, `-finishes`, both, or nothing. */
 export function variantSuffix(o: StructureShaderOptions): string {
-  return `${o.framed ? '-framed' : ''}${o.finishes ? '-finishes' : ''}`;
+  return `${o.framed ? '-framed' : ''}${o.finishes ? '-finishes' : ''}${o.emission ? '-emission' : ''}`;
 }
 
 /**
@@ -60,7 +60,7 @@ export function variantSuffix(o: StructureShaderOptions): string {
  */
 export function structureMaterial(dims: ArchShadeDims, options: { damage?: boolean } & StructureShaderOptions = {}): MaterialDesc {
   const damage = options.damage ?? false;
-  const o: StructureShaderOptions = { framed: options.framed === true, finishes: options.finishes === true };
+  const o: StructureShaderOptions = { framed: options.framed === true, finishes: options.finishes === true, emission: options.emission === true };
   const shadow = damage ? { vs: o.framed ? FRAMED_GROW_DEPTH_VS : GROW_DEPTH_VS, fs: DEPTH_FS } : o.framed ? { vs: FRAMED_DEPTH_VS, fs: DEPTH_FS } : ('depth' as const);
   return {
     name: (damage ? 'structures-damaged' : 'structures') + variantSuffix(o),

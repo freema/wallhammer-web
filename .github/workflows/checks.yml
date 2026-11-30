@@ -37,10 +37,14 @@ jobs:
       - run: pnpm check:motion
       - run: pnpm check:walk
       - run: pnpm check:follow
+      - run: pnpm check:streaming
+      - run: pnpm check:post
       - run: pnpm test:marks
       - run: pnpm check:pack
       # The planet example's own headless check (generator, flight, streaming, movie); about 10 s.
       - run: pnpm --filter wallhammer-example-planet verify
+      # The neon city's own headless check (determinism, seams, ground gaps, bounds, lanes); about 5 s.
+      - run: pnpm --filter wallhammer-example-neon-city verify
 
   # The shader check (README.md, section "Shader check"): every program the example pages make is compiled and linked
   # in headless Chromium on the software renderer. It runs as on a developer's machine, through docker-compose.yml:

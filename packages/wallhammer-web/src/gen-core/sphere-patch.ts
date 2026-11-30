@@ -19,11 +19,19 @@
 //   opposite corners of one quad), so borders, seams and skirts do not depend on the split.
 //
 // Positions are relative to the cell origin, the middle of the cell on the base sphere; axes are the world's.
+//
+// Two opt-in forms, each off by default (the mesh and its bytes are then those of the plain patch): `normalEncoding:
+// 'oct16'` stores the two normals as octahedral codes in shorter layouts (sphere-patch-encoding.ts), and
+// `declareGridTopology` returns the mesh's indices also as a `GridTopology` (grid-topology.ts), the split decisions
+// it made, for the cell format to write in a few bytes.
 
 import type { MeshData, VertexLayout } from '../base/data.ts';
 import type { LocalBounds } from './cell.ts';
 import { CUBE_FACE_AXES, cubeDirection, cubeDirectionWarped, cubeFaceCoords, cubeGrid, cubeWarp, directionTangents } from './cube-sphere.ts';
+import type { GridTopology } from './grid-topology.ts';
 import { HeightField } from './height-field.ts';
+import { SPHERE_PATCH_OCT_COVER_EXTRA_LAYOUT, SPHERE_PATCH_OCT_COVER_LAYOUT, SPHERE_PATCH_OCT_EXTRA_LAYOUT, SPHERE_PATCH_OCT_LAYOUT, octEncode16 } from './sphere-patch-encoding.ts';
+import type { SpherePatchNormalEncoding } from './sphere-patch-encoding.ts';
 
 /** Locations a material should give the attributes. */
 export const SPHERE_PATCH_ATTRIBS = { a_pos: 0, a_normal: 1, a_color: 2, a_coarseShift: 3, a_coarseNormal: 4, a_coarseColor: 5 } as const;
@@ -189,6 +197,19 @@ export interface SpherePatchOptions {
   split?: SpherePatchSplit;
   /** Least depth of the skirt in metres. 0 = no skirt. */
   skirtDepth: number;
+  /**
+   * How the two normals are stored. `'xyz16'` (default): the plain layouts (`SPHERE_PATCH_LAYOUT` and its cover and
+   * extra forms). `'oct16'`: octahedral codes, `SPHERE_PATCH_OCT_LAYOUT` and its forms, 4 bytes a vertex shorter, with
+   * the same positions, shift, colours, cover, extra and kind bit for bit; the material binds the `…_OCT_…_ATTRIBS`
+   * and builds its shaders with `normals: 'oct16'` (env's `sphereGroundVs`).
+   */
+  normalEncoding?: SpherePatchNormalEncoding;
+  /**
+   * Also return the mesh's indices as a declaration (`SpherePatch.gridTopology`), with the diagonal of every quad as
+   * the mesh cut it. The mesh is the same; put the declaration on the `CellMesh` to have the cell written in format 3.
+   * Default false.
+   */
+  declareGridTopology?: boolean;
 }
 
 export interface SpherePatch {
@@ -204,6 +225,8 @@ export interface SpherePatch {
   error: number;
   /** Depth the skirt was given. */
   skirtDepth: number;
+  /** The mesh's indices as a grid declaration; only with `declareGridTopology`. */
+  gridTopology?: GridTopology;
 }
 
 const KIND_TOP = 0;
@@ -293,6 +316,10 @@ export function spherePatchMesh(o: SpherePatchOptions): SpherePatch {
 
   const own = new Float64Array(n * n);
   const normals = new Int16Array(n * n * 3);
+  const oct = o.normalEncoding === 'oct16';
+  if (o.normalEncoding !== undefined && o.normalEncoding !== 'xyz16' && !oct) throw new Error(`spherePatchMesh: unknown normal encoding ${String(o.normalEncoding)}`);
+  /** The vertex normals before rounding, for the octahedral codes. */
+  const fineNormals = oct ? new Float64Array(n * n * 3) : null;
   const colors = new Uint8Array(n * n * 4);
   const covers = o.coverAt ? new Uint8Array(n * n * 4) : null;
   const extras = o.extraAt ? new Uint8Array(n * n * 4) : null;
@@ -315,6 +342,7 @@ export function spherePatchMesh(o: SpherePatchOptions): SpherePatch {
       normals[k * 3] = Math.round(nrm[0] * 32767);
       normals[k * 3 + 1] = Math.round(nrm[1] * 32767);
       normals[k * 3 + 2] = Math.round(nrm[2] * 32767);
+      if (fineNormals) fineNormals.set(nrm, k * 3);
       const c = o.colorAt ? o.colorAt(dir[s * 3]! * R, dir[s * 3 + 1]! * R, dir[s * 3 + 2]! * R, rad[s]! - R) : [128, 128, 128, 255];
       for (let ch = 0; ch < 4; ch++) colors[k * 4 + ch] = c[ch]!;
       if (covers && o.coverAt) {
@@ -529,8 +557,12 @@ export function spherePatchMesh(o: SpherePatchOptions): SpherePatch {
   const origin: [number, number, number] = [mid[0] * R, mid[1] * R, mid[2] * R];
 
   const vertCount = n * n + (skirt ? 8 * n : 0);
-  const layout = extras ? (covers ? SPHERE_PATCH_COVER_EXTRA_LAYOUT : SPHERE_PATCH_EXTRA_LAYOUT) : covers ? SPHERE_PATCH_COVER_LAYOUT : SPHERE_PATCH_LAYOUT;
-  const extraOff = covers ? 48 : 40;
+  const layout = oct
+    ? extras ? (covers ? SPHERE_PATCH_OCT_COVER_EXTRA_LAYOUT : SPHERE_PATCH_OCT_EXTRA_LAYOUT) : covers ? SPHERE_PATCH_OCT_COVER_LAYOUT : SPHERE_PATCH_OCT_LAYOUT
+    : extras ? (covers ? SPHERE_PATCH_COVER_EXTRA_LAYOUT : SPHERE_PATCH_EXTRA_LAYOUT) : covers ? SPHERE_PATCH_COVER_LAYOUT : SPHERE_PATCH_LAYOUT;
+  /** Where the cover pair and the extra pair start in a record. */
+  const coverOff = oct ? 36 : 40;
+  const extraOff = coverOff + (covers ? 8 : 0);
   const STRIDE = layout.stride;
   const buf = new ArrayBuffer(vertCount * STRIDE);
   const view = new DataView(buf);
@@ -553,22 +585,36 @@ export function spherePatchMesh(o: SpherePatchOptions): SpherePatch {
       if (Math.min(p, moved) - 1e-3 < min[c]!) min[c] = Math.min(p, moved) - 1e-3;
       if (Math.max(p, moved) + 1e-3 > max[c]!) max[c] = Math.max(p, moved) + 1e-3;
     }
-    view.setInt16(off + 12, normals[k * 3]!, true);
-    view.setInt16(off + 14, normals[k * 3 + 1]!, true);
-    view.setInt16(off + 16, normals[k * 3 + 2]!, true);
-    view.setInt16(off + 18, kind, true);
-    for (let c = 0; c < 4; c++) view.setUint8(off + 20 + c, colors[k * 4 + c]!);
-    view.setFloat32(off + 24, shift, true);
     const cl = Math.sqrt(coarseNx[k]! * coarseNx[k]! + coarseNy[k]! * coarseNy[k]! + coarseNz[k]! * coarseNz[k]!) || 1;
-    view.setInt16(off + 28, Math.round((coarseNx[k]! / cl) * 32767), true);
-    view.setInt16(off + 30, Math.round((coarseNy[k]! / cl) * 32767), true);
-    view.setInt16(off + 32, Math.round((coarseNz[k]! / cl) * 32767), true);
-    view.setInt16(off + 34, 0, true);
-    for (let c = 0; c < 4; c++) view.setUint8(off + 36 + c, coarseColors[k * 4 + c]!);
+    if (fineNormals) {
+      // The octahedral record: both codes from the directions before rounding, the kind in a byte of its own.
+      const fine = octEncode16(fineNormals[k * 3]!, fineNormals[k * 3 + 1]!, fineNormals[k * 3 + 2]!);
+      const parent = octEncode16(coarseNx[k]! / cl, coarseNy[k]! / cl, coarseNz[k]! / cl);
+      view.setInt16(off + 12, fine[0], true);
+      view.setInt16(off + 14, fine[1], true);
+      view.setInt16(off + 16, parent[0], true);
+      view.setInt16(off + 18, parent[1], true);
+      view.setFloat32(off + 20, shift, true);
+      for (let c = 0; c < 4; c++) view.setUint8(off + 24 + c, colors[k * 4 + c]!);
+      for (let c = 0; c < 4; c++) view.setUint8(off + 28 + c, coarseColors[k * 4 + c]!);
+      view.setUint8(off + 32, kind);
+    } else {
+      view.setInt16(off + 12, normals[k * 3]!, true);
+      view.setInt16(off + 14, normals[k * 3 + 1]!, true);
+      view.setInt16(off + 16, normals[k * 3 + 2]!, true);
+      view.setInt16(off + 18, kind, true);
+      for (let c = 0; c < 4; c++) view.setUint8(off + 20 + c, colors[k * 4 + c]!);
+      view.setFloat32(off + 24, shift, true);
+      view.setInt16(off + 28, Math.round((coarseNx[k]! / cl) * 32767), true);
+      view.setInt16(off + 30, Math.round((coarseNy[k]! / cl) * 32767), true);
+      view.setInt16(off + 32, Math.round((coarseNz[k]! / cl) * 32767), true);
+      view.setInt16(off + 34, 0, true);
+      for (let c = 0; c < 4; c++) view.setUint8(off + 36 + c, coarseColors[k * 4 + c]!);
+    }
     if (covers && coarseCovers) {
       for (let c = 0; c < 4; c++) {
-        view.setUint8(off + 40 + c, covers[k * 4 + c]!);
-        view.setUint8(off + 44 + c, coarseCovers[k * 4 + c]!);
+        view.setUint8(off + coverOff + c, covers[k * 4 + c]!);
+        view.setUint8(off + coverOff + 4 + c, coarseCovers[k * 4 + c]!);
       }
     }
     if (extras && coarseExtras) {
@@ -588,6 +634,9 @@ export function spherePatchMesh(o: SpherePatchOptions): SpherePatch {
   const big = vertCount > 65535;
   const idx = big ? new Uint32Array(quadCount * 6) : new Uint16Array(quadCount * 6);
   let w = 0;
+  /** With `declareGridTopology`: the quads cut along a–d, one bit each (none set: no mask). */
+  const diagonals = o.declareGridTopology ? new Uint8Array(Math.ceil((q * q) / 8)) : null;
+  let anyAD = false;
   for (let j = 0; j < q; j++) {
     for (let i = 0; i < q; i++) {
       const a = j * n + i;
@@ -596,6 +645,11 @@ export function spherePatchMesh(o: SpherePatchOptions): SpherePatch {
       const d = c + 1;
       // u × v points outward: (a, b, c) winds anticlockwise seen from outside, and so do (a, b, d) and (a, d, c).
       if (split !== 'fixed' && spherePatchSplitsAD(split, own[a]!, own[b]!, own[c]!, own[d]!)) {
+        if (diagonals) {
+          const bit = j * q + i;
+          diagonals[bit >>> 3] = diagonals[bit >>> 3]! | (1 << (bit & 7));
+          anyAD = true;
+        }
         idx[w++] = a;
         idx[w++] = b;
         idx[w++] = d;
@@ -650,7 +704,9 @@ export function spherePatchMesh(o: SpherePatchOptions): SpherePatch {
     side((k) => [0, k], false);
     side((k) => [q, k], true);
   }
-  return { mesh: { layout, vertices: new Uint8Array(buf), indices: idx, count: w }, origin, bounds: { min, max }, minHeight, maxHeight, error, skirtDepth };
+  const patch: SpherePatch = { mesh: { layout, vertices: new Uint8Array(buf), indices: idx, count: w }, origin, bounds: { min, max }, minHeight, maxHeight, error, skirtDepth };
+  if (diagonals) patch.gridTopology = { quads: q, skirt, ...(anyAD ? { diagonals } : {}) };
+  return patch;
 }
 
 /**

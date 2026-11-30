@@ -20,7 +20,25 @@ import type { ArchShadeDims } from './dims.ts';
 export interface StructureShaderOptions {
   framed?: boolean;
   finishes?: boolean;
+  /**
+   * Lit openings also give off light past white through the renderer's `emission` include, so that with bloom
+   * (`RendererOptions.bloom`) they glow; without bloom the include adds nothing and the picture is that of the plain
+   * text. Off: the text is unchanged.
+   */
+  emission?: boolean;
 }
+
+/** Share of the glow of lit openings given off past white with `emission`. */
+export const OPENING_EMISSION = 0.6;
+
+/** The fragment text with the `emission` include and the glow past white added to the colour it writes. */
+export function withEmission(fs: string, output: string, glow: string): string {
+  const out = must(fs, '#include <noise>\n', '#include <noise>\n#include <emission>\n', 'includes');
+  return must(out, output, output.replace(/, 1\.0\);$/, ` + emission(${glow}), 1.0);`), 'colour output');
+}
+
+/** The colour output line of the structures, which `emission` extends. */
+const STRUCTURE_OUTPUT = 'o_color = vec4(applyFog(toDisplay(col * u_warmTint.rgb * light + glow), v_world), 1.0);';
 
 export const BUILDING_VS = /* glsl */ `#include <header>
 in vec3 a_pos;
@@ -102,7 +120,8 @@ const f = (v: number): string => v.toFixed(3);
  * the finishes variant (see `StructureShaderOptions`); without it the text is that of the plain material.
  */
 export function buildingFs(dims: ArchShadeDims, damage = false, o: StructureShaderOptions = {}): string {
-  const text = plainFs(dims, damage, o.finishes === true);
+  const plain = plainFs(dims, damage, o.finishes === true);
+  const text = o.emission ? withEmission(plain, STRUCTURE_OUTPUT, `g_windowGlow * (u_time.z * ${f(OPENING_EMISSION)})`) : plain;
   return o.framed ? frameFs(text, damage) : text;
 }
 

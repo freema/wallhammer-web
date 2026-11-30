@@ -87,6 +87,14 @@ function rects(x0: number, x1: number, y0: number, y1: number, a: ShadowArea): A
 }
 
 /**
+ * Rectangles of the blocks [x0, x1) × [y0, y1) of an area (relative to its first block), as they lie in its part of
+ * the map (split where the address wraps around).
+ */
+export function areaBlockRects(x0: number, x1: number, y0: number, y1: number, a: ShadowArea): AreaRect[] {
+  return rects(x0, x1, y0, y1, a);
+}
+
+/**
  * Moves an area to follow the focus (`fx`, `fy`: its coordinates in the light's plane, metres from the world origin)
  * with blocks of `blockM`, and returns the rectangles of it that must be drawn: none while the focus stays within the
  * middle of the area, the newly covered blocks after a step, all of it when `redraw` is set, the block size changed or

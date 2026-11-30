@@ -10,7 +10,7 @@ Run in the dev container: `docker compose exec -T dev sh -c 'cd /app && pnpm <ch
 - [ ] `pnpm check:layers`
 - [ ] `pnpm test:golden`
 - [ ] `pnpm check:docs`
-- [ ] Others as relevant: `check:layers:test` (layer check changed), `check:mesh` (`gen-mesh`), `check:motion` (`motion`), `check:walk` and `check:follow` (walking, `FollowRig`), `check:pack` (entries, `package.json`, build), the `shot` service (shaders)
+- [ ] Others as relevant: `check:layers:test` (layer check changed), `check:mesh` (`gen-mesh`), `check:motion` (`motion`), `check:walk` and `check:follow` (walking, `FollowRig`), `check:streaming` (streaming, workers, shares, stores), `check:post` (bloom, the device's main target, `present`), `check:pack` (entries, `package.json`, build), the `shot` service (shaders)
 
 ## Golden hashes
 

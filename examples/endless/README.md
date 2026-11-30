@@ -105,6 +105,17 @@ Shot presets in this mode: `precision` and `precision-turned`
   the cost of the shadow pass. While cells stream in, or the hour runs, every map is drawn anew each frame.
 - It combines with every other key, for example `#cam=free&shadows=cascades&depth=reversed`.
 
+### Kept shadow maps (`#reuse=1`)
+
+`#reuse=1` turns on `ShadowOptions.reuse` in the mode of `shadows=` (`single` without it), off by default.
+
+- The map is drawn again only where cells arrived, left, were swapped or changed their level of detail; a still view
+  draws nothing, and in `single` mode a moving view keeps its map until the view leaves the square it covers.
+- The overlay gains a line: the shadow parts and texels the last frame drew, and how many planning passes the
+  streaming manager made and skipped (a still view skips them). `__wh.stats().reuse` holds the same numbers, and
+  `flight` sums the shadow parts, texels and skipped passes of a scripted flight.
+- Example: `#reuse=1`, `#reuse=1&shadows=snapped`, `#cam=free&reuse=1&shadows=cascades`.
+
 ### Strips (`#strip=1`)
 
 `#strip=1` adds strips laid along broken lines over the ground, with the engine's strip tools (off by default; the
@@ -147,6 +158,68 @@ back (off by default; not together with `#strip=1`). It implies `lod=smooth` and
 - Presets `dmg-intact` (the demo structure of the seed), `dmg-hit` (the same after the two fixed events),
   `dmg-away` (30 km away; its cells are forgotten), `dmg-back` (back: the same picture and hash as `dmg-hit`),
   `dmg-far` (700 m) and `dmg-levels` (level tints, 400 m).
+
+### Plans shared across workers (`#plans=shared`, `#plans=own`)
+
+`#plans=shared` and `#plans=own` add markers (tall red posts) from a costly plan per region, off by default. A
+region is a cell of level 3 (8,192 m across); its plan spreads points evenly by many rounds of pushing them apart
+(`src/region-plans.ts`, a pure function of the seed and the region, about 0.2 s of a desktop core), and every cell of
+level 6 and finer in the region needs it. Both modes make the same cells, byte for byte; only who builds the plans
+differs:
+
+- `plans=shared`: the engine's `KeyedShare` builds each plan once in a builder worker (`src/plan-builder-worker.ts`)
+  and hands a copy to every cell worker before the jobs that need it (`shareCellKeys`); the plans of the 3 × 3
+  regions around the viewer are asked for ahead of need, and plans more than two regions away are forgotten.
+- `plans=own`: every cell worker (`src/planned-cell-worker.ts`) builds the plans it needs for itself.
+
+A cell worker keeps the plans of the last 25 regions it worked in, so a long flight does not pile them up.
+
+The panel's `plans` line counts plans built once by the share, read from the store, the copies handed out, and the
+plans the cell workers built themselves (with their time). Cells come from the workers with plain levels only (not
+with `lod=smooth`, `strip=1`, `dmg=1` or `src=main|files`). In Node, 256 cells of four regions on six workers: the
+share built 4 plans, the workers alone 24.
+
+### Cells kept between visits (`#keep=1`)
+
+`#keep=1` keeps finished cells between page loads in the origin private file system (the engine's `openFileStore`
+and `CachedCellProvider`; `src/plans-and-keeping.ts`), and with `plans=shared` also the plans. Off by default, and
+ignored on a page driven by a script (`navigator.webdriver`), so pictures and checks always make their cells; not
+with `src=files`, `strip=1` or `dmg=1`, and not for cells made on the main thread (`src=main`: the keeping provider
+would run the generator outside the frame budget; the panel says so). The store's version names the generator, its
+domain version, the seed and the plan mode; another version keeps its own folder, removed once no page has it open.
+The panel's `kept` line counts cells read back, made and handed to the store, the writes the store made and dropped,
+its entries and bytes (gzip), broken entries and removals for the 512 MiB cap. A kept store is
+a speed-up only: Safari clears it after seven days without a visit.
+
+### Affine placements of one registered mesh (`#affine=1`)
+
+`#affine=1` adds, on a world grid of 512 m, a faceted marker placed with a full 3 × 4 affine transform of its own: a
+turn about up, a lean of a few degrees, a scale that differs along each axis, every fourth one mirrored
+(`src/placements.ts`; off by default; plain levels from the workers or `src=main`, ignored with `lod=smooth`,
+`strip=1` and `dmg=1`). The mesh is registered once, as the archetype `marker-v1`; a cell carries one row per
+placement (the 16 floats of the engine's instance-set record, the translation relative to the cell) and a stable
+64-bit id, the same at levels 6 to 9. Both passes place a vertex with `instancePoint` and draw both faces, so mirrored
+rows keep their shadow; the cell's bounds hold the eight transformed corners of the mesh's box. The panel's `affine`
+line and `__wh.stats().extras.placements` count the resident placements and cells, the uploads of the registered mesh
+(counted at the renderer), its bytes, the instance and id bytes, and what inline copies of the mesh would cost.
+`pnpm verify` checks them on the CPU first (`scripts/placements-check.ts`: rows read as the shader reads them against
+`Mat34`, bounds, the same ids and world transforms at levels 7 and 6, purity, round trip) and prints
+`16 placements; 1 base upload; 1024 instance GPU bytes; 128 stable-ID bytes` for a 4 × 4 block of level 7.
+
+### Things that appear without a jump (`#fade=1`)
+
+`#fade=1` turns on the streamed world's `fade` option for the props (plain levels; ignored with `lod=smooth`,
+`strip=1` and `dmg=1`): every copy blends over a band at each distance where it changes form and before the end of
+its reach, and cells that join or leave the drawn cover come in and go out, all by a screen-door dither. `band=0.2`
+sets the band as a share of each distance (default 0.1), `bandm=50` in metres, `fadems=800` the time cells take
+(default 400). `lodscale=0.1` scales the props' form distances (700/2600 m trees, 400/1500 m rocks, 3500/20000 m
+pillars), to see the bands near the eye. The panel's `fade` line and `__wh.stats().streaming.fade` show the band, the
+shadow mode (`step` with the default single map, `dither` with `reuse=1` or an area mode), the batches in a band and
+the draws they add, and the cells coming in and going out with their bytes. For pictures in the middle of a fade,
+`__wh.holdTime(ms)` holds the clock of the fades (`fadeNow`; the budgets keep the real clock; `__wh.worldTime()`
+reads it, `holdTime(null)` lets it run; while it is held no frame is asked for unless cells are still in flight) and
+`__wh.finishFades()` ends every fade; `__wh.settled()` and the page's `isSettled` wait for the fades too, except while
+the clock is held (the held fade is the picture asked for).
 
 ### Volumetric clouds and their shadows (`#vol=0` switches them off)
 

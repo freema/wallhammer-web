@@ -21,9 +21,12 @@ docker compose exec -T dev sh -c 'cd /app && pnpm check:mesh'
 docker compose exec -T dev sh -c 'cd /app && pnpm check:motion'
 docker compose exec -T dev sh -c 'cd /app && pnpm check:walk'
 docker compose exec -T dev sh -c 'cd /app && pnpm check:follow'
+docker compose exec -T dev sh -c 'cd /app && pnpm check:streaming'
+docker compose exec -T dev sh -c 'cd /app && pnpm check:post'
 docker compose exec -T dev sh -c 'cd /app && pnpm test:marks'
 docker compose exec -T dev sh -c 'cd /app && pnpm check:pack'     # needs the network
 docker compose exec -T dev sh -c 'cd /app/examples/planet && pnpm verify'
+docker compose exec -T dev sh -c 'cd /app/examples/neon-city && pnpm verify'
 ```
 
 ## Reading a pass
@@ -41,11 +44,14 @@ A check passes when it exits 0 and its last line counts every case as passed: bo
 | `check:motion` | `motion: N of N scenarios ok, … ms` |
 | `check:walk` | `walk: N of N scenarios ok, … ms` |
 | `check:follow` | `N/N follow cases passed in … ms` |
+| `check:streaming` | `streaming: N of N cases ok, … ms` |
+| `check:post` | `post: all N passed` |
 | `test:marks` | `marks: N of N cases ok` |
 | `check:pack` | `ok: the packed package installs, loads and type-checks` |
 | planet `pnpm verify` | `planet: all checks passed` |
+| neon-city `pnpm verify` | `neon-city: all generator checks passed` |
 
-Parts: `pnpm test:golden:engine`, `pnpm test:golden:examples`; `node tools/walk/check.ts <text>` (also `tools/motion/check.ts`, `tools/mesh/check.ts`) in `/app` runs only the cases whose name contains the text.
+Parts: `pnpm test:golden:engine`, `pnpm test:golden:examples`; `node tools/walk/check.ts <text>` (also `tools/streaming/check.ts`, which takes `--numbers` for a measurement of the keyed share) (also `tools/motion/check.ts`, `tools/mesh/check.ts`) in `/app` runs only the cases whose name contains the text.
 
 ## Reading failures
 
@@ -64,15 +70,17 @@ Parts: `pnpm test:golden:engine`, `pnpm test:golden:examples`; `node tools/walk/
 
 ## The examples' own checks
 
-Two examples have a headless check of their own (`scripts/verify.ts`, plain Node):
+Three examples have a headless check of their own (`scripts/verify.ts`, plain Node):
 
 ```sh
 docker compose exec -T dev sh -c 'cd /app/examples/planet && pnpm verify'            # in CI; about 10 s
+docker compose exec -T dev sh -c 'cd /app/examples/neon-city && pnpm verify'         # in CI; about 5 s
 docker compose exec -T dev sh -c 'cd /app/examples/endless && pnpm verify --seed 7'  # not in CI: needs the baked cells
 ```
 
-- `planet`: the generator (cells independent of the order, the cell format, one owner per object), the flight, the streaming along the flight within its budgets, and the movie (every shot above the ground and without a jump). Passes with `planet: all checks passed`; a failure prints `FAILED: …` lines and exits 1. Run it after a change in `examples/planet` or in what it uses (`world`, `gen-core`, the streaming).
-- `endless`: every baked cell file equals the generator's bytes (`N of N baked cells equal the generator's bytes`). The baked cells (`examples/endless/public/cells/`) are not in git, so it runs only where `pnpm bake` has run; with `--smooth` it checks the smooth levels. Run it after a change of the endless generator or of the cell format.
+- `planet`: the generator (cells independent of the order, the cell format, one owner per object), the opt-in cell forms (`grid=1` in format 3, `normals=oct16`: the bytes they save), the flight, the streaming along the flight within its budgets, and the movie (every shot above the ground and without a jump). Passes with `planet: all checks passed`; a failure prints `FAILED: …` lines and exits 1. Run it after a change in `examples/planet` or in what it uses (`world`, `gen-core`, the streaming).
+- `neon-city`: the city's generator on its planet: determinism and the seed, a cell alone against the same cell among its neighbours, the cell format, block plans independent of the asking cell, the cube-face seams (block corners, street widths, shared ground edges), no ground gap between levels (the coarse sag against the skirt), buildings standing on the ground, the meshes every level must have, bounds that hold what the shaders draw, and lanes that hand the same car on. Passes with `neon-city: all generator checks passed`; a failure prints `FAIL: …` lines and exits 1.
+- `endless`: first the affine placements of `#affine=1` on the CPU (a `FAIL placements:` line per failure), then every baked cell file equals the generator's bytes (`N of N baked cells equal the generator's bytes`). The baked cells (`examples/endless/public/cells/`) are not in git, so it runs only where `pnpm bake` has run; with `--smooth` it checks the smooth levels. Run it after a change of the endless generator or of the cell format.
 
 ## Build of the live demos
 

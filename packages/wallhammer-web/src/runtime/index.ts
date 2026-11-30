@@ -11,10 +11,18 @@ export { SKY_FS, SKY_VS, SkyLayer } from './sky.ts';
 export { ATMOSPHERE_FS, ATMOSPHERE_SKY_TABLE, ATMOSPHERE_TABLE_FS, AtmosphereLayer } from './atmosphere.ts';
 export { Engine, HeadlessEngine, createEngine, createHeadlessEngine } from './engine.ts';
 export type { EngineOptions, EngineView, HeadlessEngineOptions } from './engine.ts';
-export { StreamedWorld, WorkerCellProvider, preloadTickets, serveCellGenerator, viewTickets, viewerTickets } from './streaming.ts';
+export { StreamedWorld, materialDrawOrder, preloadTickets, viewTickets, viewerTickets } from './streaming.ts';
+export { WorkerCellProvider, serveCellGenerator } from './worker-cells.ts';
+export type { CellJobMessage } from './worker-cells.ts';
+export { shareCellKeys } from './cell-share.ts';
+export type { CellShareKeys } from './cell-share.ts';
+export type { CellErrorListener, CellRetryOptions, FailingCell } from './cell-retry.ts';
 /** Kept here for older imports; it lives in base. */
 export { boxInVolume } from '../base/view.ts';
-export type { PreloadPose, StreamArchetype, StreamedCellListener, StreamedWorldOptions, StreamedWorldStats } from './streaming.ts';
+export type { PreloadPose, StreamArchetype, StreamFadeStats, StreamedCellListener, StreamedWorldOptions, StreamedWorldStats } from './streaming.ts';
+// Of the fade's bookkeeping only the bands are for callers (a layer of their own drawn with the same bands).
+export { formBands } from './cell-fade.ts';
+export type { FormBand, StreamFadeOptions } from './cell-fade.ts';
 export { streamSolids } from './solids.ts';
 export type { StreamSolidsOptions } from './solids.ts';
 export { CloudShadowLayer, CloudWeatherMap } from './cloud-shadows.ts';

@@ -12,9 +12,15 @@
 // number of the ground above is mixed with the marks of the vertices below. With `waterline` the vertex shader also
 // hands over the land's share and its alpha weighted by it (`v_landMark`); `SPHERE_GROUND_WATERLINE_GLSL` then
 // decides the level per fragment from the fragment's own height and gives the alpha of the ground above alone.
+//
+// With `normals: 'oct16'` the colour pass reads a patch made with `normalEncoding: 'oct16'`: it decodes the two
+// octahedral normals each on its own, blends them like the plain normals and hands `v_normal` on at the scale of the
+// plain path (int16 units), so the fragment shader and the hooks see the same numbers. Without it both programs are
+// unchanged byte for byte. The shadow pass reads no normal, so its text is the same for both encodings.
 
 import { COVER_FADE_GLSL } from '../core/index.ts';
-import { SPHERE_PATCH_GLSL } from '../gen-core/index.ts';
+import { SPHERE_PATCH_GLSL, SPHERE_PATCH_OCT_GLSL } from '../gen-core/index.ts';
+import type { SpherePatchNormalEncoding } from '../gen-core/index.ts';
 
 /**
  * The share of the far look by level (`coverShareAt`, `thinKeep`, `thinBand`, `thinRank`): `rank[d]` is the share of
@@ -81,6 +87,12 @@ export interface SphereGroundOptions {
    * for byte. Give both shaders the same value, so the colour and the shadow pass move the ground alike.
    */
   extra?: SphereGroundExtra;
+  /**
+   * How the patch stores its normals (`SpherePatchOptions.normalEncoding` of gen-core): `'xyz16'` (default) or
+   * `'oct16'`, which reads `a_octNormal`, `a_octCoarseNormal` and `a_kind` (the material binds the
+   * `SPHERE_PATCH_OCT_…_ATTRIBS`). Give both shaders and the cells the same value.
+   */
+  normals?: SpherePatchNormalEncoding;
 }
 
 /** The extra channel of the ground: see `SphereGroundOptions.extra`. */
@@ -111,20 +123,21 @@ export interface SphereGroundVsOptions extends SphereGroundOptions {
 export function sphereGroundVs(o: SphereGroundVsOptions): string {
   const w = o.waterline === true;
   const x = extraParts(o.extra, true);
+  const n = normalParts(o.normals);
   return /* glsl */ `#include <header>
 #include <atmosphere>
 uniform vec3 u_cellOffset;
-${SPHERE_PATCH_GLSL}
+${SPHERE_PATCH_GLSL}${n.decode}
 ${COVER_FADE_GLSL}
 uniform float u_cellLevel;
 uniform float u_coverLevel; // coarsest level whose cells hold every object the cover stands for
 ${sphereCoverThinGlsl(o.thinRank, o.thinFrom)}
 ${o.lift}
 ${x.globals}in vec3 a_pos;
-in vec4 a_normal; // xyz normal (int16), w: 0 surface, 1 skirt
+${n.fine}
 in vec4 a_color;  // rgb colour, a: 0.5 or more under the level
 in float a_coarseShift;  // metres along up to the surface of the coarser level
-in vec4 a_coarseNormal;  // its normal there (int16)
+${n.coarse}
 in vec4 a_coarseColor;   // its colour there
 in vec4 a_cover;         // rgb what the objects on the surface look like from afar, a the share they hide
 in vec4 a_coarseCover;   // the same on the coarser level
@@ -148,7 +161,7 @@ ${w ? '  float landFine = 1.0 - step(0.5, a_color.a);\n  float landCoarse = 1.0 
   p += localUp(p) * (whole * coverLiftShare(cover.a));
   v_world = p;
   v_air = atmosphereAir(p, v_airThrough);
-  v_normal = mix(a_normal.xyz, a_coarseNormal.xyz, m);
+  v_normal = ${n.blend};
   float sinE = coverElevation(p, normalize(v_normal));
   v_cover = vec4(cover.rgb * coverShade(sinE), cover.a);
   v_lift = vec4(whole, sinE, share, ground);
@@ -156,7 +169,32 @@ ${w ? '  float landFine = 1.0 - step(0.5, a_color.a);\n  float landCoarse = 1.0 
 }`;
 }
 
-/** The vertex shader of the ground's shadow pass: the surface lifted by the cover as the colour pass lifts it. */
+/**
+ * The declarations and the blend of the two normals in the colour pass: the plain int16 attributes, or (`'oct16'`)
+ * the octahedral codes decoded each on its own and scaled to int16 units like the plain ones.
+ */
+function normalParts(normals: SpherePatchNormalEncoding | undefined): { decode: string; fine: string; coarse: string; blend: string } {
+  if (normals === undefined || normals === 'xyz16') {
+    return {
+      decode: '',
+      fine: 'in vec4 a_normal; // xyz normal (int16), w: 0 surface, 1 skirt',
+      coarse: 'in vec4 a_coarseNormal;  // its normal there (int16)',
+      blend: 'mix(a_normal.xyz, a_coarseNormal.xyz, m)',
+    };
+  }
+  if (normals !== 'oct16') throw new Error(`sphereGroundVs: unknown normal encoding ${String(normals)}`);
+  return {
+    decode: SPHERE_PATCH_OCT_GLSL,
+    fine: 'in vec2 a_octNormal;       // octahedral code of the normal (int16 normalized)\nin float a_kind;           // 0 surface, 1 skirt',
+    coarse: 'in vec2 a_octCoarseNormal; // the code of its normal there',
+    blend: 'mix(spherePatchOctDecode(a_octNormal), spherePatchOctDecode(a_octCoarseNormal), m) * 32767.0',
+  };
+}
+
+/**
+ * The vertex shader of the ground's shadow pass: the surface lifted by the cover as the colour pass lifts it. It reads
+ * no normal, so `normals` does not change it.
+ */
 export function sphereGroundDepthVs(o: SphereGroundOptions): string {
   // The shadow pass reads the channel only to move the vertex as the colour pass does.
   const x = extraParts(o.extra?.vertex === undefined ? undefined : o.extra, false);

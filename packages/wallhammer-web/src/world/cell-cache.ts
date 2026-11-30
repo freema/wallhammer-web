@@ -4,7 +4,8 @@
 // cache is exactly the cell the inner provider made.
 //
 // The key of a cell holds a caller-given version (whatever its content depends on: the data's fingerprint, the
-// generator's domain version, the world seed), so content made from other data is never read back.
+// generator's domain version, the world seed), so content made from other data is never read back. A store is a
+// speed-up only: a miss, a broken entry or a store that fails gives the cell of the inner provider, byte for byte.
 
 import type { CellId } from '../gen-core/cell.ts';
 import { cellKey } from '../gen-core/cell.ts';
@@ -27,6 +28,8 @@ export interface CellCacheStats {
   /** Bytes read from and written to the store. */
   bytesRead: number;
   bytesWritten: number;
+  /** Cells handed to the store for writing. */
+  writes: number;
 }
 
 function aborted(): Error {
@@ -38,7 +41,7 @@ function aborted(): Error {
 export class CachedCellProvider implements CellProvider {
   readonly name: string;
   readonly blocking = false;
-  readonly stats: CellCacheStats = { hits: 0, misses: 0, broken: 0, bytesRead: 0, bytesWritten: 0 };
+  readonly stats: CellCacheStats = { hits: 0, misses: 0, broken: 0, bytesRead: 0, bytesWritten: 0, writes: 0 };
   private readonly inner: CellProvider;
   private readonly store: CellStore;
   private readonly version: string;
@@ -61,8 +64,10 @@ export class CachedCellProvider implements CellProvider {
   }
 
   async request(cell: CellId, signal: AbortSignal): Promise<CellResult> {
+    if (signal.aborted) throw aborted();
     const key = this.key(cell);
-    const stored = await this.store.get(key);
+    // The read is not waited for once the signal fires; a store that rejects counts as a miss.
+    const stored = await untilAborted(this.store.get(key).catch(() => null), signal);
     if (signal.aborted) throw aborted();
     if (stored) {
       try {
@@ -78,8 +83,27 @@ export class CachedCellProvider implements CellProvider {
     this.stats.misses++;
     const bytes = made.bytes ?? encodeCell(made.content);
     this.stats.bytesWritten += bytes.byteLength;
-    // Not awaited: the cell is drawn while the store writes.
-    void this.store.put(key, bytes);
+    this.stats.writes++;
+    // Not awaited: the cell is drawn while the store writes. A write that fails only means the cell is made again.
+    void this.store.put(key, bytes).catch(() => {});
     return made;
   }
+}
+
+/** Resolves as `p`, or rejects with an `AbortError` as soon as the signal fires. */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(aborted());
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (e: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      },
+    );
+  });
 }

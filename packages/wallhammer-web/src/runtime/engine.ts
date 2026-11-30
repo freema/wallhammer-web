@@ -18,7 +18,7 @@ import type { Canvas, CanvasSizeTarget, LoopClock, OrbitControl } from '../platf
 import { Device, createContext } from '../gpu/index.ts';
 import type { DisplayGrade } from '../gpu/index.ts';
 import { Renderer } from '../render/index.ts';
-import type { Layer, RendererOptions } from '../render/index.ts';
+import type { BloomOptions, Layer, RendererOptions } from '../render/index.ts';
 import { Environment, assembleFrameBlock, atmosphereSlot, cloudShadowSlot, skySlot } from '../env/index.ts';
 import type { AtmosphereParams, EnvFrameBlock, EnvironmentConfig, SkyParams } from '../env/index.ts';
 import { Simulation } from '../sim/index.ts';
@@ -229,7 +229,9 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
     // Precipitation with landing marks reads the depth, which a canvas in the standard mode cannot give.
     const precipitation = o.precipitation === true ? {} : o.precipitation ? o.precipitation : null;
     const readableDepth = (o.renderer?.readableDepth ?? false) || (precipitation !== null && precipitationNeedsDepth(precipitation, o.view)) || o.grade !== undefined;
-    this.device = new Device(createContext(o.canvas, o.renderer?.depth ?? 'standard', o.renderer?.samples, readableDepth));
+    // Bloom draws offscreen too (`RendererOptions.bloom`): the canvas is then made without antialiasing and depth.
+    const plainCanvas = readableDepth || (o.renderer?.bloom !== undefined && o.renderer.bloom !== false);
+    this.device = new Device(createContext(o.canvas, o.renderer?.depth ?? 'standard', o.renderer?.samples, plainCanvas));
     if (o.grade) this.device.grade = o.grade;
     this.maxPixelRatio = o.maxPixelRatio;
     if (o.contextRecovery) {
@@ -413,6 +415,14 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
     this.loop.invalidate();
   }
 
+  /**
+   * Changes the settings of bloom (`Renderer.setBloom`; fields left out keep their value) and asks for a frame when
+   * something changed. Bloom itself is chosen when the engine is made (`renderer.bloom`); without it nothing happens.
+   */
+  setBloom(o: BloomOptions): void {
+    if (this.renderer.setBloom(o)) this.loop.invalidate();
+  }
+
   /** Renders right now with the current state (no ticks, no clock movement). */
   renderNow(): void {
     syncCanvasSize(this.canvas, this.view, this.maxPixelRatio);
@@ -433,6 +443,7 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
     while (this.undo.length > 0) this.undo.pop()!();
     for (const layer of [...this.renderer.layers].reverse()) this.renderer.remove(layer);
     this.renderer.beforeFrame.length = 0;
+    this.renderer.bloom?.dispose();
     super.dispose();
   }
 }

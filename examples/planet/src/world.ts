@@ -22,8 +22,8 @@
 // base sphere (`waterPatch`), drawn translucent over the floor (shaders.ts).
 
 import type { InstanceData, InstanceSolid, MeshData, VertexLayout } from 'wallhammer-web/base';
-import { cubeDirection, cubeFaceOf, cubeGrid, directionTangents, fractalNoise3, hashInts, shapeHash, spherePatchMesh, spherePatchRadius, spherePatchSplitsAD, unit, valueNoise3 } from 'wallhammer-web/gen-core';
-import type { CellContent, CellId, CellInstances, LocalBounds, SpherePatchOptions, SpherePatchSplit } from 'wallhammer-web/gen-core';
+import { cubeCellBall, cubeDirection, cubeFaceOf, cubeGrid, directionTangents, fractalNoise3, hashInts, patchMaskReaches, patchMaskShare, shapeHash, spherePatchMesh, spherePatchRadius, spherePatchSplitsAD, unit, valueNoise3 } from 'wallhammer-web/gen-core';
+import type { CellContent, CellId, CellInstances, LocalBounds, PatchMask, SpherePatchNormalEncoding, SpherePatchOptions, SpherePatchSplit } from 'wallhammer-web/gen-core';
 import { SphereWorld } from 'wallhammer-web/world';
 
 /** Radius of the base sphere: sea level. */
@@ -339,9 +339,25 @@ interface Rule {
   thinned: readonly boolean[];
   /** Rank of the anchor (i, j) of the rule's grid on a face, 0–1, for the thinned names. */
   rank?: (seed: number, face: number, i: number, j: number) => number;
-  /** The kind (index into `names`) and the values of the object at an anchor, or null for none. `h` is the ground height. */
-  place: (seed: number, x: number, y: number, z: number, h: number, r: (k: number) => number, rank: number) => { kind: number; p: Placed } | null;
+  /**
+   * The kind (index into `names`) and the values of the object at an anchor, or null for none. `h` is the ground height.
+   * `sinkM`, when given, is how deep the base of this object goes under the ground, before the rule's `sink`.
+   */
+  place: (seed: number, x: number, y: number, z: number, h: number, r: (k: number) => number, rank: number) => { kind: number; p: Placed; sinkM?: number } | null;
+  /**
+   * How deep the base of a placed object goes under the ground, metres; without it `DEFAULT_SINK` (0.15 of the reach).
+   */
+  sink?: (p: Placed) => number;
+  /**
+   * Asked once per cell before any anchor of it, with a ball that holds the whole cell on the base sphere (its middle in
+   * metres from the planet's centre, and its radius): false skips every anchor of the cell, true asks each of them.
+   * It must never say false for a cell where `place` would give an object; then the cells are the same with or without.
+   */
+  gate?: (seed: number, centre: readonly [number, number, number], radiusM: number) => boolean;
 }
+
+/** How deep the base of an object goes under the ground without a `sink` of its rule: 0.15 of its reach. */
+const DEFAULT_SINK = (p: Placed): number => 0.15 * p[0]!;
 
 /** Grid level of the plant rule: anchors about 19 m apart. */
 const PLANT_GRID = 13;
@@ -405,6 +421,38 @@ export const RULES: readonly Rule[] = [
   },
 ];
 
+/**
+ * The patches of stone fields (`patches=1`, `PlanetCellOptions.patches`): a broad noise of 3 km sets where they lie, a
+ * fine one of 250 m makes their edges ragged.
+ */
+export const STONE_FIELD_MASK: PatchMask = { seed: 0x570e, broad: { cellM: 3000, octaves: 2 }, fine: { cellM: 250, octaves: 2 }, fineWeight: 0.2, from: 0.68, to: 0.75 };
+
+/** Grid level of the stone fields: anchors about 10 m apart. */
+const STONE_FIELD_GRID = 14;
+
+/**
+ * The rules of `patches=1`, after `RULES`: flat stones lying close together in the patches of `STONE_FIELD_MASK`,
+ * bedded deeper than the rocks (a third of their height, `sink`). Their gate asks the mask's bound once per cell, so a
+ * cell far from every patch costs no ground height for them.
+ */
+export const PATCH_RULES: readonly Rule[] = [
+  {
+    id: 3,
+    names: ['rock'],
+    thinned: [false],
+    gridLevel: STONE_FIELD_GRID,
+    gate: (seed, c, radiusM) => patchMaskReaches({ ...STONE_FIELD_MASK, seed: hashInts(seed, STONE_FIELD_MASK.seed) }, c[0], c[1], c[2], radiusM),
+    place: (seed, x, y, z, h, r) => {
+      const share = patchMaskShare({ ...STONE_FIELD_MASK, seed: hashInts(seed, STONE_FIELD_MASK.seed) }, x, y, z);
+      if (share <= 0 || h < 2 || r(3) > 0.85 * share) return null;
+      const size = 0.7 + 1.6 * r(4) * r(4);
+      const tone = 0.75 + 0.3 * r(5);
+      return { kind: 0, p: [size, size * (0.3 + 0.2 * r(6)), r(7) * 6.2832, size, size * (0.8 + 0.4 * r(8)), 0.52 * tone, 0.5 * tone, 0.46 * tone, 0] };
+    },
+    sink: (p) => p[1]! / 3,
+  },
+];
+
 /** The options of the surface mesh of one cell. */
 function patchOptionsOf(seed: number, cell: CellId): SpherePatchOptions {
   return {
@@ -443,6 +491,7 @@ function waterPatch(o: SpherePatchOptions): ReturnType<typeof spherePatchMesh> {
     heightAt: () => 0,
     colorAt: (x, y, z) => [waterDepthByte(-floor(x, y, z)), 0, 0, 255],
     skirtDepth: o.skirtDepth,
+    ...(o.declareGridTopology ? { declareGridTopology: true } : {}),
   });
 }
 
@@ -458,26 +507,43 @@ export interface PlanetCellHooks {
   /** More meshes of the cell, relative to the patch origin, with their extent. */
   extra?: (patchOptions: SpherePatchOptions, origin: readonly [number, number, number]) => { material: string; mesh: MeshData; bounds: LocalBounds }[];
   domainVersion?: number;
+  /** Called once for every ground height asked for an anchor of a rule, with its id (the check counts what the gates save). */
+  onAnchorHeight?: (ruleId: number) => void;
+  /** True asks every anchor even where a rule's gate says no (the check compares the cells both ways). */
+  ignoreGates?: boolean;
 }
 
 /**
  * Options of the page's cells beyond the seed, from the URL hash (main.ts). `split`: how the quads of the surface are
  * cut into triangles (`split=shorter`, `SpherePatchOptions.split`). `extra`: the slope of the ground in the extra
  * channel of the surface (`extra=slope` tints steep ground, `extra=lift` also raises the cliffs by the vertex hook of
- * the ground's shaders; the cells are the same for both). The defaults give the plain cells, byte for byte.
+ * the ground's shaders; the cells are the same for both). `grid`: the surface and the water declare their indices as
+ * grids (`grid=1`, `SpherePatchOptions.declareGridTopology`), so the cells are written in format 3 of the cell file
+ * with the same meshes. `normals`: how the surface stores its normals (`normals=oct16`,
+ * `SpherePatchOptions.normalEncoding`; the ground's material follows). `patches`: the cells also hold the stone fields
+of `PATCH_RULES` (`patches=1`). The defaults give the plain cells, byte for byte.
  */
 export interface PlanetCellOptions {
   split: SpherePatchSplit;
   extra: 'none' | 'slope' | 'lift';
+  grid: boolean;
+  normals: SpherePatchNormalEncoding;
+  patches: boolean;
 }
 
 /** The cells of the page without options. */
-export const PLAIN_CELLS: PlanetCellOptions = { split: 'fixed', extra: 'none' };
+export const PLAIN_CELLS: PlanetCellOptions = { split: 'fixed', extra: 'none', grid: false, normals: 'xyz16', patches: false };
 
 /** The options of the cells from URL parameters (the page's hash, or a worker's own URL). */
 export function planetCellOptions(params: URLSearchParams): PlanetCellOptions {
   const extra = params.get('extra');
-  return { split: params.get('split') === 'shorter' ? 'shorter' : 'fixed', extra: extra === 'slope' || extra === 'lift' ? extra : 'none' };
+  return {
+    split: params.get('split') === 'shorter' ? 'shorter' : 'fixed',
+    extra: extra === 'slope' || extra === 'lift' ? extra : 'none',
+    grid: params.get('grid') === '1',
+    normals: params.get('normals') === 'oct16' ? 'oct16' : 'xyz16',
+    patches: params.get('patches') === '1',
+  };
 }
 
 /** The URL parameters that carry the options to a cell worker; '' for the plain cells. */
@@ -485,6 +551,9 @@ export function planetCellQuery(o: PlanetCellOptions): string {
   const parts: string[] = [];
   if (o.split !== 'fixed') parts.push(`split=${o.split}`);
   if (o.extra !== 'none') parts.push(`extra=${o.extra}`);
+  if (o.grid) parts.push('grid=1');
+  if (o.normals !== 'xyz16') parts.push(`normals=${o.normals}`);
+  if (o.patches) parts.push('patches=1');
   return parts.join('&');
 }
 
@@ -520,11 +589,13 @@ function slopeExtra(heightAt: (x: number, y: number, z: number) => number): NonN
 
 /** The surface options with the page's cell options; the very same object for the plain cells. */
 function withCellOptions(o: SpherePatchOptions, options: PlanetCellOptions): SpherePatchOptions {
-  if (options.split === 'fixed' && options.extra === 'none') return o;
+  if (options.split === 'fixed' && options.extra === 'none' && !options.grid && options.normals === 'xyz16') return o;
   return {
     ...o,
     ...(options.split !== 'fixed' ? { split: options.split } : {}),
     ...(options.extra !== 'none' ? { extraAt: slopeExtra(o.heightAt), coarseExtra: 'nearest' as const } : {}),
+    ...(options.grid ? { declareGridTopology: true } : {}),
+    ...(options.normals !== 'xyz16' ? { normalEncoding: options.normals } : {}),
   };
 }
 
@@ -552,8 +623,13 @@ export function buildPlanetCell(seed: number, cell: CellId, hooks: PlanetCellHoo
   // Levels above the object level: only the thinned kinds, from the rank of that level up.
   const up = OBJECT_LEVEL - cell.level;
   const fromRank = up <= 0 ? 0 : up < THIN_RANK.length ? THIN_RANK[up]! : 2;
-  for (const rule of fromRank <= 1 ? RULES : []) {
+  for (const rule of fromRank <= 1 ? (options.patches ? [...RULES, ...PATCH_RULES] : RULES) : []) {
     if (up > 0 && !rule.thinned.includes(true)) continue;
+    // The rule's gate, once for the whole cell, before any anchor costs a ground height.
+    if (rule.gate && !hooks?.ignoreGates) {
+      const ball = cubeCellBall(cell.face, cell.level, cell.x, cell.y, RADIUS_M);
+      if (!rule.gate(seed, ball.centre, ball.radiusM)) continue;
+    }
     // Every anchor of the rule's grid that lies inside the cell (the grids are finer than the cells that show them).
     const k = 2 ** (rule.gridLevel - cell.level);
     const n = 2 ** rule.gridLevel;
@@ -570,13 +646,14 @@ export function buildPlanetCell(seed: number, cell: CellId, hooks: PlanetCellHoo
         const y = d[1] * RADIUS_M;
         const z = d[2] * RADIUS_M;
         const h = groundHeight(seed, x, y, z);
+        hooks?.onAnchorHeight?.(rule.id);
         const placed = rule.place(seed, x, y, z, h, r, rank);
         if (!placed || (up > 0 && !rule.thinned[placed.kind])) continue;
         if (hooks?.keepObject && !hooks.keepObject(x, y, z)) continue;
         const p = placed.p;
         // Base: on the mesh of this level and never above the ground itself, sunk a little.
         const ideal = RADIUS_M + Math.max(MIN_HEIGHT_M, h);
-        const sink = 0.15 * p[0]!;
+        const sink = placed.sinkM ?? (rule.sink ?? DEFAULT_SINK)(p);
         const own = Math.min(spherePatchRadius(patchOptions, d, 1), ideal) - sink;
         const coarse = Math.min(spherePatchRadius(patchOptions, d, 2), ideal) - sink;
         const lx = d[0] * own - o[0];
@@ -599,11 +676,11 @@ export function buildPlanetCell(seed: number, cell: CellId, hooks: PlanetCellHoo
       instances.push({ archetype: name, data: inst, ids: Uint32Array.from(ids[kind]!) });
     });
   }
-  const meshes: CellContent['meshes'] = [{ material: 'terrain', mesh: patch.mesh }];
+  const meshes: CellContent['meshes'] = [{ material: 'terrain', mesh: patch.mesh, ...(patch.gridTopology ? { gridTopology: patch.gridTopology } : {}) }];
   // The water, where the ground of the cell reaches below the sea.
   if (patch.minHeight < 0) {
     const water = waterPatch(patchOptions);
-    meshes.push({ material: 'water', mesh: water.mesh });
+    meshes.push({ material: 'water', mesh: water.mesh, ...(water.gridTopology ? { gridTopology: water.gridTopology } : {}) });
     for (let c = 0; c < 3; c++) {
       min[c] = Math.min(min[c]!, water.bounds.min[c]!);
       max[c] = Math.max(max[c]!, water.bounds.max[c]!);

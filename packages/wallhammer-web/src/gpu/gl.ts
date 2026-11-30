@@ -287,8 +287,15 @@ export interface TextureOptions {
 }
 
 export function createTexture(gl: GL, o: TextureOptions): WebGLTexture {
-  const t = gl.createTexture();
+  const t = tryCreateTexture(gl, o);
   if (!t) throw new Error('Cannot create a texture');
+  return t;
+}
+
+/** `createTexture`, or null where the context hands out no texture (for callers that fall back or give up quietly). */
+export function tryCreateTexture(gl: GL, o: TextureOptions): WebGLTexture | null {
+  const t = gl.createTexture();
+  if (!t) return null;
   gl.bindTexture(gl.TEXTURE_2D, t);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   gl.texImage2D(gl.TEXTURE_2D, 0, o.internalFormat, o.width, o.height, 0, o.format, o.type, o.data ?? null);

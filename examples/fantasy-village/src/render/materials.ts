@@ -192,6 +192,23 @@ void main() {
   o_color = vec4(aerialPerspective(applyFog(c, v_world), v_world), 1.0);
 }`;
 
+/** Share of the glow that the solids give off past white as the engine's `emission` (bloom on, `#bloom=1`). */
+export const GLOW_EMISSION = 0.6;
+
+/**
+ * A solid material whose glow (windows, lanterns, fire) is also given off as `emission`, added after the fog so that it
+ * goes past white and blooms. Used only with bloom on: without it the materials stay exactly as they are.
+ */
+export function withGlowEmission(desc: MaterialDesc): MaterialDesc {
+  const color = desc.passes.color;
+  if (!color || color === 'depth') throw new Error(`${desc.name}: no colour pass`);
+  const head = '#include <point-lights>\n';
+  const line = '  o_color = vec4(aerialPerspective(applyFog(c, v_world), v_world), 1.0);';
+  if (!color.fs.includes(head) || !color.fs.includes(line)) throw new Error(`${desc.name}: no place for the emission`);
+  const fs = color.fs.replace(head, `${head}#include <emission>\n`).replace(line, `  o_color = vec4(aerialPerspective(applyFog(c, v_world), v_world) + emission(v_color.rgb * g * ${GLOW_EMISSION.toFixed(3)}), 1.0);`);
+  return { ...desc, name: `${desc.name}-emission`, passes: { ...desc.passes, color: { ...color, fs } } };
+}
+
 /** Static solid chunks (vertex format of kit/mesh.ts). */
 export const SOLID_MATERIAL: MaterialDesc = {
   name: 'village-solid',

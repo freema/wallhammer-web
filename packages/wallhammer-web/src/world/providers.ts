@@ -34,6 +34,11 @@ export interface CellResult {
   /** The encoded bytes the content was decoded from, when there were any (a worker or a file). */
   bytes: Uint8Array | null;
   origin: CellOrigin;
+  /**
+   * Time the generation took where it ran (a worker's own clock), ms, when the provider measured it. `StreamedWorld`
+   * adds it to `generateMsAvg`; a result read from a file or a store has none.
+   */
+  ms?: number;
 }
 
 export interface CellProvider {

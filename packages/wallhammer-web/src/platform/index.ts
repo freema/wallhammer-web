@@ -1,5 +1,6 @@
 // Layer 1, platform: the only place that touches the browser. Canvas size, raw input, the frame loop and real time,
-// and the marks panel, a developer tool (marks/).
+// workers and the keyed share across them, stores that outlive the page, and the marks panel, a developer tool
+// (marks/).
 
 export { canvasPixelRatio, observeCanvasSize, resizeCanvas, syncCanvasSize } from './canvas.ts';
 export type { Canvas, CanvasSizeTarget } from './canvas.ts';
@@ -8,13 +9,20 @@ export type { CameraInputOptions, OrbitControl, OrbitInputOptions, ViewChangeKin
 export { FrameLoop } from './loop.ts';
 export type { FrameLoopOptions, LoopClock } from './loop.ts';
 export { WorkerPool, fetchBytes, hardwareThreads, serveWorker, workersAvailable } from './worker.ts';
-export type { WorkerAnswer, WorkerJob } from './worker.ts';
+export type { WorkerAnswer, WorkerJob, WorkerPoolShare, WorkerThreadStats } from './worker.ts';
+export { KeyedShare, serveShareBuilder } from './share.ts';
+export type { KeyedShareOptions, KeyedShareStats, ShareCodec, SharedKeyStats } from './share.ts';
+export { forgetSharedValue, hasSharedValue, provideShared, sharedValue, threadShareTotals } from './share-thread.ts';
 export { trackHeldKeys } from './keys.ts';
 export type { HeldKeys } from './keys.ts';
 export { DEFAULT_FREE_KEYS, bindFreeInput } from './free-input.ts';
 export type { FreeControl, FreeInput, FreeInputOptions, FreeKeys } from './free-input.ts';
 export { openByteStore } from './byte-store.ts';
 export type { ByteStore } from './byte-store.ts';
+export type { KeptStore, KeptStoreOptions, KeptStoreStats } from './kept-store.ts';
+export { fileStoreAvailable, openFileStore } from './file-store.ts';
+export { memoryShelf, openMemoryStore } from './memory-store.ts';
+export type { MemoryShelf } from './memory-store.ts';
 export { watchContextLoss } from './context-loss.ts';
 export type { ContextLossHandlers } from './context-loss.ts';
 export { DEFAULT_WALK_KEYS, bindWalkInput } from './walk-input.ts';

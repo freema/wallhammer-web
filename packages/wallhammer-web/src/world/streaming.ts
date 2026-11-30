@@ -38,6 +38,7 @@
 
 import type { CellId, WorldPos, WorldShape } from '../gen-core/cell.ts';
 import { cellKey, compareCells } from '../gen-core/cell.ts';
+import { inTicketOrder, ticketsHold, ticketsSnapshot } from './plan-skip.ts';
 
 /** Cell states of the design. MACRO, LAYOUT and CONTENT are passed inside one job here; ACTIVE is not used. */
 export const CELL_STATES = ['NONE', 'MACRO', 'LAYOUT', 'CONTENT', 'MESHED', 'RESIDENT', 'ACTIVE'] as const;
@@ -143,6 +144,25 @@ export interface StreamingConfig {
    * `maxCells`, so wanted cells rarely have to leave and a turn of the view finds its cells on the GPU.
    */
   gpuBudgetBytes?: number;
+  /**
+   * When a step runs its plan. `'changed'` (the default): a step whose tickets equal those of the last step that ran
+   * (compared by value), after a step that changed nothing, with no call since that changes a cell (`complete`,
+   * `fail`, `resident`, `swapped`, `refresh`, `clearFailures`, `dropResident`, `invalidate`), the same
+   * `gpuReserveBytes`, no retry falling due and no `eligible` filter whose owner does not call `invalidate`
+   * (`eligibleSignals`), returns no work without planning: what it would decide is what the last step decided. Its
+   * results, the log and every counter are those of a step that runs. `'always'` plans every step (the behaviour
+   * before this option; for comparisons). A change of this config after the first step must be followed by
+   * `invalidate`.
+   */
+  replan?: 'changed' | 'always';
+  /**
+   * Opt-in, default 0: with `replan` 'changed', tickets whose centres and altitudes moved at most this many metres from
+   * those of the last step that ran count as unchanged (every other field must still be equal). The plan then lags
+   * the viewer by up to this distance and the requests differ from those of a manager without it; `viewer` and the
+   * blend between levels follow the newest tickets all the same. For a world whose cells are much larger than the
+   * distance a viewer drifts while standing.
+   */
+  ticketMoveM?: number;
 }
 
 export const DEFAULT_STREAMING: Omit<StreamingConfig, 'shape' | 'face'> = {
@@ -244,6 +264,31 @@ interface Plan {
 
 export class StreamingManager {
   readonly config: StreamingConfig;
+  /**
+   * Cells the execution part cannot hand to its provider at the moment (a failing cell waiting for its retry), by key;
+   * default none. Such a cell is not requested, takes no slot of `maxInFlight` and does not count as `queued`; it is
+   * requested by the usual rules once the filter lets it through. It decides only when a request goes out.
+   */
+  eligible: ((key: string) => boolean) | null = null;
+  /**
+   * The owner of `eligible` calls `invalidate` whenever one of the filter's answers may have changed. Only then may a
+   * step with a filter be answered without planning (`StreamingConfig.replan`); default false.
+   */
+  eligibleSignals = false;
+  /** Copy of the tickets of the last step that planned, and what else that step read; see `StreamingConfig.replan`. */
+  private runTickets: Ticket[] | null = null;
+  private runQuiet = false;
+  private runReserve = 0;
+  private runEligible: ((key: string) => boolean) | null = null;
+  /** The step that planned last, and the earliest retry (`retryAt`) after it. */
+  private runStep = 0;
+  private nextRetryAt = Infinity;
+  /** A cell changed since the last step that planned (or `invalidate` was called). */
+  private dirty = true;
+  /** Changes with every change that a counter can see; counters are cached by it. */
+  private version = 0;
+  private countersCache: { version: number; value: StreamingCounters } | null = null;
+  private readonly passes = { planned: 0, skipped: 0 };
   private readonly cells = new Map<string, CellRecord>();
   private tickets: Ticket[] = [];
   private plan: Plan = { wanted: new Map(), prefetch: new Map(), preload: new Set(), split: new Set(), roots: [], levels: new Map() };
@@ -337,8 +382,28 @@ export class StreamingManager {
 
   /** Decides what is wanted for the given tickets, then returns the work to do. One call per frame (or step). */
   update(tickets: readonly Ticket[]): StreamingActions {
+    if (this.canSkip(tickets)) {
+      this.stepNo++;
+      this.passes.skipped++;
+      // Within `ticketMoveM` the viewer and the blend follow the newest tickets; the plan stays.
+      if ((this.config.ticketMoveM ?? 0) > 0) {
+        this.tickets = ticketsSnapshot(tickets);
+        this.distances.clear();
+        this.keepBand.clear();
+      }
+      return { requests: [], cancels: [], uploads: [], releases: [], evictions: [] };
+    }
+    // Steps answered without planning would have marked the wanted cells as wanted in each of them.
+    if (this.stepNo > this.runStep) for (const r of this.cells.values()) if (r.want === 'resident' || r.want === 'meshed') r.lastWanted = this.stepNo;
     this.stepNo++;
-    this.tickets = [...tickets].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    this.passes.planned++;
+    this.version++;
+    const recordsBefore = this.cells.size;
+    const detailBefore = this.detailStep;
+    const flushed = this.pendingCancels.length > 0 || this.pendingEvictions.length > 0;
+    let changed = false;
+    // A copy the caller cannot change: the viewer and the blend follow the tickets the plan was made for.
+    this.tickets = ticketsSnapshot(tickets);
     this.distances.clear();
     const plan = this.config.screenError ? this.planByScreenError(this.config.screenError) : this.planCells();
     this.plan = plan;
@@ -365,11 +430,14 @@ export class StreamingManager {
     this.keepBand.clear();
     const records = this.sortedRecords();
     for (const r of records) {
+      const wantBefore = r.want;
+      const levelBefore = r.level;
       // A cell outside the plan gets its level when something asks for it (`levelOf`): most are never asked.
       r.level = plan.levels.get(r.key) ?? NaN;
       if (plan.wanted.has(r.key)) r.want = 'resident';
       else if (plan.prefetch.has(r.key)) r.want = 'meshed';
       else r.want = this.withinKeepBand(r.cell) ? 'keep' : 'none';
+      if (r.want !== wantBefore || !(r.level === levelBefore || (Number.isNaN(r.level) && Number.isNaN(levelBefore)))) changed = true;
       if (r.want === 'resident' || r.want === 'meshed') r.lastWanted = this.stepNo;
       // Out-of-date content that is no longer wanted on the screen is forgotten, never kept for later.
       if (r.refresh && r.want !== 'resident') this.forgetRefreshing(r, actions.cancels, actions.releases, actions.evictions);
@@ -391,11 +459,12 @@ export class StreamingManager {
 
     // New requests, most urgent first, up to the in-flight limit.
     const inFlight = records.filter((r) => r.inFlight).length;
-    const candidates = records.filter((r) => (r.want === 'resident' || r.want === 'meshed') && RANK[r.state] < RANK.MESHED && !r.inFlight && r.retryAt <= this.stepNo);
+    const ok = this.eligible;
+    const candidates = records.filter((r) => (r.want === 'resident' || r.want === 'meshed') && RANK[r.state] < RANK.MESHED && !r.inFlight && r.retryAt <= this.stepNo && (ok === null || ok(r.key)));
     const keyed = candidates.map((r) => ({ r, k: this.priority(r) }));
     keyed.sort((a, b) => comparePriority(a.k, b.k) || compareCells(a.r.cell, b.r.cell));
     // Cells drawn with out-of-date content go ahead of every other candidate, in cell order.
-    const refreshing = records.filter((r) => r.refresh && r.state === 'RESIDENT' && !r.inFlight && r.retryAt <= this.stepNo);
+    const refreshing = records.filter((r) => r.refresh && r.state === 'RESIDENT' && !r.inFlight && r.retryAt <= this.stepNo && (ok === null || ok(r.key)));
     const order = refreshing.length > 0 ? [...refreshing, ...keyed.map((x) => x.r)] : keyed.map((x) => x.r);
     let free = Math.max(0, cfg.maxInFlight - inFlight);
     // A cell fetched only ahead of need is requested only while it fits the memory budget beside what wanted and
@@ -440,7 +509,51 @@ export class StreamingManager {
     if (cfg.gpuBudgetBytes !== undefined) this.enforceGpuCeiling(actions, cfg.gpuBudgetBytes);
 
     this.computeCover();
+    this.noteRun(tickets, changed || flushed || this.cells.size !== recordsBefore || this.detailStep !== detailBefore || actions.requests.length > 0 || actions.cancels.length > 0 || actions.uploads.length > 0 || actions.releases.length > 0 || actions.evictions.length > 0);
     return actions;
+  }
+
+  /**
+   * Something the plan reads changed outside what the manager sees: the answers of `eligible`, or this config. The
+   * next step plans (`StreamingConfig.replan`).
+   */
+  invalidate(): void {
+    this.dirty = true;
+    this.version++;
+  }
+
+  /** Steps that planned and steps answered without planning (`StreamingConfig.replan`), since the start. */
+  planPasses(): { planned: number; skipped: number } {
+    return { ...this.passes };
+  }
+
+  /** Keeps what a step that planned read, for `canSkip`. */
+  private noteRun(tickets: readonly Ticket[], changed: boolean): void {
+    this.runQuiet = !changed;
+    this.dirty = false;
+    this.runStep = this.stepNo;
+    this.runReserve = this.gpuReserveBytes;
+    this.runEligible = this.eligible;
+    this.runTickets = this.config.replan === 'always' ? null : ticketsSnapshot(tickets);
+    let next = Infinity;
+    for (const r of this.cells.values()) if (r.retryAt > this.stepNo && r.retryAt < next) next = r.retryAt;
+    this.nextRetryAt = next;
+  }
+
+  /** True when the coming step would decide what the last step that planned decided (`StreamingConfig.replan`). */
+  private canSkip(tickets: readonly Ticket[]): boolean {
+    if (!this.runQuiet || this.dirty || this.runTickets === null || this.config.replan === 'always') return false;
+    if (this.stepNo + 1 >= this.nextRetryAt) return false;
+    if (this.gpuReserveBytes !== this.runReserve || this.eligible !== this.runEligible) return false;
+    if (this.eligible !== null && !this.eligibleSignals) return false;
+    const sorted = inTicketOrder(tickets) ? tickets : [...tickets].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return ticketsHold(this.runTickets, sorted, this.config.ticketMoveM ?? 0);
+  }
+
+  /** A cell changed between steps: the next step plans, and the counters are counted again. */
+  private touch(): void {
+    this.dirty = true;
+    this.version++;
   }
 
   /**
@@ -451,8 +564,10 @@ export class StreamingManager {
     const r = this.cells.get(req.key);
     if (!r || r.epoch !== req.epoch || !r.inFlight) {
       this.totals.stale++;
+      this.version++;
       return false;
     }
+    this.touch();
     r.inFlight = false;
     // New content for a cell drawn with out-of-date content: it stays RESIDENT, the execution part swaps its GPU data.
     if (r.refresh && r.state === 'RESIDENT') r.refresh = false;
@@ -466,20 +581,45 @@ export class StreamingManager {
     return true;
   }
 
+  /** Is this request the cell's job in flight now (its epoch current)? A result of any other is stale. */
+  isCurrent(req: CellRequest): boolean {
+    const r = this.cells.get(req.key);
+    return r !== undefined && r.epoch === req.epoch && r.inFlight;
+  }
+
   /** A job failed or was aborted. A cell that keeps failing is retried no sooner than its next request round. */
   fail(req: CellRequest): void {
     const r = this.cells.get(req.key);
     if (!r || r.epoch !== req.epoch) return;
+    this.touch();
     r.inFlight = false;
     r.failures++;
     r.retryAt = this.stepNo + Math.min(600, 30 * 2 ** Math.min(r.failures, 5));
     this.totals.failed++;
   }
 
+  /**
+   * Forgets the failures of these tracked cells (every tracked cell with no argument): a failing cell is requested
+   * again at the next step instead of after its wait. Returns how many cells had failed.
+   */
+  clearFailures(cells?: Iterable<CellId>): number {
+    const records = cells ? [...cells].map((c) => this.cells.get(cellKey(c))).filter((r): r is CellRecord => r !== undefined) : [...this.cells.values()];
+    let n = 0;
+    for (const r of records) {
+      if (r.failures === 0 && r.retryAt === 0) continue;
+      r.failures = 0;
+      r.retryAt = 0;
+      n++;
+    }
+    if (n > 0) this.touch();
+    return n;
+  }
+
   /** The execution part uploaded a MESHED cell. */
   resident(cell: CellId, gpuBytes: number): void {
     const r = this.cells.get(cellKey(cell));
     if (!r || r.state !== 'MESHED') return;
+    this.touch();
     r.state = 'RESIDENT';
     r.gpuBytes = gpuBytes;
     this.computeCover();
@@ -495,7 +635,10 @@ export class StreamingManager {
       r.gpuBytes = c.gpuBytes;
       any = true;
     }
-    if (any) this.computeCover();
+    if (any) {
+      this.touch();
+      this.computeCover();
+    }
   }
 
   /**
@@ -505,6 +648,7 @@ export class StreamingManager {
   swapped(cell: CellId, gpuBytes: number): void {
     const r = this.cells.get(cellKey(cell));
     if (!r || r.state !== 'RESIDENT') return;
+    this.touch();
     r.gpuBytes = gpuBytes;
   }
 
@@ -547,15 +691,19 @@ export class StreamingManager {
       } else if (wasInFlight) touched++;
     }
     this.refreshTotal += touched;
+    if (touched > 0 || this.pendingCancels.length > 0 || this.pendingEvictions.length > 0) this.touch();
     return touched;
   }
 
   /** Cells drawn with out-of-date content that wait for their new content, and all cells `refresh` has touched. */
   refreshes(): { pending: number; total: number } {
+    if (this.refreshCache?.version === this.version) return { pending: this.refreshCache.pending, total: this.refreshTotal };
     let pending = 0;
     for (const r of this.cells.values()) if (r.refresh) pending++;
+    this.refreshCache = { version: this.version, pending };
     return { pending, total: this.refreshTotal };
   }
+  private refreshCache: { version: number; pending: number } | null = null;
 
   /** State of a cell (NONE when it is not tracked). */
   state(cell: CellId): CellState {
@@ -621,6 +769,16 @@ export class StreamingManager {
   }
 
   counters(): StreamingCounters {
+    // Counted again only after a change (a step that planned, a call that changed a cell, `invalidate`); a filter
+    // whose owner does not signal its changes is asked every time.
+    const cache = this.countersCache;
+    if (cache && cache.version === this.version && (this.eligible === null || this.eligibleSignals)) return { ...cache.value, states: { ...cache.value.states }, step: this.stepNo };
+    const value = this.countCells();
+    this.countersCache = { version: this.version, value };
+    return { ...value, states: { ...value.states } };
+  }
+
+  private countCells(): StreamingCounters {
     const states = Object.fromEntries(CELL_STATES.map((s) => [s, 0])) as Record<CellState, number>;
     let cpu = 0;
     let gpu = 0;
@@ -631,7 +789,7 @@ export class StreamingManager {
       cpu += r.cpuBytes;
       gpu += r.gpuBytes;
       if (r.inFlight) inFlight++;
-      else if ((r.want === 'resident' || r.want === 'meshed') && RANK[r.state] < RANK.MESHED && !this.noRoom.has(r.key)) queued++;
+      else if ((r.want === 'resident' || r.want === 'meshed') && RANK[r.state] < RANK.MESHED && !this.noRoom.has(r.key) && (this.eligible === null || this.eligible(r.key))) queued++;
     }
     return {
       step: this.stepNo,
@@ -1066,6 +1224,7 @@ export class StreamingManager {
    * next step lists them as uploads and they are made again from their CPU data.
    */
   dropResident(): void {
+    this.touch();
     for (const r of this.cells.values()) {
       if (r.state !== 'RESIDENT') continue;
       if (r.refresh) {

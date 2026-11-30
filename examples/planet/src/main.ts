@@ -25,7 +25,13 @@
 //   split=shorter cuts every quad of the surface along its diagonal whose ends differ less in height (default: one
 //   fixed diagonal; the view `split-crest` shows the difference best); extra=slope carries the slope in the surface's
 //   extra channel and tints steep ground by it, extra=lift also raises the cliffs by the ground's vertex hook
-//   (world.ts, `PlanetCellOptions`; shaders.ts).
+//   (world.ts, `PlanetCellOptions`; shaders.ts). grid=1 declares the surface's and the water's indices as grids, so the
+//   cells travel in format 3 of the cell file (the same meshes); normals=oct16 stores the surface's normals as
+//   octahedral codes, 4 bytes a vertex fewer, read by the ground's oct16 shaders. The numbers of both are printed by
+//   the example's verify script. patches=1 adds the stone fields (world.ts `PATCH_RULES`): flat stones close together
+//   in patches of a patch mask, asked once per cell by the mask's bound before any anchor costs a ground height.
+//   groups=1 shows the groups round the eye (groups.ts, group-layer.ts): markers of members standing, walking a loop
+//   or in a file, placed from the time on the drawn ground within 450 m.
 //   strip=0 switches the strips off (strips.ts): the page is then the one without them, its generator, worker and
 //   materials. With the strips and without lat and lon the page starts 3 m above the main line, 300 m from its start.
 //   view=<name> starts in one of the views of `__wh.presets()` (the strip, cloud and sea views, `walk`, `split-crest`).
@@ -65,7 +71,8 @@ import { OBJECT_MATERIAL, STRIP_MATERIAL, TREE_MATERIAL, WATER_MATERIAL, terrain
 import { broadleafMesh, flatCrownMesh, rockMesh, shrubMesh, treeMesh } from './shapes.ts';
 import { STRIP_HALF_WIDTHS, planetStripCellGenerator, planetStrips, stripGroundHeight } from './strips.ts';
 import { moveProfile, nextMoveProfile } from '../../shared/src/figures/profiles.ts';
-import { PlanetWalk } from './walk.ts';
+import { GroupLayer } from './group-layer.ts';
+import { PlanetWalk, drawnGroundRadius } from './walk.ts';
 import { NO_CLOUD_FIELD, PLANET_WIND, planetCloudField, planetWeatherAt } from './weather.ts';
 import { AIR_HEIGHT_M, DEFAULT_SEED, HORIZON_RADIUS_M, MIN_SPLIT_EDGES, OBJECT_LEVEL, OBJECT_SOLIDS, RADIUS_M, SELECTION, SHAPE, directionAt, findSeaPlaces, findSplitCrest, findStart, findWalkStart, groundHeight, latLonOf, planetCellGenerator, planetCellOptions, planetCellQuery, surfaceHeight } from './world.ts';
 
@@ -301,7 +308,7 @@ const provider: CellProvider = stripOn
 // headless check of the flight (flight-check.ts) runs on the same configuration.
 const streaming = flightStreaming(Math.max(64, Math.round(num('cells', SELECTION.maxCells))));
 const config: StreamingConfig = { ...streaming, screenError: { ...streaming.screenError!, maxErrorPx: Math.max(0.25, num('px', SELECTION.maxErrorPx)) } };
-const [terrain, object, tree, water] = [terrainMaterial(cellOptions.extra), OBJECT_MATERIAL, TREE_MATERIAL, WATER_MATERIAL].map((m) => renderer.material(m)) as [Material, Material, Material, Material];
+const [terrain, object, tree, water] = [terrainMaterial(cellOptions.extra, cellOptions.normals), OBJECT_MATERIAL, TREE_MATERIAL, WATER_MATERIAL].map((m) => renderer.material(m)) as [Material, Material, Material, Material];
 /** Where a tree changes to its coarse mesh: at 700 m a crown is 10 to 15 pixels wide on a screen 900 pixels high. */
 const TREE_FINE_M = 700;
 /** The thinned trees of level 7 reach about 5 km from the eye (world.ts, `THIN_RANK`). */
@@ -584,6 +591,9 @@ const meetDir = directionAt(meetStart.lat, meetStart.lon);
 const c0 = SHAPE.centerM;
 const meet = { feet: [c0[0] + meetDir[0] * RADIUS_M, c0[1] + meetDir[1] * RADIUS_M, c0[2] + meetDir[2] * RADIUS_M], toward: meetStart.toward };
 const walk = new PlanetWalk({ renderer, canvas: engine.canvas, heightAt: floorAt, split: cellOptions.split, fovDeg: FOV_DEG, onChange: () => engine.invalidate(), solids, meet, profile: moveProfile(q.get('profile')) });
+/** `groups=1`: the groups round the eye (group-layer.ts), on the triangles the cells draw at the finest level. */
+const groupGround = q.get('groups') === '1' ? drawnGroundRadius(floorAt, cellOptions.split).radiusAt : null;
+const groups = groupGround ? new GroupLayer(renderer, seed, (x, y, z) => groupGround(x / RADIUS_M, y / RADIUS_M, z / RADIUS_M) - RADIUS_M) : null;
 /** The free camera's heading as a direction in the horizon (its view with the pitch left out). */
 function freeHeading(): Vec3 {
   const pitchDeg = rig.state().pitchDeg;
@@ -674,6 +684,11 @@ renderer.beforeFrame.unshift(() => {
   world.setFocus(eye);
   rig.origin = [world.origin[0], world.origin[1], world.origin[2]];
   if (walk.active) walk.draw(world.origin);
+  if (groups) {
+    groups.draw(eye, env.time.time, world.origin);
+    // The members walk on: the page draws on while one of them is in reach.
+    if (groups.moving > 0) engine.invalidate();
+  }
   syncWeather(eye, sunDir);
   syncSea(eye);
   world.setEye(eye);

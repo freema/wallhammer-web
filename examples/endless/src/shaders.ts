@@ -5,6 +5,8 @@
 
 import type { MaterialDesc } from 'wallhammer-web/base';
 import { CELL_MORPH_ATTRIBS, CELL_MORPH_GLSL, CELL_SURFACE_ATTRIBS, STRIP_ATTRIBS, STRIP_GLSL } from 'wallhammer-web/gen-mesh';
+import { INSTANCE_SET_GLSL, instanceSetAttribs } from 'wallhammer-web/render';
+import { DITHER_BAND_DEPTH_FS, DITHER_BAND_FS_GLSL, DITHER_BAND_VS_GLSL } from 'wallhammer-web/core';
 
 export const PROP_ATTRIBS = { a_pos: 0, a_normal: 1, i_base: 2, i_shape: 3, i_color: 4 } as const;
 export const PROP_MORPH_ATTRIBS = { ...PROP_ATTRIBS, i_coarseShift: 5, i_coarseSize: 6 } as const;
@@ -265,6 +267,69 @@ export const PROP_MATERIAL: MaterialDesc = {
   name: 'prop',
   attribs: PROP_ATTRIBS,
   passes: { color: { vs: PROP_VS, fs: PROP_FS }, shadow: { vs: PROP_DEPTH_VS, fs: DEPTH_FS } },
+};
+
+// --- Things that appear without a jump (fade=1) ----------------------------------------------------------------------
+// The props with the streamed world's dither: every copy measures the band from its base point (the same share for
+// every pixel of a copy), and the colour and the depth program discard what the fade and the band leave out.
+
+const once = (src: string, at: string, put: string): string => {
+  if (src.split(at).length !== 2) throw new Error(`fade material: "${at}" must occur once`);
+  return src.replace(at, put);
+};
+const withBandVs = (vs: string): string => once(vs, 'void main() {', `${DITHER_BAND_VS_GLSL}\nvoid main() {\n  ditherBandAt(i_base.xyz + u_cellOffset);`);
+const withBandFs = (fs: string): string => once(fs, 'out vec4 o_color;\nvoid main() {', `out vec4 o_color;\n${DITHER_BAND_FS_GLSL}\nvoid main() {\n  ditherFadeBand();`);
+
+export const PROP_FADE_MATERIAL: MaterialDesc = {
+  name: 'prop-fade',
+  attribs: PROP_ATTRIBS,
+  passes: { color: { vs: withBandVs(PROP_VS), fs: withBandFs(PROP_FS) }, shadow: { vs: withBandVs(PROP_DEPTH_VS), fs: DITHER_BAND_DEPTH_FS } },
+};
+
+// --- Affine placements (affine=1, placements.ts) ---------------------------------------------------------------------
+// One registered mesh drawn by the rows of a cell's batch: each row is an instance-set record (`INSTANCE_SET_GLSL`),
+// its translation relative to the cell origin. The colour and the shadow pass place a vertex by the same function.
+// Mirrored rows reverse the winding, so both passes draw both faces; `instanceNormal` keeps the normal pointing out.
+
+export const PLACEMENT_ATTRIBS = { a_pos: 0, a_normal: 1, ...instanceSetAttribs(2) } as const;
+
+/** The placement of a vertex, shared by the colour and the shadow pass. */
+export const PLACEMENT_TRANSFORM = /* glsl */ `
+uniform vec3 u_cellOffset;
+in vec3 a_pos;
+in vec3 a_normal;
+${INSTANCE_SET_GLSL}
+vec3 placementWorld() { return instancePoint(a_pos) + u_cellOffset; }
+`;
+
+const PLACEMENT_VS = /* glsl */ `#include <header>
+${PLACEMENT_TRANSFORM}
+out vec3 v_world;
+out vec3 v_normal;
+out vec3 v_color;
+out float v_up;
+out float v_variant;
+void main() {
+  v_world = placementWorld();
+  v_normal = instanceNormal(a_normal);
+  v_color = i_extra.rgb;
+  v_up = a_pos.y;
+  v_variant = 0.0;
+  gl_Position = u_viewProj * vec4(v_world, 1.0);
+}`;
+
+const PLACEMENT_DEPTH_VS = /* glsl */ `#include <header>
+uniform mat4 u_lightRender;
+${PLACEMENT_TRANSFORM}
+void main() {
+  gl_Position = u_lightRender * vec4(placementWorld(), 1.0);
+}`;
+
+export const PLACEMENT_MATERIAL: MaterialDesc = {
+  name: 'placement',
+  attribs: PLACEMENT_ATTRIBS,
+  passes: { color: { vs: PLACEMENT_VS, fs: PROP_FS }, shadow: { vs: PLACEMENT_DEPTH_VS, fs: DEPTH_FS } },
+  state: { color: { cull: 'none' }, shadow: { cull: 'none' } },
 };
 
 // --- Strips (strip=1, strips.ts) -------------------------------------------------------------------------------------

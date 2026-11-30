@@ -33,6 +33,7 @@ services:
       - fantasy-village_node_modules:/app/examples/fantasy-village/node_modules
       - minimal-3d_node_modules:/app/examples/minimal-3d/node_modules
       - movement_node_modules:/app/examples/movement/node_modules
+      - neon-city_node_modules:/app/examples/neon-city/node_modules
       - outpost_node_modules:/app/examples/outpost/node_modules
       - planet_node_modules:/app/examples/planet/node_modules
       - rivers_node_modules:/app/examples/rivers/node_modules
@@ -104,6 +105,7 @@ volumes:
   fantasy-village_node_modules:
   minimal-3d_node_modules:
   movement_node_modules:
+  neon-city_node_modules:
   outpost_node_modules:
   planet_node_modules:
   rivers_node_modules:

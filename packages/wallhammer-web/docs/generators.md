@@ -12,7 +12,7 @@ A generator is a pure function: input plus seed gives plain data ([Concepts](con
 
 **A cube blown up to a sphere.** `cube-sphere.ts` holds the geometry of a sphere made of six square grids, without any radius: `CUBE_FACE_AXES` (faces 0 +x, 1 −x, 2 +y, 3 −y, 4 +z, 5 −z, each with axes u and v, u × v outward), `cubeGrid(g, count)` (grid index to −1..1), `cubeWarp` / `cubeUnwarp` (the even-angle spacing, from reproducible trigonometry), `cubeDirection(face, s, t)` and `cubeDirectionWarped` (the unit direction of a grid point; a point shared by two faces gets the same bits from both), `cubeFaceOf(dir)` and `cubeFaceCoords(face, dir)` (back), `cubeNeighbour(face, level, x, y, dx, dy)` (the cell next to a cell, across an edge of the cube; null over a corner) and `directionTangents(dir)` (two directions across `dir` that depend on `dir` alone).
 
-**Surface of a sphere cell.** `spherePatchMesh({ radiusM, face, level, x, y, quads, heightAt, colorAt?, skirtDepth })` builds the mesh of one cell (`SPHERE_PATCH_LAYOUT`, attribute locations `SPHERE_PATCH_ATTRIBS`) with normals, the blend attributes toward the level above and a skirt, and returns its origin, bounds, height range and error. `spherePatchRadius(options, dir, step)` is where a direction meets the triangles of that mesh (`step` 1) or of the level above (`step` 2). `SPHERE_PATCH_GLSL` is the blend factor for the vertex shader. See [A sphere world](streaming.md#a-sphere-world).
+**Surface of a sphere cell.** `spherePatchMesh({ radiusM, face, level, x, y, quads, heightAt, colorAt?, skirtDepth })` builds the mesh of one cell (`SPHERE_PATCH_LAYOUT`, attribute locations `SPHERE_PATCH_ATTRIBS`) with normals, the blend attributes toward the level above and a skirt, and returns its origin, bounds, height range and error. Opt-in: `normalEncoding: 'oct16'` stores both normals as octahedral codes, 4 bytes a vertex fewer (`SPHERE_PATCH_OCT_LAYOUT`, `SPHERE_PATCH_OCT_ATTRIBS`), and `declareGridTopology: true` returns `gridTopology` for format 3 of the cell file; see [A sphere world](streaming.md#a-sphere-world) and [Generators and providers](streaming.md#generators-and-providers). `spherePatchRadius(options, dir, step)` is where a direction meets the triangles of that mesh (`step` 1) or of the level above (`step` 2). `SPHERE_PATCH_GLSL` is the blend factor for the vertex shader. See [A sphere world](streaming.md#a-sphere-world).
 
 **Fields.** Spatial structures that generators query:
 
@@ -337,6 +337,149 @@ for (const square of grid.near(dir, 60, [])) {
 `NearInstanceLayer` of `render` draws such sets ([Instances near the viewer](rendering.md#instances-near-the-viewer)),
 and `NearDetailStream` of `runtime` streams them round the eye ([Details streamed round the eye](rendering.md#details-streamed-round-the-eye)).
 The system example makes small details round the camera with them (`examples/system/src/details.ts`).
+
+## Patches and gates
+
+Patches over a map (stone fields, clearings, a cover that comes and goes) are a `PatchMask` (`gen-core/patch-mask.ts`):
+a broad `fractalNoise3` sets where they lie, a finer one makes their edges ragged, and the value
+`(1 − fineWeight) · broad + fineWeight · fine` goes through a band: `patchMaskShare` is `smoothstep(from, to, value)`,
+above 0 only where the value is above `from`. Several masks with their own seeds lay several kinds over one map.
+
+A streamed generator asks the ground height at every anchor of a scatter rule; where the rule's patches cannot reach a
+cell, that work is wasted. `patchMaskReaches(mask, x, y, z, radiusM)` answers for a whole ball from the broad noise
+alone: its largest value over the ball (`fractalNoise3Range`, from `valueNoise3Range`: the least of a slope bound and
+the lattice values the ball touches) with the fine noise taken at its largest anywhere (1, or its positive octave
+weights over their sum where a negative `gain` gives octaves of negative weight). The ranges hold for any finite
+octaves: a negative `gain` swaps the ends of the octaves it weighs negatively (the fractal may then leave 0–1), and a
+negative `cellM` or `lacunarity` mirrors the lattice. A band of zero or negative width or a fine weight outside 0–1 is
+refused (the mask throws). It is conservative: it never says no where some
+point of the ball has a share above 0, so a rule may skip every anchor of a cell it says no to and the cells stay the
+same byte for byte. True does not promise a patch. The heavier the fine part, the less the broad noise can rule out
+(check:mesh measures it: at a fine weight of 0.5 the bound says no to about one cell in twenty).
+
+`cubeCellBall(face, level, x, y, radiusM)` is the ball to ask with: its middle and a radius that holds every point of a
+cube-sphere cell on the base sphere (the farthest corner, the cells being bounded by great circles).
+
+The pattern for a scatter rule is a gate asked once per cell, before any anchor, and a sink of its own:
+
+<!-- check: wrap -->
+```ts
+import { cubeCellBall, patchMaskReaches, patchMaskShare } from 'wallhammer-web/gen-core';
+import type { PatchMask } from 'wallhammer-web/gen-core';
+declare const cell: { face: number; level: number; x: number; y: number };
+declare const anchors: [number, number, number][]; // the rule's anchors inside the cell, on the base sphere
+declare const groundHeight: (x: number, y: number, z: number) => number;
+
+const R = 100_000;
+const stones: PatchMask = { seed: 7, broad: { cellM: 3000, octaves: 2 }, fine: { cellM: 250, octaves: 2 }, fineWeight: 0.2, from: 0.68, to: 0.75 };
+const ball = cubeCellBall(cell.face, cell.level, cell.x, cell.y, R);
+if (patchMaskReaches(stones, ball.centre[0], ball.centre[1], ball.centre[2], ball.radiusM)) {
+  for (const [x, y, z] of anchors) {
+    const share = patchMaskShare(stones, x, y, z);
+    if (share <= 0) continue;
+    const h = groundHeight(x, y, z);
+    const height = 0.5 * share;
+    // The rule's own sink: flat stones bedded a third of their height, not a share of their reach.
+    const base = R + h - height / 3;
+    console.log(base);
+  }
+}
+```
+
+The planet example (`examples/planet/src/world.ts`) gives its scatter rules an optional `gate(seed, centre, radiusM)`,
+asked with the cell's ball before the anchors, and an optional `sink(p)` (or a `sinkM` from `place`), defaulting to the
+old 0.15 of the reach; `patches=1` adds a rule of stone fields with both. Its verify script compares the cells with
+the gate and with every anchor asked (the same bytes) and counts the ground heights the gate saves.
+
+## Groups round the eye
+
+Things that live in groups near the viewer (a herd, a camp, a flock on the ground) are made per square of a
+`NearSquareGrid` by `NearGroups` (`gen-core/near-groups.ts`): `make(square, key)` is the caller's pure function that
+gives the square's group or null, a `home` direction inside the square and its members' habits as data. What a square
+holds is kept in a `BoundedCache` (least recently used out first; `made` and `evicted` count), so walking about makes
+each group once while it stays near. `near(dir, reachM)` returns every group whose home lies within the reach plus
+`spreadM` (the farthest a member strays, `habitSpreadM` of every habit), nearest first; `placeInReach` tests a
+member's own place. Distances are chords of the base sphere, never longer than the way along it.
+
+A member's place is a pure function of the time (`habitPlace`, `gen-core/group-habits.ts`), metres along the two axes
+of the home and a facing:
+
+- `stand`: at a point, its facing swaying by `amplitude` over `periodS`.
+- `loop`: round a closed path at `speedMps`, `offsetM` along it at time 0; back where it was after a period.
+- `file`: along a path out and back at `speedMps`, `behindM` of walking behind the head; it is where the head was
+  `behindM / speedMps` seconds earlier, so the members keep their gaps along the route.
+
+`sphereGroundPlace` sets such a place on a sphere: it walks `alongAM`, `alongBM` from the home along great circles
+(`directionTangents` axes unless given), puts the point on the ground by `heightAt` and lays the facing into the
+horizon there (`up`, `forward`, `side`); `sphereGroundMat34` gives the instance record with the place less a render
+origin, in double before the floats. `nearGroupMember(group, index, timeS, radiusM, heightAt)` does both.
+
+<!-- check: wrap -->
+```ts
+import { NearGroups, NearSquareGrid, cubeDirection, cubeGrid, hashInts, nearGroupMember, placeInReach, sphereGroundMat34, unit } from 'wallhammer-web/gen-core';
+import type { NearGroup } from 'wallhammer-web/gen-core';
+declare const eye: readonly [number, number, number]; // unit direction
+declare const origin: readonly [number, number, number]; // render origin, m from the centre
+declare const heightAt: (x: number, y: number, z: number) => number;
+declare const timeS: number;
+
+const R = 100_000;
+const grid = new NearSquareGrid({ level: 9, radiusM: R, halfDiagM: 400, keepStart: true });
+const groups = new NearGroups<NearGroup>({
+  grid,
+  capacity: 48,
+  spreadM: 30,
+  make: (s) => {
+    const r = (k: number): number => unit(hashInts(5, s.face, s.i, s.j, k));
+    if (r(0) > 0.4) return null;
+    const n = 2 * grid.size;
+    const home = cubeDirection(s.face, cubeGrid(2 * s.i + 1, n), cubeGrid(2 * s.j + 1, n));
+    return { home, members: [{ kind: 'stand', at: [2, 0], facing: 0 }, { kind: 'loop', path: [[-20, 0], [0, 20], [20, 0], [0, -20]], speedMps: 1.2 }] };
+  },
+});
+for (const hit of groups.near(eye, 400)) {
+  for (let m = 0; m < hit.group.members.length; m++) {
+    const p = nearGroupMember(hit.group, m, timeS, R, heightAt);
+    if (placeInReach(R, eye, p.position, 400)) console.log(sphereGroundMat34(p, origin));
+  }
+}
+```
+
+The planet example shows them with `groups=1` (`examples/planet/src/groups.ts`, `group-layer.ts`): markers of members
+standing, walking a loop or in a file, on the triangles the cells draw.
+
+## Level sheets of standing water
+
+Water standing in a hollow above the sea is neither the sea below a level nor flowing water: a still surface at one
+height, a piece of the sphere of radius R + level (`gen-core/level-sheet.ts`). `levelSheetSpillM(ground)` is the level
+at which the hollow round `home` spills over the edge of a square `2 · extentM` across, sampled on a grid of
+`quads + 1` points per side, `quads` even so that the middle point is the home (an odd count throws; the least,
+over every way from the home to the border, of the highest ground on it).
+`levelSheet({ ...ground, levelM })` floods the grid points under the level that the home's water reaches (4-neighbours;
+another hollow under the same level stays dry), keeps every quad with a wet corner and lays it on the level, upward.
+Each vertex carries its depth (`LEVEL_SHEET_LAYOUT`: position, normal, `a_depth`, 0 where the ground is above), so a
+material can fade the edge where the sheet goes into the ground. `spills` is true when the water reaches the border;
+null comes back when the home itself is above the level.
+
+<!-- check: wrap -->
+```ts
+import { levelSheet, levelSheetSpillM } from 'wallhammer-web/gen-core';
+declare const home: readonly [number, number, number];
+declare const heightAt: (x: number, y: number, z: number) => number;
+
+const ground = { home, radiusM: 100_000, extentM: 120, quads: 48, heightAt };
+const floor = heightAt(home[0] * 100_000, home[1] * 100_000, home[2] * 100_000);
+const spill = levelSheetSpillM(ground);
+const sheet = spill > floor ? levelSheet({ ...ground, levelM: floor + 0.8 * (spill - floor) }) : null;
+if (sheet && !sheet.spills) console.log(sheet.quads, sheet.wetPoints, sheet.maxDepthM, sheet.origin);
+```
+
+There is no material for it yet. The planet's water material is tied to the sea: the eye's height above the sea
+surface, the near disc it leaves out round the eye, the sea's wave trains and the light under water all take the
+sea's one level. A sheet above the sea needs its own answers: a flat surface or small waves, how its depth tints and
+fades its edge, whether the eye can go under it, and how it meets the ground where the level crosses a coarser level of
+the cells. The planet example builds sheets in hollows near its start in its verify script only; it does not draw
+them.
 
 ## `gen-tex`: textures
 

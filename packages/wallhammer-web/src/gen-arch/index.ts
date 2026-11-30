@@ -8,7 +8,7 @@ export { ROOF_PROFILE } from './structure/roof.ts';
 export type { RoofProfile } from './structure/roof.ts';
 export { DOOR_KIND, FACADE_DIM, GROUND_FLOOR } from './structure/facade.ts';
 export type { BalconyRecipe, CorniceRecipe, DoorKind, EntranceSpec, FacadeRecipe, GroundFloorKind, RoofBoxSpec, WindowRecipe } from './structure/facade.ts';
-export { BUILDING_VS, buildingFs, buildingVs } from './structure/building-shader.ts';
+export { BUILDING_VS, OPENING_EMISSION, buildingFs, buildingVs, withEmission } from './structure/building-shader.ts';
 export type { StructureShaderOptions } from './structure/building-shader.ts';
 export { structureMaterial, structureUniforms } from './structure/structure-material.ts';
 export { fallingMaterial } from './damage/fall-material.ts';

@@ -32,7 +32,7 @@ import { COVER_FADE_GLSL, MEDIUM_GLSL } from 'wallhammer-web/core';
 import { liquidClearDistance, liquidGlsl, liquidRipplesGlsl } from 'wallhammer-web/env';
 import { DEPTH_ONLY_FS, sphereCoverThinGlsl, sphereGroundDepthVs, sphereGroundVs } from 'wallhammer-web/env';
 import type { LiquidLook } from 'wallhammer-web/env';
-import { SPHERE_PATCH_ATTRIBS, SPHERE_PATCH_COVER_ATTRIBS, SPHERE_PATCH_COVER_EXTRA_ATTRIBS, SPHERE_PATCH_GLSL, WAVES_GLSL } from 'wallhammer-web/gen-core';
+import { SPHERE_PATCH_ATTRIBS, SPHERE_PATCH_COVER_ATTRIBS, SPHERE_PATCH_COVER_EXTRA_ATTRIBS, SPHERE_PATCH_GLSL, SPHERE_PATCH_OCT_COVER_ATTRIBS, SPHERE_PATCH_OCT_COVER_EXTRA_ATTRIBS, WAVES_GLSL } from 'wallhammer-web/gen-core';
 import { STRIP_ATTRIBS, STRIP_GLSL } from 'wallhammer-web/gen-mesh';
 import { PLANT_TOP_M, THIN_RANK } from './world.ts';
 import type { PlanetCellOptions } from './world.ts';
@@ -426,17 +426,21 @@ vec3 groundVertex(vec3 p, vec4 extra) {
 }`;
 
 /**
- * The material of the surface for the page's `extra` option (world.ts, `PlanetCellOptions`): `TERRAIN_MATERIAL`
- * without it; with it the cells carry the slope channel (`SPHERE_PATCH_COVER_EXTRA_ATTRIBS`), the fragment shader
- * tints by it, and with `lift` the vertex hook raises the cliffs in the colour and the shadow pass alike.
+ * The material of the surface for the page's `extra` and `normals` options (world.ts, `PlanetCellOptions`):
+ * `TERRAIN_MATERIAL` without them; with `extra` the cells carry the slope channel (`SPHERE_PATCH_COVER_EXTRA_ATTRIBS`),
+ * the fragment shader tints by it, and with `lift` the vertex hook raises the cliffs in the colour and the shadow pass
+ * alike; with `normals: 'oct16'` the programs read the octahedral normals (`SPHERE_PATCH_OCT_…_ATTRIBS`), under a
+ * name of their own.
  */
-export function terrainMaterial(extra: PlanetCellOptions['extra']): MaterialDesc {
-  if (extra === 'none') return TERRAIN_MATERIAL;
-  const ground = { thinRank: THIN_RANK, thinFrom: THIN_FROM, lift: CANOPY_VS, extra: extra === 'lift' ? { vertex: CLIFF_LIFT_GLSL } : {} };
+export function terrainMaterial(extra: PlanetCellOptions['extra'], normals: PlanetCellOptions['normals'] = 'xyz16'): MaterialDesc {
+  if (extra === 'none' && normals === 'xyz16') return TERRAIN_MATERIAL;
+  const oct = normals === 'oct16';
+  const ground = { thinRank: THIN_RANK, thinFrom: THIN_FROM, lift: CANOPY_VS, ...(extra !== 'none' ? { extra: extra === 'lift' ? { vertex: CLIFF_LIFT_GLSL } : {} } : {}), ...(oct ? { normals } : {}) };
+  const attribs = extra === 'none' ? (oct ? SPHERE_PATCH_OCT_COVER_ATTRIBS : SPHERE_PATCH_COVER_ATTRIBS) : oct ? SPHERE_PATCH_OCT_COVER_EXTRA_ATTRIBS : SPHERE_PATCH_COVER_EXTRA_ATTRIBS;
   return {
-    name: `planet-terrain-${extra}`,
-    attribs: SPHERE_PATCH_COVER_EXTRA_ATTRIBS,
-    passes: { color: { vs: sphereGroundVs(ground), fs: terrainFs(true) }, shadow: { vs: sphereGroundDepthVs(ground), fs: DEPTH_FS } },
+    name: ['planet-terrain', ...(extra !== 'none' ? [extra] : []), ...(oct ? ['oct16'] : [])].join('-'),
+    attribs,
+    passes: { color: { vs: sphereGroundVs(ground), fs: terrainFs(extra !== 'none') }, shadow: { vs: sphereGroundDepthVs(ground), fs: DEPTH_FS } },
   };
 }
 

@@ -21,6 +21,7 @@ import type { CodeStamp } from '../../gen-tex/index.ts';
 import type { BuildingSpec } from './buildings.ts';
 import type { ArchMeshDims, ArchShadeDims } from './dims.ts';
 import { KIND } from './writer.ts';
+import { OPENING_EMISSION, withEmission } from './building-shader.ts';
 
 // --- Middle level: massing mesh ------------------------------------------------------------------------------------
 
@@ -310,14 +311,19 @@ void main() {
  * Material of the massing mesh. Uniforms: `u_rows` as the full material (`structureUniforms`), `u_fade` (x share of
  * fragments left out, y pattern side; unset = fully drawn) and `u_cellOffset` (unset = positions are world positions).
  * The shadow thins out with the same fade. Needs the includes and frame slots the full structure material needs.
+ * `emission`: lit openings give off light past white for bloom, as `StructureShaderOptions.emission`.
  */
-export function massingMaterial(dims: ArchShadeDims): MaterialDesc {
+export function massingMaterial(dims: ArchShadeDims, options: { emission?: boolean } = {}): MaterialDesc {
+  const fs = options.emission ? withEmission(massingFs(dims), MASSING_OUTPUT, `glow * (u_warmTint.a * ${OPENING_EMISSION.toFixed(3)})`) : massingFs(dims);
   return {
-    name: 'structures-massing',
+    name: options.emission ? 'structures-massing-emission' : 'structures-massing',
     attribs: MASSING_ATTRIBS,
-    passes: { shadow: { vs: MASSING_DEPTH_VS, fs: MASSING_DEPTH_FS }, color: { vs: MASSING_VS, fs: massingFs(dims) } },
+    passes: { shadow: { vs: MASSING_DEPTH_VS, fs: MASSING_DEPTH_FS }, color: { vs: MASSING_VS, fs } },
   };
 }
+
+/** The colour output line of the massing, which `emission` extends. */
+const MASSING_OUTPUT = 'o_color = vec4(applyFog(toDisplay(col * u_warmTint.rgb * light + glow), v_world), 1.0);';
 
 // --- Far level: imprint into the ground class raster ---------------------------------------------------------------
 

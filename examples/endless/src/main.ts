@@ -27,6 +27,18 @@
 // The clouds are the engine's volumetric clouds (a layer from 1.5 to 4 km) in place of the sky's flat deck, and their
 // shadows come from the engine's cloud shadow texture. vol=0 in the hash switches both off: the sky's flat deck and the
 // shadows computed per fragment, as before.
+// plans=shared or plans=own adds markers from a costly plan per region, built once for all workers or by each worker
+// (region-plans.ts; cells from the workers, plain levels only). keep=1 keeps finished cells between visits in the
+// origin private file system (plans-and-keeping.ts; ignored on a scripted page). Both are off by default.
+// affine=1 adds affine placements of one registered mesh (placements.ts, placement-view.ts; off by default): plain
+// levels from the workers (or src=main), every cell's placements one batch of instance rows of the archetype
+// `marker-v1`, each row its own 3 × 4 transform. The panel and `__wh.stats().extras.placements` count the placements,
+// the uploads of the registered mesh and the bytes of the rows and their ids. Ignored with lod=smooth, strip or dmg.
+// fade=1 switches on the streamed world's fade (StreamedWorldOptions.fade; plain levels only, off by default): the
+// props blend over a band at every distance where they change form or end (band=<share>, default 0.1, or bandm=<m>),
+// and cells that join or leave the drawn cover come in and go out over fadems=<ms> (default 400), both by a dither.
+// lodscale=<k> scales the props' form distances (default 1), to see the bands near the eye.
+// The panel and `__wh.stats().streaming.fade` count the batches in a band, the draws they add and the cells fading.
 
 import { DEFAULT_WEATHER, PerspectiveOrbitRig, definePalette } from 'wallhammer-web';
 import type { WeatherState } from 'wallhammer-web';
@@ -44,9 +56,13 @@ import { DEMO_EVENTS, HOME_LEVEL, STRUCTURE_MIN_LEVEL, cellStructures, demoEvent
 import { pillarMesh, rockMesh, treeMesh } from './shapes.ts';
 import { FREE_HELP, FREE_PRESETS, createFreeRig, freeHash, placeFreeRig } from './free-camera.ts';
 import { PRECISION_HELP, PRECISION_PRESETS, PRECISION_START, PrecisionScene, precisionOptions } from './precision-scene.ts';
-import { PROP_MATERIAL, PROP_MORPH_MATERIAL, STRIP_MATERIAL, STRUCTURE_MATERIAL, TERRAIN_MATERIAL, TERRAIN_MORPH_MATERIAL } from './shaders.ts';
+import { PLACEMENT_MATERIAL, PROP_FADE_MATERIAL, PROP_MATERIAL, PROP_MORPH_MATERIAL, STRIP_MATERIAL, STRUCTURE_MATERIAL, TERRAIN_MATERIAL, TERRAIN_MORPH_MATERIAL } from './shaders.ts';
 import { endlessStrips, generateStripCell, stripSurfaceHeight } from './strips.ts';
-import { FACE, LEAF_LEVEL, ROOT_LEVEL, SHAPE, SMOOTH_MIN_SPLIT_EDGES, SMOOTH_SELECTION, SMOOTH_STREAMING, generateCell, generateSmoothCell, surfaceHeight as plainSurfaceHeight } from './terrain.ts';
+import { plansAndKeeping } from './plans-and-keeping.ts';
+import { generatePlacementCell } from './placements.ts';
+import { placementView } from './placement-view.ts';
+import type { PlanMode } from './plans-and-keeping.ts';
+import { DOMAIN_VERSION, FACE, SMOOTH_DOMAIN_VERSION, LEAF_LEVEL, ROOT_LEVEL, SHAPE, SMOOTH_MIN_SPLIT_EDGES, SMOOTH_SELECTION, SMOOTH_STREAMING, generateCell, generateSmoothCell, surfaceHeight as plainSurfaceHeight } from './terrain.ts';
 
 const q = new URLSearchParams(location.hash.slice(1));
 const num = (k: string, d: number): number => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
@@ -82,6 +98,10 @@ const volOn = q.get('vol') !== '0';
 const precision = precisionOptions(q);
 // Shadow mode (shadows=cascades or shadows=snapped). Without the key the renderer gets exactly the options it had.
 const shadowMode = q.get('shadows') === 'cascades' ? 'cascades' : q.get('shadows') === 'snapped' ? 'snapped' : null;
+// Kept shadow maps (reuse=1): the map is drawn again only where cells changed (ShadowOptions.reuse), in the mode of
+// shadows= or 'single'. The panel and __wh.stats().reuse show the shadow parts and texels drawn and the planning
+// passes of the streaming manager. Without the key the renderer gets exactly the options it had.
+const reuseOn = q.get('reuse') === '1';
 const start = precision.scene ? PRECISION_START : { x: 0, z: 0, alt: 60, pitchDeg: 14 };
 const free = q.get('cam') === 'free' || precision.scene ? createFreeRig(seed, { x: num('x', start.x), z: num('z', start.z), height: num('alt', start.alt), yawDeg: num('yaw', 30), pitchDeg: num('pitch', start.pitchDeg), follow: q.get('follow') === '1' }) : null;
 const orbit = new PerspectiveOrbitRig({ fovYDeg: 50, minDistance: 40, maxDistance: 4000, minPitchDeg: 2, maxPitchDeg: 80 }, { yawDeg: num('yaw', 30), pitchDeg: num('pitch', 14), distance: num('dist', 260) });
@@ -90,7 +110,7 @@ const engine = createEngine({
   view: free ?? orbit,
   palette: definePalette({ sky: '#9db8cc' }),
   background: [0x9d / 255, 0xb8 / 255, 0xcc / 255],
-  renderer: { shadowSoftnessM: 1.2, shadowDistanceM: 2500, shadowMapSize: 4096, ...(precision.depth !== 'standard' ? { depth: precision.depth } : {}), ...(shadowMode ? { shadows: { mode: shadowMode } } : {}) },
+  renderer: { shadowSoftnessM: 1.2, shadowDistanceM: 2500, shadowMapSize: 4096, ...(precision.depth !== 'standard' ? { depth: precision.depth } : {}), ...(shadowMode || reuseOn ? { shadows: { mode: shadowMode ?? 'single', ...(reuseOn ? { reuse: true } : {}) } } : {}) },
   environment: { mode: 'day', site: { latitudeDeg: 47, longitudeDeg: 0, dayOfYear: 200, utcOffsetHours: 0 }, hour: num('hour', 15), hoursPerSecond: 0.5, weather: WEATHER[weatherName] ?? {}, wind: { fromDeg: 240, speedMs: 6 }, clouds: { sizeM: 2400 } },
   orbitControls: !free,
   precipitation: true,
@@ -104,10 +124,17 @@ env.day.pause();
 
 // --- Streaming -------------------------------------------------------------------------------------------------------
 // The strips have no baked files: they come from the workers or the main thread.
-const src = (stripOn || dmgOn) && q.get('src') === 'files' ? 'workers' : (q.get('src') ?? (workersAvailable() ? 'workers' : 'main'));
+/** Affine placements (affine=1): plain levels only, from the workers or the main thread. */
+const affineOn = q.get('affine') === '1' && !stripOn && !dmgOn && q.get('lod') !== 'smooth';
+const placements = affineOn ? placementView() : null;
+const src = (stripOn || dmgOn || affineOn) && q.get('src') === 'files' ? 'workers' : (q.get('src') ?? (workersAvailable() ? 'workers' : 'main'));
 // Smooth levels of detail (lod=smooth). Without it nothing below differs: the same generator, materials and settings.
 const smooth = q.get('lod') === 'smooth' || stripOn || dmgOn;
-const provider: CellProvider = stripOn
+/** Plans per region (plans=shared|own): cells from the workers with plain levels only. */
+const planMode: PlanMode = !smooth && !affineOn && src === 'workers' && workersAvailable() && (q.get('plans') === 'shared' || q.get('plans') === 'own') ? (q.get('plans') as PlanMode) : null;
+/** Cells kept between visits (keep=1): never on a scripted page, for baked files, the strips or the damage demo. */
+const keepOn = q.get('keep') === '1' && src !== 'files' && !stripOn && !dmgOn && !navigator.webdriver;
+const baseProvider = (): CellProvider => stripOn
   ? src === 'main' || !workersAvailable()
     ? new GeneratorCellProvider(seed, generateStripCell)
     : new WorkerCellProvider(new URL('./strip-cell-worker.ts', import.meta.url), seed)
@@ -115,16 +142,35 @@ const provider: CellProvider = stripOn
     ? src === 'main' || !workersAvailable()
       ? new GeneratorCellProvider(seed, generateDamageCell, dmgEdits)
       : new WorkerCellProvider(new URL('./damage-cell-worker.ts', import.meta.url), seed, undefined, dmgEdits)
+  : affineOn
+    ? src === 'main' || !workersAvailable()
+      ? new GeneratorCellProvider(seed, generatePlacementCell)
+      : new WorkerCellProvider(new URL('./placement-cell-worker.ts', import.meta.url), seed)
   : src === 'files'
     ? new FileCellProvider(`${import.meta.env.BASE_URL}cells/${seed}`, fetchBytes, smooth ? { shapeHash: shapeHash(SHAPE) } : {})
     : src === 'main' || !workersAvailable()
       ? new GeneratorCellProvider(seed, smooth ? generateSmoothCell : generateCell)
       : new WorkerCellProvider(smooth ? new URL('./smooth-cell-worker.ts', import.meta.url) : new URL('./cell-worker.ts', import.meta.url), seed);
+const extras = plansAndKeeping({
+  base: baseProvider,
+  seed,
+  plans: planMode,
+  keep: keepOn,
+  version: `endless/${smooth ? `smooth/d${SMOOTH_DOMAIN_VERSION}` : `plain/d${DOMAIN_VERSION}`}${affineOn ? '/affine-v1' : ''}/seed-${seed}`,
+});
+const provider: CellProvider = extras.provider;
 const baseConfig: StreamingConfig = { ...DEFAULT_STREAMING, shape: SHAPE, face: FACE, rootLevel: ROOT_LEVEL, leafLevel: LEAF_LEVEL, maxInFlight: 12, memoryBudgetBytes: 256 * 1024 * 1024 };
 const config: StreamingConfig = smooth
   ? { ...baseConfig, ...SMOOTH_STREAMING, screenError: { ...SMOOTH_SELECTION, maxErrorPx: Math.max(0.25, num('px', SMOOTH_SELECTION.maxErrorPx)), maxCells: Math.max(32, Math.round(num('cells', SMOOTH_SELECTION.maxCells))) } }
   : baseConfig;
-const [terrain, prop] = (smooth ? [TERRAIN_MORPH_MATERIAL, PROP_MORPH_MATERIAL] : [TERRAIN_MATERIAL, PROP_MATERIAL]).map((m) => renderer.material(m)) as [Material, Material];
+/** lodscale=<k> scales every prop's form distances (default 1), to bring the form changes and ends near the eye. */
+const lodScale = q.has('lodscale') ? Math.max(0.01, num('lodscale', 1)) : 1;
+/** With fade=1, a script may hold the clock of the fades (`__wh.holdTime`) to take pictures in the middle of a fade. */
+let heldTime: number | null = null;
+/** The fade (fade=1): plain levels only. Without the key the world gets exactly the options it had. */
+const fadeOn = q.get('fade') === '1' && !smooth;
+const fadeOptions = fadeOn ? { durationMs: Math.max(0, num('fadems', 400)), ...(q.has('bandm') ? { bandM: Math.max(0, num('bandm', 0)) } : { bandShare: Math.max(0, num('band', 0.1)) }) } : null;
+const [terrain, prop] = (smooth ? [TERRAIN_MORPH_MATERIAL, PROP_MORPH_MATERIAL] : [TERRAIN_MATERIAL, fadeOn ? PROP_FADE_MATERIAL : PROP_MATERIAL]).map((m) => renderer.material(m)) as [Material, Material];
 /**
  * Smooth levels measure the error in CSS pixels of this view (both cameras have a 50° field of view). The view never
  * counts as smaller than the one that splits a cell at `SMOOTH_MIN_SPLIT_EDGES` edges: below that the blend between
@@ -137,24 +183,33 @@ const screenTickets = (t: Ticket[]): Ticket[] => {
   const px = Math.max(pixelsPerRadian(engine.canvas.clientHeight || engine.canvas.height, (50 * Math.PI) / 180), (SMOOTH_MIN_SPLIT_EDGES * se.maxErrorPx) / se.errorPerEdge);
   return t.map((k) => ({ ...k, pixelsPerRadian: px, ...(k.kind === 'predict' ? { preload: true } : {}) }));
 };
+// The placements count the uploads of their mesh by the renderer, before the world uploads anything.
+placements?.countUploads(renderer);
 const world = new StreamedWorld({
   renderer,
   config,
   provider,
   ...(precision.originAxes === 'all' ? { originAxes: precision.originAxes } : {}),
   morph: smooth,
-  materials: stripOn ? { terrain, prop, strip: renderer.material(STRIP_MATERIAL) } : dmgOn ? { terrain, prop, structure: renderer.material(STRUCTURE_MATERIAL) } : { terrain, prop },
+  // Only the blend follows the held clock: the upload and generation budgets keep the real one.
+  ...(fadeOptions ? { fade: fadeOptions, fadeNow: () => heldTime ?? performance.now() } : {}),
+  materials: stripOn ? { terrain, prop, strip: renderer.material(STRIP_MATERIAL) } : dmgOn ? { terrain, prop, structure: renderer.material(STRUCTURE_MATERIAL) } : placements ? { terrain, prop, placement: renderer.material(PLACEMENT_MATERIAL) } : { terrain, prop },
   archetypes: {
-    tree: { material: 'prop', lods: [{ mesh: treeMesh(true), maxDistance: 700 }, { mesh: treeMesh(false), maxDistance: 2600 }] },
-    rock: { material: 'prop', lods: [{ mesh: rockMesh(true), maxDistance: 400 }, { mesh: rockMesh(false), maxDistance: 1500 }] },
-    pillar: { material: 'prop', lods: [{ mesh: pillarMesh(true), maxDistance: 3500 }, { mesh: pillarMesh(false), maxDistance: 20000 }] },
+    tree: { material: 'prop', lods: [{ mesh: treeMesh(true), maxDistance: 700 * lodScale }, { mesh: treeMesh(false), maxDistance: 2600 * lodScale }] },
+    rock: { material: 'prop', lods: [{ mesh: rockMesh(true), maxDistance: 400 * lodScale }, { mesh: rockMesh(false), maxDistance: 1500 * lodScale }] },
+    pillar: { material: 'prop', lods: [{ mesh: pillarMesh(true), maxDistance: 3500 * lodScale }, { mesh: pillarMesh(false), maxDistance: 20000 * lodScale }] },
+    ...placements?.archetypes,
   },
   uploadMsPerFrame: 4,
   blockingMsPerFrame: 8,
-  onActivity: () => engine.invalidate(),
+  // While the clock is held a fade does not move: frames are asked for only while the streaming has work.
+  onActivity: () => {
+    if (heldTime === null || world.busy) engine.invalidate();
+  },
   ...(dmgOn ? { onResident: (cell: CellId, _m: unknown, content: CellContent) => noteResident(cell, content) } : {}),
 });
 engine.add(world);
+placements?.listen(world);
 // The precision test scene (scene=precision): two objects fixed to the world, drawn after the streamed cells.
 const precisionScene = precision.scene && free ? new PrecisionScene({ renderer, rig: free, origin: () => world.origin }) : null;
 if (precisionScene) engine.add(precisionScene);
@@ -317,6 +372,7 @@ function syncCamera(): void {
   const f = view.axes().forward;
   world.setEye(eye);
   world.setTickets(screenTickets(viewTickets(eye, eye[1] - surfaceHeight(seed, eye[0], eye[2]), [f[0], f[2]], velocity)));
+  extras.around(eye[0], eye[2]);
   env.fogLayer = { bottomY: Math.min(0, ground - 40), topY: ground + 120 };
 }
 
@@ -362,6 +418,7 @@ function syncFree(rig: NonNullable<typeof free>): void {
   const f = rig.headingDir();
   world.setEye([p[0], p[1], p[2]]);
   world.setTickets(screenTickets(viewTickets([p[0], p[1], p[2]], rig.clearance, [f[0], f[2]], velocity)));
+  extras.around(p[0], p[2]);
   const ground = p[1] - rig.clearance;
   // The fog layer is given in render space: with origin=all the render origin has a height (0 otherwise).
   const oy = world.origin[1];
@@ -395,13 +452,27 @@ window.addEventListener('keydown', (e) => {
 const overlay = document.querySelector<HTMLPreElement>('#overlay')!;
 const fmt = (v: number, d = 0): string => v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 const mb = (b: number): string => `${(b / 1048576).toFixed(1)} MB`;
+/** Generation time per cell where it ran (worker or main thread), from the streaming's own numbers; cells read back
+ * from a store are no samples. */
 function generationMs(): { avg: number; jobs: number } {
-  if (provider instanceof WorkerCellProvider) {
-    const t = provider.pool.timing;
-    return { avg: t.jobs ? t.ms / t.jobs : 0, jobs: t.jobs };
-  }
   const s = world.stats();
-  return { avg: s.generateMsAvg, jobs: s.completed };
+  return { avg: s.generateMsAvg, jobs: s.generateSamples };
+}
+/** Kept shadow maps and planning passes (reuse=1): this frame's shadow parts and texels, and the manager's passes. */
+function reuseStats(): { shadowUpdates: number; shadowTexels: number; planned: number; skipped: number } {
+  const r = renderer.lastStats;
+  const p = world.manager.planPasses();
+  return { shadowUpdates: r.shadowUpdates, shadowTexels: r.shadowTexels, planned: p.planned, skipped: p.skipped };
+}
+function reuseLine(): string {
+  const s = reuseStats();
+  return `reuse  shadows ${renderer.shadowMode}, ${s.shadowUpdates} parts ${fmt(s.shadowTexels / 1e6, 1)} Mtexels this frame   plans ${s.planned} made, ${s.skipped} skipped`;
+}
+function fadeLine(): string {
+  const f = world.stats().fade;
+  if (!f || !fadeOptions) return '';
+  const band = 'bandM' in fadeOptions ? `${fmt(fadeOptions.bandM ?? 0)} m` : `${fmt((fadeOptions.bandShare ?? 0) * 100)} %`;
+  return `fade   band ${band}, ${fmt(fadeOptions.durationMs)} ms, shadows ${f.shadow}   in a band ${f.bandBatches} batches (+${f.bandDraws} draws)   coming in ${f.incoming}  going out ${f.outgoing} (${mb(f.outgoingBytes)}, ${f.outgoingDraws} draws)${world.fading ? '  fading' : ''}`;
 }
 function overlayText(): string {
   const s = world.stats();
@@ -414,12 +485,17 @@ function overlayText(): string {
     `cells  MESHED ${st.MESHED}  RESIDENT ${st.RESIDENT}  drawn ${s.drawn}/${s.wanted} wanted  holes ${s.holes}  visible ${s.cellsVisible}`,
     `work   in flight ${s.inFlight}  queued ${s.queued}  done ${s.completed}  stale ${s.stale}  cancelled ${s.cancelled}  failed ${s.failed}  evicted ${s.evicted}`,
     `gen    ${g.avg.toFixed(1)} ms/cell (${provider.name})   upload ${s.uploadMsAvg.toFixed(2)} ms/cell, last frame ${s.uploads} in ${s.uploadMs.toFixed(1)} ms`,
-    `memory cpu ${mb(s.cpuBytes)}  gpu ${mb(s.gpuBytes)}   ${s.settled ? 'settled' : 'streaming…'}`,
+    `memory cpu ${mb(s.cpuBytes)}  gpu ${mb(s.gpuBytes)}   ${s.settled ? 'settled' : s.stalled ? 'stalled (failing cells)' : 'streaming…'}`,
+    ...(s.failingCells ? [`failing ${s.failingCells} cells: ${s.failures.slice(0, 3).map((f) => `${f.key} ×${f.attempts} "${f.message}"`).join('  ')}`] : []),
+    ...extras.lines(),
+    ...(placements ? placements.lines() : []),
     `frame  ${r.cpuMs.toFixed(1)} ms cpu  ${engine.loop.fps ? `${engine.loop.fps.toFixed(0)} fps` : 'idle'}   ${r.drawCalls} draws  ${fmt(r.triangles)} tris  (cells: ${s.drawCalls} draws, ${fmt(s.instances)} instances)`,
     ...(smooth ? [`levels smooth  tolerance ${fmt(config.screenError!.maxErrorPx, 2)} px  budget ${s.wanted}/${config.screenError!.maxCells} cells  detail ${fmt(s.detail * 100)} %${s.shapeMismatches ? `  wrong shape ${s.shapeMismatches}` : ''}`] : []),
     ...(free ? [`camera free  ${fmt(free.clearance, 1)} m above the surface  ${fmt(Math.hypot(...free.velocity), 1)} m/s (cruise ${fmt(free.speed, 1)} m/s)${free.setup.followSurface ? '  following the surface' : ''}`] : []),
     ...(precision.hash ? [`depth  ${renderer.depthMode}${renderer.depthMode !== precision.depth ? ` (asked for ${precision.depth})` : ''}   origin axes ${precision.originAxes}, origin height ${fmt(world.origin[1])} m`] : []),
     ...(precisionScene ? [precisionScene.overlayLine(), PRECISION_HELP] : []),
+    ...(reuseOn ? [reuseLine()] : []),
+    ...(fadeOn ? [fadeLine()] : []),
     ...(shadowMode ? [`shadows ${renderer.shadowMode}  map ${r.shadowMapPx} px  ${r.shadowUpdates} parts drawn this frame  ${r.shadowDrawCalls} draws  ${fmt(r.shadowTriangles)} tris`] : []),
     ...(dmgOn ? [damageLine(), 'click without dragging breaks a structure · R restores every structure'] : []),
     free ? FREE_HELP : `WASD fly · Shift fast · drag orbit · wheel height · [ ] hour · L levels · H hide`,
@@ -428,7 +504,7 @@ function overlayText(): string {
 /** The URL hash of the current view; it keeps `marks=` of the address the page was opened with. */
 function viewHash(): string {
   const v = view.state();
-  return `seed=${seed}&${free ? freeHash(free) : `x=${pos.x.toFixed(1)}&z=${pos.z.toFixed(1)}&yaw=${v.yawDeg.toFixed(1)}&pitch=${v.pitchDeg.toFixed(1)}&dist=${v.distance.toFixed(0)}`}&hour=${env.day.time.toFixed(2)}&w=${weatherName}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${smooth ? `&lod=smooth${q.has('px') ? `&px=${q.get('px')}` : ''}${q.has('cells') ? `&cells=${q.get('cells')}` : ''}` : ''}${precision.hash}${shadowMode ? `&shadows=${shadowMode}` : ''}${stripOn ? '&strip=1' : ''}${dmgOn ? `&dmg=1${q.has('cap') ? `&cap=${dmgCap}` : ''}${store.structures > 0 ? `&d=${store.text()}` : ''}` : ''}${volOn ? '' : '&vol=0'}${q.has('marks') ? `&marks=${q.get('marks')}` : ''}`;
+  return `seed=${seed}&${free ? freeHash(free) : `x=${pos.x.toFixed(1)}&z=${pos.z.toFixed(1)}&yaw=${v.yawDeg.toFixed(1)}&pitch=${v.pitchDeg.toFixed(1)}&dist=${v.distance.toFixed(0)}`}&hour=${env.day.time.toFixed(2)}&w=${weatherName}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${smooth ? `&lod=smooth${q.has('px') ? `&px=${q.get('px')}` : ''}${q.has('cells') ? `&cells=${q.get('cells')}` : ''}` : ''}${precision.hash}${shadowMode ? `&shadows=${shadowMode}` : ''}${reuseOn ? '&reuse=1' : ''}${stripOn ? '&strip=1' : ''}${dmgOn ? `&dmg=1${q.has('cap') ? `&cap=${dmgCap}` : ''}${store.structures > 0 ? `&d=${store.text()}` : ''}` : ''}${volOn ? '' : '&vol=0'}${planMode ? `&plans=${planMode}` : ''}${keepOn ? '&keep=1' : ''}${affineOn ? '&affine=1' : ''}${q.has('lodscale') ? `&lodscale=${lodScale}` : ''}${fadeOn ? `&fade=1${q.has('fadems') ? `&fadems=${q.get('fadems')}` : ''}${q.has('band') ? `&band=${q.get('band')}` : ''}${q.has('bandm') ? `&bandm=${q.get('bandm')}` : ''}` : ''}${q.has('marks') ? `&marks=${q.get('marks')}` : ''}`;
 }
 let lastHash = '';
 setInterval(() => {
@@ -499,11 +575,17 @@ let pendingFlight: { toX: number; toZ: number; frames: number } | null = null;
 let pendingAct: ViewSpec['act'] | null = null;
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
+/**
+ * Whether the picture is complete: every wanted cell drawn, nothing in flight, and no fade under way (a fade held at
+ * a known time by `__wh.holdTime` counts as complete: it is the picture asked for).
+ */
+const pictureReady = (): boolean => world.settled && !world.busy && (heldTime !== null || !world.fading);
+
 /** Renders frames until the streaming has settled (every wanted cell drawn, nothing in flight). */
 async function settle(limit = 6000): Promise<boolean> {
   for (let i = 0; i < limit; i++) {
     engine.renderNow();
-    if (world.settled && !world.busy) {
+    if (pictureReady()) {
       engine.renderNow();
       return true;
     }
@@ -513,11 +595,12 @@ async function settle(limit = 6000): Promise<boolean> {
 }
 
 /** Frame times of the last scripted flight: CPU ms per frame (average, worst) and the upload ms per frame. */
-let lastFlight = { frames: 0, cpuMsAvg: 0, cpuMsMax: 0, uploadMsAvg: 0, uploadMsMax: 0, uploads: 0 };
+let lastFlight = { frames: 0, cpuMsAvg: 0, cpuMsMax: 0, uploadMsAvg: 0, uploadMsMax: 0, uploads: 0, shadowUpdates: 0, shadowTexels: 0, plansSkipped: 0 };
 
 async function fly(f: { toX: number; toZ: number; frames: number }): Promise<void> {
   await settle();
-  const fl = { frames: 0, cpuMsAvg: 0, cpuMsMax: 0, uploadMsAvg: 0, uploadMsMax: 0, uploads: 0 };
+  const fl = { frames: 0, cpuMsAvg: 0, cpuMsMax: 0, uploadMsAvg: 0, uploadMsMax: 0, uploads: 0, shadowUpdates: 0, shadowTexels: 0, plansSkipped: 0 };
+  const skipped0 = world.manager.planPasses().skipped;
   const x0 = pos.x;
   const z0 = pos.z;
   for (let i = 1; i <= f.frames; i++) {
@@ -536,6 +619,9 @@ async function fly(f: { toX: number; toZ: number; frames: number }): Promise<voi
     fl.uploadMsAvg += st.uploadMs / f.frames;
     fl.uploadMsMax = Math.max(fl.uploadMsMax, st.uploadMs);
     fl.uploads += st.uploads;
+    fl.shadowUpdates += renderer.lastStats.shadowUpdates;
+    fl.shadowTexels += renderer.lastStats.shadowTexels;
+    fl.plansSkipped = world.manager.planPasses().skipped - skipped0;
     await new Promise((r) => requestAnimationFrame(() => r(undefined)));
   }
   lastFlight = fl;
@@ -596,16 +682,25 @@ async function fly(f: { toX: number; toZ: number; frames: number }): Promise<voi
     overlay.textContent = overlayText();
     return ok;
   },
-  isSettled: (): boolean => world.settled && !world.busy,
+  isSettled: pictureReady,
   setTimeOfDay: (h: number) => (env.day.pause(), env.day.set(h), engine.renderNow()),
   setTime: (s: number) => (env.time.pause(), env.time.set(s), engine.renderNow()),
   setTick: (): void => {},
   setWeather: (name: string) => ((weatherName = name), (env.weather = { ...DEFAULT_WEATHER, ...(WEATHER[name] ?? {}) }), engine.renderNow()),
-  stats: () => ({ ...renderer.lastStats, renderer: engine.device.name, seed, x: pos.x, z: pos.z, streaming: world.stats(), generation: generationMs(), provider: provider.name, flight: lastFlight }),
+  stats: () => ({ ...renderer.lastStats, renderer: engine.device.name, seed, x: pos.x, z: pos.z, streaming: world.stats(), generation: generationMs(), provider: provider.name, flight: lastFlight, ...(reuseOn ? { reuse: reuseStats() } : {}), extras: { ...extras.stats(), ...(placements ? { placements: placements.stats() } : {}) } }),
   overlay: overlayText,
   /** The line of the damage demo (empty without dmg=1); the shot tool prints it. */
   hud: damageLine,
   benchmark: (n: number): number => renderer.benchmark(engine.view, n),
+  /**
+   * fade=1 only: holds the clock of the world's fades at `ms` (the budgets keep the real clock), or lets it run again
+   * with null; then renders one frame. Pictures taken between calls show a fade at known times.
+   */
+  holdTime: (ms: number | null): void => ((heldTime = ms), engine.renderNow()),
+  /** fade=1 only: the clock the world's fades read now. */
+  worldTime: (): number => heldTime ?? performance.now(),
+  /** fade=1 only: ends every fade at once. */
+  finishFades: (): void => (world.finishFades(), engine.renderNow()),
 };
 
 // Marks (key N in the free camera): notes pinned to points of the terrain, picked against its height function. Only in

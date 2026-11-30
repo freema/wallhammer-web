@@ -1138,6 +1138,198 @@ real place belong to your project, not to an example.
 - Keep a synthetic fallback for when the file is missing, so the game still runs.
 - Licences of map data are your project's concern; nothing of it goes into the engine or its issues.
 
+## Plans shared across workers and kept between visits
+
+**Goal.** Cells generated in workers that all need the same costly data (a plan of a whole region: where its paths,
+clearings or markers go), built once per page instead of once per worker, and read back on the next visit instead of
+being built again.
+
+**Modules.** `platform` (`KeyedShare`, `provideShared`, `sharedValue`, `openFileStore`), `runtime`
+(`WorkerCellProvider`, `shareCellKeys`), `world` (`CachedCellProvider`).
+
+1. **Make the plan a pure function of a key** (`region/<seed>/<x>/<y>`), written once and used in three places: the
+   builder worker, the cell workers (as their fallback) and the cell generator, which reads it with `sharedValue(key)`.
+2. **Name the keys of a cell**: `(seed, cell) => [planKey(seed, cell)]`, none for cells that do not need it.
+3. **Serve the cell workers from a share**: `shareCellKeys(provider, share, keys)`. Ask for the plans around the
+   viewer ahead of need with `share.want(keys)`.
+4. **Keep plans and cells between visits** in kept stores whose version names everything that changes the bytes.
+
+<!-- check: wrap -->
+```ts
+import { KeyedShare, openFileStore } from 'wallhammer-web/platform';
+import type { ShareCodec } from 'wallhammer-web/platform';
+import { CachedCellProvider } from 'wallhammer-web/world';
+import type { CellStore } from 'wallhammer-web/world';
+import { WorkerCellProvider, shareCellKeys } from 'wallhammer-web/runtime';
+import type { CellId } from 'wallhammer-web/gen-core';
+declare function planKey(seed: number, cell: CellId): string;
+
+const seed = 7;
+const version = `my-world/plan-2/cells-5/seed-${seed}`;
+const plans = openFileStore({ name: 'my-world-plans', version, maxBytes: 64 * 1024 * 1024 });
+const cells = openFileStore({ name: 'my-world-cells', version, gzip: true });
+const late = (s: typeof cells): CellStore => ({
+  get: async (k) => (await s)?.get(k) ?? null,
+  put: async (k, b) => void (await (await s)?.put(k, b)),
+});
+const floats: ShareCodec = {
+  encode: (v) => new Uint8Array((v as Float32Array).slice().buffer),
+  decode: (b) => new Float32Array(b.slice().buffer),
+};
+
+const workers = new WorkerCellProvider(new URL('./cell-worker.ts', import.meta.url), seed);
+const share = new KeyedShare({ builderUrl: new URL('./plan-builder-worker.ts', import.meta.url), store: late(plans), codec: floats });
+shareCellKeys(workers, share, (s, cell) => (cell.level >= 6 ? [planKey(s, cell)] : []));
+const provider = new CachedCellProvider(workers, late(cells), version);
+```
+
+The worker scripts: the builder calls `serveShareBuilder(buildPlan)`; the cell worker calls `provideShared(buildPlan)`
+and `serveCellGenerator(…)` with a generator that reads `sharedValue(planKey(seed, cell))`. See
+[Shared values across workers](streaming.md#shared-values-across-workers) and [Kept stores](streaming.md#kept-stores).
+
+**Example.** `endless` with `#plans=shared` (built once) or `#plans=own` (built by every worker), and `keep=1` (cells
+and plans kept in the origin private file system): `src/region-plans.ts`, `src/plans-and-keeping.ts`. The panel shows
+plans built by the share against plans built by the cell workers themselves, and cells read back against cells made.
+
+**Pitfalls.**
+
+- The builder must be pure. A builder that reads the time, `Math.random` or the page's state gives a worker that
+  builds for itself (after a timeout) other bytes than one that adopted the copy.
+- A key holds everything the value depends on (the seed, the region, the plan's own version), and the store's version
+  everything else.
+- Keep stores off in scripted runs (pictures, checks): a picture must show what the generator makes now.
+- A store is a speed-up: Safari clears it after seven days without a visit, a private window may have none, a second
+  tab may hold a file for a moment. Every one of these is a miss.
+- A worker keeps every value it adopted; `share.forget(key)` drops one everywhere when the viewer has left its region.
+
+## Things that appear without a jump
+
+**Goal.** Streamed props that do not pop: no visible switch where an archetype changes form, no cut at the end of its
+reach, no content that shows at once when its cell arrives, no swap of a parent for its children in one frame.
+
+**Modules.** `runtime` (`StreamedWorldOptions.fade`), `core` (`DITHER_BAND_VS_GLSL`, `DITHER_BAND_FS_GLSL`,
+`DITHER_BAND_DEPTH_FS`).
+
+1. **Give the props' material the band.** Its vertex shader includes `DITHER_BAND_VS_GLSL` and calls
+   `ditherBandAt(point)` with the copy's base point in render space; its fragment shader includes `DITHER_BAND_FS_GLSL`
+   and calls `ditherFadeBand()` first. The shadow pass gets the same vertex call and `DITHER_BAND_DEPTH_FS`.
+2. **Switch the option on**: `fade: {}` gives a band of a tenth of each distance and 400 ms for cells that come and go.
+3. **Wait for quiet** with `world.settled && !world.fading` where a script needs a still picture.
+
+<!-- check: wrap -->
+```ts
+import { DITHER_BAND_DEPTH_FS, DITHER_BAND_FS_GLSL, DITHER_BAND_VS_GLSL } from 'wallhammer-web/core';
+import type { MaterialDesc } from 'wallhammer-web/base';
+import type { Renderer } from 'wallhammer-web/render';
+import { StreamedWorld } from 'wallhammer-web/runtime';
+import type { StreamedWorldOptions } from 'wallhammer-web/runtime';
+declare const renderer: Renderer;
+declare const base: Omit<StreamedWorldOptions, 'fade'>;
+declare const propVs: string; // reads i_base (the copy's place in the cell) and u_cellOffset
+declare const propFs: string;
+declare const propDepthVs: string;
+declare const propAttribs: Record<string, number>;
+
+const band = (vs: string): string => vs.replace('void main() {', `${DITHER_BAND_VS_GLSL}\nvoid main() {\n  ditherBandAt(i_base.xyz + u_cellOffset);`);
+const prop: MaterialDesc = {
+  name: 'prop-fade',
+  attribs: propAttribs,
+  passes: {
+    color: { vs: band(propVs), fs: propFs.replace('void main() {', `${DITHER_BAND_FS_GLSL}\nvoid main() {\n  ditherFadeBand();`) },
+    shadow: { vs: band(propDepthVs), fs: DITHER_BAND_DEPTH_FS },
+  },
+};
+const world = new StreamedWorld({ ...base, materials: { ...base.materials, prop: renderer.material(prop) }, fade: { bandShare: 0.1, durationMs: 400 } });
+console.log(world.stats().fade); // cells coming in and going out, batches in a band, the draws they add
+```
+
+**Example.** `endless` with `#fade=1` (`band=0.2`, `bandm=50`, `fadems=800`), and `lodscale=0.1` to bring the form
+changes of its props near the eye. The panel line `fade` shows the band, the shadow mode, the batches in a band and the
+draws they add, and the cells coming in and going out with their bytes.
+
+**Pitfalls.**
+
+- The point given to `ditherBandAt` must be the same for every vertex of a copy (its base, not the vertex): otherwise
+  one copy is cut across by the band.
+- Only programs that declare `u_whFade` fade with their cells; a ground without it still swaps at once (with `morph`
+  it already blends by geometry). Cells going out draw only the materials that fade.
+- With a single shadow map refitted every frame, shadows switch whole (`shadow: 'step'`, chosen by `'auto'`): a
+  dithered shadow would crawl as the map moves. With kept maps or an area mode they dither.
+- The dither discards fragments: those programs lose early depth rejection. A band adds one draw per batch inside it.
+- `settled` alone is true while cells still fade in; scripts that take pictures wait for `fading` too.
+
+## Glow for lights and signs
+
+**Goal.** Lamps, lit windows, signs and sparks that glow into the dark round them, without a halo on every bright
+wall.
+
+**Modules.** `render` (`RendererOptions.bloom`, the `<emission>` include), `runtime` (`Engine.setBloom`), `gen-arch`
+(`emission: true` of its structure materials).
+
+1. **Switch bloom on** in the renderer options: `bloom: true` for the defaults, or `{ strength, threshold, knee,
+   radius, resolution }`. The main target is then drawn in half floats; the defaults leave ordinary lit surfaces
+   alone (they stay below the threshold of 1).
+2. **Give light off where it should glow.** A material includes `<emission>` and adds `emission(c)` to the colour it
+   writes, after `toDisplay` and the fog: the part past 1 glows. Without bloom the same material adds nothing.
+3. **Use what is there.** `structureMaterial(dims, { emission: true })` and `massingMaterial(dims, { emission: true })`
+   make lit openings glow; additive particles that pile up past white glow without any change.
+4. **Tune while running** with `engine.setBloom({ … })`; `engine.renderer.bloom.stats()` tells the levels, the bytes
+   and whether the last frame added a glow.
+
+<!-- check: wrap -->
+```ts
+import { structureMaterial } from 'wallhammer-web/gen-arch';
+import type { MaterialDesc } from 'wallhammer-web/base';
+import { createEngine } from 'wallhammer-web/runtime';
+import type { EngineOptions, EngineView } from 'wallhammer-web/runtime';
+declare const options: EngineOptions<EngineView>;
+declare const dims: Parameters<typeof structureMaterial>[0];
+declare const signVs: string;
+
+const engine = createEngine({ ...options, renderer: { ...options.renderer, bloom: { strength: 0.6 } } });
+const houses = engine.renderer.material(structureMaterial(dims, { emission: true }));
+const sign: MaterialDesc = {
+  name: 'sign',
+  attribs: { a_position: 0, a_normal: 1 },
+  passes: {
+    color: {
+      vs: signVs,
+      fs: `#include <header>
+#include <noise>
+#include <lighting>
+#include <emission>
+in vec3 v_world;
+in vec3 v_normal;
+out vec4 o_color;
+void main() {
+  vec3 c = applyFog(toDisplay(lightOn(normalize(v_normal), 1.0, 1.0) * vec3(0.3)), v_world);
+  float on = step(0.5, fract(u_time.x * 0.5)); // blinks
+  o_color = vec4(c + emission(vec3(2.0, 0.4, 0.9) * on), 1.0);
+}
+`,
+    },
+  },
+};
+const signs = engine.renderer.material(sign);
+console.log(houses, signs, engine.renderer.bloom?.stats());
+engine.setBloom({ radius: 0.05 }); // wider
+```
+
+**Example.** `fantasy-village` with `#bloom=1&e=1` (evening): the windows, lanterns and fires give their glow off
+past white; `bs=`, `bt=`, `bk=`, `br=`, `bq=` set the options, `B` switches the glow off and on, the panel shows the
+levels and the bytes, `__wh.stats().bloom` the same.
+
+**Pitfalls.**
+
+- The glow comes only from values above `threshold`. A material that clamps its colour (`min(c, 1.0)`) or a page that
+  draws into an `RGBA8` target cannot glow; lowering the threshold under 1 makes bright walls and the sky glow too.
+- Emission is added after the fog: far lamps stay bright through fog. Scale it by the fog yourself if that matters.
+- The include `<emission>` is chosen when the renderer is made. Bloom cannot be switched on later; `strength: 0`
+  switches it off for a while (the half-float target stays).
+- With `measure` on, the GPU timer is not reliable on every browser (Chrome on Metal reports far too much); compare
+  whole frames with `tools/bench` and leave `measure` off while it runs.
+- The page's own UI (the DOM over the canvas) is not part of the picture and does not glow.
+
 ## Performance and budgets
 
 **Goal.** Know where the frame time goes and keep memory and work within limits you set.

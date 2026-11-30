@@ -20,7 +20,8 @@ export { DEFAULT_FLYING_BODY, FLYING_BODY_STATE_BYTES, FlyingBody, newFlyingInte
 export type { FlyingBodySetup, FlyingIntent } from './flying.ts';
 export { DEFAULT_FLIGHT_ASSIST, FlightAssist, newFlightAssistInput } from './flight-assist.ts';
 export type { FlightAssistInput, FlightAssistSetup } from './flight-assist.ts';
-export { CELL_FILE_EXT, CELL_FORMAT_VERSION, CELL_FORMAT_VERSION_SHAPED, CELL_MAGIC, cellFilePath, decodeCell, encodeCell } from './cell-format.ts';
+export { CELL_FILE_EXT, CELL_FORMAT_VERSION, CELL_FORMAT_VERSION_GRID, CELL_FORMAT_VERSION_SHAPED, CELL_GRID_MAX_INDICES, CELL_MAGIC, cellFilePath, decodeCell, encodeCell } from './cell-format.ts';
+export type { DecodeCellOptions } from './cell-format.ts';
 export { FileCellProvider, GeneratorCellProvider } from './providers.ts';
 export type { BytesFetcher, CellEdits, CellGenerator, CellOrigin, CellProvider, CellResult, EditableCellGenerator } from './providers.ts';
 export { CELL_STATES, DEFAULT_STREAMING, StreamingManager, pixelsPerRadian } from './streaming.ts';

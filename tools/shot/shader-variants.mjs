@@ -18,6 +18,15 @@ export const SHADER_VARIANTS = [
   // Without the atmosphere, and with the logarithmic depth (the page's default is the reversed one).
   'planet#atm=0',
   'planet#depth=logarithmic',
+  // Octahedral normals of the ground: their own colour programs, alone and with the extra channel's vertex hook.
+  'planet#normals=oct16',
+  'planet#normals=oct16&extra=lift',
+  // Affine placements of one registered mesh: their own colour and shadow programs.
+  'endless#affine=1',
+  // The props with the dither of the fade (colour and shadow programs with the band).
+  'endless#fade=1',
   // The cloud shadows computed per fragment instead of read from the texture.
   'fantasy-village#cs=0',
+  // Bloom: the half-float main target, the chain's prefilter, down and up programs and the composite present.
+  'fantasy-village#bloom=1&e=1',
 ];

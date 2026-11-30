@@ -64,6 +64,14 @@ reopens the same picture. Measuring parameters are kept in the hash when given:
 | `sky=` | `behind` | `first` draws the sky before the scene (shades every pixel); `behind` only where the scene left gaps |
 | `aa=` | browser | `0`, `2` or `4` samples per pixel (`renderer.samples`) |
 | `cs=` | `1` | `0` computes the cloud shadows in every lit fragment instead of reading them from the engine's cloud shadow texture (`createEngine({ cloudShadows: true })`) |
+| `bloom=` | `0` | `1` turns on the engine's bloom (`renderer.bloom`); the windows, lanterns and fires then also give their glow off past white (`emission`), and the panel shows a bloom line |
+| `bs=`, `bt=`, `bk=`, `br=`, `bq=` | the engine's | bloom's `strength`, `threshold`, `knee`, `radius`, `resolution` |
+| `be=` | `1` | `0` leaves the emission out (bloom of what is past white anyway; with `bs=0` the picture of bloom off in a half-float target) |
+| `bm=` | `0` | `1` measures the pass with a GPU timer (`__wh.stats().bloom.gpuMs`); leave it off under `tools/bench` |
+
+With `bloom=1` the key `B` switches the glow off and on (strength 0 against the strength set), `__wh.setBloom(o)`
+changes the settings and `__wh.stats().bloom` reports them with the levels, the first level's size and the bytes. On an
+Apple M4 Pro at 1600 × 900 bloom adds about 0.5–0.6 ms to a still frame (`tools/bench frames --hash bloom=1`).
 
 The cloud shadows come from the engine's cloud shadow texture: the same pattern, drawn into a texture every few frames
 instead of three noise lookups in every lit fragment. The picture is the same (a mean difference under 0.2 of 255 in

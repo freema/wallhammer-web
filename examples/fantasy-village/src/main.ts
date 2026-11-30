@@ -10,6 +10,11 @@
 // browser's antialiasing), cs=0 computes the cloud shadows per fragment instead of reading them from the engine's
 // cloud shadow texture (default: the texture; the same picture, cheaper), movie=1 starts the movie mode after the
 // build, walk=1 the walk mode (neither written back).
+// Bloom (the engine's `RendererOptions.bloom`): bloom=1 turns it on, with bs strength, bt threshold, bk knee, br radius
+// (share of the view's height), bq resolution of the first level (defaults: the engine's); bm=1 measures the pass on
+// the graphics card (leave it off under tools/bench). With bloom the windows, lanterns and fires also give their glow
+// off past white (the engine's `emission`); be=0 leaves that out. B switches the glow off and on (strength 0 against
+// the set one).
 // Controls: drag orbits, the wheel zooms, 1 overview, 2 street level, E afternoon/evening, P or space pause, V villagers,
 // M movie mode (a looping tour, src/movie.ts), Escape (or a drag, the wheel) leaves it.
 // G walk mode (src/walk/): a figure on the square, W A S D or the arrows walk, Shift runs, Space jumps, a drag turns,
@@ -53,7 +58,15 @@ const walkAtStart = q.get('walk') === '1';
 /** The cloud shadows from the engine's texture (on unless cs=0, which computes them per fragment as before). */
 const cloudShadowTexture = q.get('cs') !== '0';
 /** The measuring parameters as given in the address, written back unchanged by `hash()`. */
-const extraHash = ['pr', 'sh', 'sky', 'aa', 'cs', 'marks'].filter((k) => q.has(k)).map((k) => `&${k}=${q.get(k)}`).join('');
+const bloomOn = q.get('bloom') === '1';
+const bloomNum = (k: string): number | undefined => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : undefined);
+const bloomAsked = Object.fromEntries(
+  ([['strength', 'bs'], ['threshold', 'bt'], ['knee', 'bk'], ['radius', 'br'], ['resolution', 'bq']] as const).flatMap(([name, k]) => {
+    const v = bloomNum(k);
+    return v === undefined ? [] : [[name, v]];
+  }),
+);
+const extraHash = ['pr', 'sh', 'sky', 'aa', 'cs', 'marks', 'bloom', 'be', 'bs', 'bt', 'bk', 'br', 'bq', 'bm'].filter((k) => q.has(k)).map((k) => `&${k}=${q.get(k)}`).join('');
 
 interface ViewPreset {
   name: string;
@@ -92,7 +105,7 @@ const engine = createEngine<PerspectiveOrbitRig | FollowRig>({
   palette: definePalette({ sky: '#c9a8b8' }),
   background: [0.79, 0.66, 0.72],
   slots: [glow],
-  renderer: { shadowSoftnessM: 0.22, shadowDistanceM: 230, ...(samples !== undefined ? { samples } : {}) },
+  renderer: { shadowSoftnessM: 0.22, shadowDistanceM: 230, ...(samples !== undefined ? { samples } : {}), ...(bloomOn ? { bloom: bloomAsked } : {}) },
   ...(pixelRatioCap > 0 ? { maxPixelRatio: pixelRatioCap } : {}),
   sim,
   environment: {
@@ -110,6 +123,7 @@ const engine = createEngine<PerspectiveOrbitRig | FollowRig>({
   ...(cloudShadowTexture ? { cloudShadows: true } : {}),
 });
 const { renderer, env } = engine;
+if (renderer.bloom && q.get('bm') === '1') renderer.bloom.measure = true;
 env.day.pause();
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
 
@@ -250,6 +264,12 @@ function hud(): string {
     const moving = st.dynamicShadowDrawCalls && st.dynamicShadowDrawCalls === st.shadowDrawCalls ? ' (moving parts only)' : '';
     lines.push(`${(st.triangles / 1e6).toFixed(2)} M tris · ${st.drawCalls} draw calls · shadow ${st.shadowDrawCalls ? `${(st.shadowTriangles / 1e6).toFixed(2)} M in ${st.shadowDrawCalls}${moving}` : 'cached'} · scene ${((s.staticTriangles + s.partTriangles) / 1e6).toFixed(2)} M`);
     lines.push(`${fpsText} · ${s.lightsActive}/${s.lights} lights · ${s.particles.particles} particles · ${engine.view.width}×${engine.view.height} px (dpr ${engine.view.dpr.toFixed(2)}) · build ${(buildMs / 1000).toFixed(1)} s`);
+    const b = renderer.bloom?.stats();
+    if (b) {
+      const o = b.settings;
+      const state = b.active ? `${b.levels} levels from ${b.first}, ${(b.bytes / 1e6).toFixed(1)} MB${b.gpuMs !== null ? `, ${b.gpuMs.toFixed(2)} ms GPU` : ''}` : b.format === 'rgba16f' ? 'off (strength 0)' : 'unavailable (no half-float target)';
+      lines.push(`bloom ${state} · strength ${o.strength} · threshold ${o.threshold} · knee ${o.knee} · radius ${o.radius} · resolution ${o.resolution} · B on/off`);
+    }
   } else lines.push('building…');
   return lines.join('\n');
 }
@@ -341,7 +361,7 @@ function build(): void {
         glow: () => engine.link.value(glow),
       },
       contributions,
-      { shadowHz },
+      { shadowHz, ...(bloomOn && q.get('be') !== '0' ? { emission: true } : {}) },
     );
     // The sky behind the opaque layers (statics, parts): shaded only where they left the screen empty, same image.
     if (!skyFirst) engine.moveSkyBefore(sc.firstBlendedLayer);
@@ -408,6 +428,9 @@ const togglePause = (): void => {
   paused = !paused;
   applyPause();
 };
+/** The strength bloom was asked for, and whether the glow is shown (B). */
+const bloomStrength = renderer.bloom?.options.strength ?? 0;
+let bloomShown = true;
 const KEYS: Record<string, () => void> = {
   '1': () => (movie.stop(), walk.stop(), setView(OVERVIEW)),
   '2': () => (movie.stop(), walk.stop(), setView(STREET)),
@@ -421,6 +444,11 @@ const KEYS: Record<string, () => void> = {
   v: () => {
     villagersOn = !villagersOn;
     scene?.setGroupVisible('villagers', villagersOn);
+  },
+  b: () => {
+    if (!renderer.bloom) return;
+    bloomShown = !bloomShown;
+    engine.setBloom({ strength: bloomShown ? bloomStrength : 0 });
   },
 };
 window.addEventListener('keydown', (e) => {
@@ -489,7 +517,9 @@ const ready = new Promise<void>((resolve) => (resolveReady = resolve));
   setEvening: (on: boolean) => (mood.set(on ? HOUR_EVENING : HOUR_AFTERNOON), env.day.set(mood.hour), engine.renderNow()),
   setTimeOfDay: (h: number) => (mood.set(h), env.day.set(h), engine.renderNow()),
   setTime: (s: number) => ((paused = true), applyPause(), env.time.set(s), engine.renderNow()),
-  stats: () => ({ ...renderer.lastStats, renderer: engine.device.name, seed, buildMs: Math.round(buildMs), evening: frame.evening, sunElevationDeg: env.sun().elevationDeg, frameTimes: frameTimes(), scene: scene?.stats() }),
+  /** Changes the bloom settings (bloom=1 in the hash) and draws the frame. */
+  setBloom: (o: Record<string, number>) => (engine.setBloom(o), engine.renderNow()),
+  stats: () => ({ ...renderer.lastStats, ...(renderer.bloom ? { bloom: renderer.bloom.stats() } : {}), renderer: engine.device.name, seed, buildMs: Math.round(buildMs), evening: frame.evening, sunElevationDeg: env.sun().elevationDeg, frameTimes: frameTimes(), scene: scene?.stats() }),
   /** Per-mesh numbers (size, triangles, flipped faces, volume) of every module's statics and part meshes. */
   inspect: (filter = ''): string[] => reports.filter((r) => r.name.includes(filter)).map(formatReport),
   /** Frame profile of the current view: frame times and the cost of every layer (see `profileFrame`). */

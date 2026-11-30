@@ -1,11 +1,16 @@
 // Layer 5, render: the renderer (passes, shadow map, layers), materials, texture bakes, shared GLSL pieces, the
-// shadow pass shaders, culled mesh pieces, instances in cells with levels of detail and instanced rigs.
+// shadow pass shaders, culled mesh pieces, instances in cells with levels of detail, instanced rigs and bloom.
 
 export { NOISE, PIXEL_SIZE_GLSL, frameBlockFloats, shaderHeader } from './glsl.ts';
 export type { FrameSlotSizes, FrameSlotsGlsl, HeaderExtra } from './glsl.ts';
 export { DEPTH_FS, DEPTH_VS, SHADOW_AREAS_MAX, SHADOW_HORIZON_UNIT } from './shadow-glsl.ts';
-export { InstancedLayer, Material, MeshLayer, Renderer, SHADOW_MAP_UNIT, cullInstances } from './renderer.ts';
+export { InstancedLayer, Material, MeshLayer, Renderer, SHADOW_MAP_UNIT, cullInstances, passDrawState } from './renderer.ts';
 export { PieceLayer } from './pieces.ts';
+export { BloomPass } from './bloom.ts';
+export type { BloomStats } from './bloom.ts';
+export { BLOOM_MAX_LEVELS, DEFAULT_BLOOM, DOWN_BOXES, DOWN_TAPS, UP_TAPS, bloomBytes, bloomCpu, bloomLevels, compositeCpu, resolveBloom, softThreshold } from './bloom-plan.ts';
+export type { BloomOptions, BloomSettings, FloatImage, LevelSize, Tap } from './bloom-plan.ts';
+export { BLOOM_DOWN_FS, BLOOM_PREFILTER_FS, BLOOM_UP_FS, EMISSION_GLSL, EMISSION_OFF_GLSL, bloomCompositeFs } from './bloom-glsl.ts';
 export type { MeshPiece, PieceLayerOptions } from './pieces.ts';
 export { POINT_LIGHTS_BINDING, POINT_LIGHTS_PER_DRAW, PointLightSet, pointLightsGlsl } from './point-lights.ts';
 export type { PointLight, PointLightSetOptions } from './point-lights.ts';

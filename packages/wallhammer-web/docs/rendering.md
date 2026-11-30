@@ -254,7 +254,19 @@ In the mode `'single'`, with at least one dynamic layer:
 
 The modes `'snapped'` and `'cascades'` keep no static map: a dynamic layer's `shadowDirty()` redraws all their areas, as `invalidateShadows()` does. That is correct but costs the whole scene in every such frame.
 
-The mode `'single'` still refits (and draws the static casters again) in every frame in which the view changes, for instance while the camera turns.
+The mode `'single'` still refits (and draws the static casters again) in every frame in which the view changes, for instance while the camera turns. `ShadowOptions.reuse` (below) keeps its map instead.
+
+### Kept shadow maps (`reuse`)
+
+`RendererOptions.shadows.reuse: true` keeps the map between frames in every mode and draws again only what changed. Off by default; without it every mode draws exactly as it did, and `invalidateShadowsIn` does what `invalidateShadows` does.
+
+- **Named changes.** `renderer.invalidateShadowsIn(min, max)` names a box of render space whose casters changed. In the next frame only the part of the map the box covers is drawn again: in `'single'` the cells of a 32 × 32 grid over the map (whole texels, joined into few rectangles, each cleared and drawn with the casters the light's volume over it selects; more than 60 % of the cells draw the map whole), in the area modes the blocks the box touches, joined with the strips a step uncovers. `invalidateShadows()` still draws everything. A named change also makes the layers select for the view again in that frame, even where the box touches no part of the map (a cell beyond the shadows' reach), so the colour pass never draws the cells from before the change.
+- **`'single'` keeps a square.** The map no longer follows every view. It is a square of the light's plane fixed to the world: its centre on the world's texel grid, its edge the smallest size of the ladder 16 m × 2^(k/4) that holds the view's footprint with a fifth to spare, its depth range in steps of 64 m. It is fitted anew, and drawn whole, only when the footprint leaves the square, when the square is more than one step of the ladder larger than the footprint needs, when the scene leaves the depth range, when the light direction (in steps of 1e-4) or `shadowKeyExtra` change, on `invalidateShadows()` and when a static layer's `cullStale()` is true. A camera that turns or moves inside the square draws no shadow pass; only the view's own cull runs again.
+- **No swimming, no lag.** Texels stay where they are on the world, also when `worldOrigin` moves (only the matrices follow). Every place named in a frame is drawn in that frame, before the frame is shaded.
+- **Moving casters.** Dynamic layers (`shadowCasters: 'dynamic'`) work as above: the kept static map is copied into the sampled one and the dynamic layers drawn over it.
+- **Distance-chosen detail.** What a layer chooses by the eye's distance while it draws into the shadow map (levels of detail, tiers) is chosen when its part is drawn, and kept with it, as in the area modes. A layer whose shadow changes with the eye names the places itself. `StreamedWorld` names cells that arrive, leave or are swapped, cells in the blend between levels when the blend moves, and cells whose band of distance changes.
+
+The cost: at the full map size (`shadowMapSize`) a kept square holds coarser texels than a map fitted to the view, about 1.3 times right after a fit and up to about 1.7 times before the next. `FrameStats.shadowUpdates` counts the parts drawn in a frame and `shadowTexels` the texels they cover (0 when the map was kept).
 
 ### Shadow modes
 
@@ -547,6 +559,11 @@ the streamed world, the near surface after it, the shafts after the water and th
   pass does not read the channel. The hook is pasted after `lift` at global scope (its own uniforms may go there too).
   Without `extra` both programs are unchanged byte for byte. Objects stood on the ground with `spherePatchRadius` do not
   know the hook: move them by the same rule, or keep the hook to things that do not carry objects.
+- **Octahedral normals**, opt-in: with `normals: 'oct16'` the colour pass reads a patch made with
+  `normalEncoding: 'oct16'` (`a_octNormal`, `a_octCoarseNormal`, `a_kind`; the material binds the matching
+  `SPHERE_PATCH_OCT_…_ATTRIBS`), decodes each normal with `spherePatchOctDecode` and only then blends the two. Everything
+  else in the program is the same text. The shadow pass reads no normals: `sphereGroundDepthVs` ignores the option.
+  Without it both programs are unchanged byte for byte.
 
 <!-- check: wrap -->
 ```ts
@@ -644,6 +661,36 @@ renderer.beforeFrame.push((view: View) => {
 ```
 
 A level may span several entries: `levels.shown(0, 1)` and `levels.fade(0, 1)` are for something drawn on levels 0 and 1 alike. Neighbouring spans get complementary patterns.
+
+## A dither for streamed content
+
+`dither-fade.ts` (`core`) is the screen-door pattern the streamed world's `fade` option uses (see [Things that appear
+without a jump](streaming.md#things-that-appear-without-a-jump)); it is plain GLSL with TypeScript twins and may serve
+any layer. The pattern is the 8 × 8 ordered (Bayer) matrix on `gl_FragCoord`: over every 8 × 8 tile a share k / 64
+keeps exactly k pixels, a pixel kept at one share stays kept at every higher one, and a form coming in and one going
+out at the same share keep complementary pixels. (`FADE_GLSL` above uses a noise pattern, which is even on average but
+not exact over a tile.)
+
+| Part | What it gives |
+| --- | --- |
+| `DITHER_FADE_GLSL` | `uniform vec4 u_whFade` (x the share, y 1 coming in / 0 going out, z 1 a step at 0.5), `ditherThreshold(vec2)`, `ditherFadeKept(vec2)`, `ditherFadeCover()` (the share shown; for a material that grows its objects instead) |
+| `DITHER_FADE_FS_GLSL` | the above and `void ditherFade()`, which discards what the fade leaves out |
+| `DITHER_BAND_VS_GLSL` | `uniform vec4 u_whFadeBand` (in start, in slope, out start, out slope; slope 0 = no ramp), `uniform vec3 u_whFadeEye`, `flat out vec2 v_whFadeBand`, `void ditherBandAt(vec3 p)`: call it with one point per object |
+| `DITHER_BAND_FS_GLSL` | the fade and the band: `ditherBandKept(vec2)`, `void ditherFadeBand()` |
+| `DITHER_FADE_DEPTH_FS`, `DITHER_BAND_DEPTH_FS` | whole depth fragment shaders for a shadow pass with the fade, and with the band |
+| `ditherThreshold`, `ditherKept`, `ditherFadeUniform`, `ditherBandAt`, `ditherBandKept` | the same arithmetic in TypeScript, for tests and tools |
+
+A uniform that is never set is zero, and zero keeps everything: a program with these parts draws whole until someone
+sets them. Nothing is blended, so depth, shadows and unsorted drawing stay as for opaque things; the price is a
+`discard` in the programs that take it (no early depth rejection for them) and a visible pattern while a share is
+between 0 and 1.
+
+Rejected for streamed content: alpha blending (needs sorting, breaks the depth of everything behind, and a shadow map
+cannot hold it), alpha-to-coverage (works only with a multisampled main target, `samples` 0 gets nothing, has at most 4 or 8
+steps per pixel, never reaches the shadow map, and its patterns are the driver's: two forms at complementary shares are
+not guaranteed complementary), and scale-in from the ground as the
+only way (a form change cannot be scaled; a material may still grow its objects with `ditherFadeCover()` in the vertex
+shader for the coming-in of cells).
 
 ## Point lights, particles and instance sets
 
@@ -1090,13 +1137,93 @@ grade.exposure = 0.9; // at any time
 engine.invalidate();
 ```
 
+## Bloom
+
+`renderer: { bloom }` (`true` or a `BloomOptions`; off by default) makes light past white spread into a soft glow round it. The main target is then drawn in half floats (`RGBA16F`), so what a material writes above 1 is kept. At the end of the frame, in the copy to the canvas (`Device.present`), the part above the threshold is taken into a chain of smaller images and added back as a glow, before the grade and the clamp to 0–1. Without the option nothing changes: the device calls and the shader strings are the same as before (`pnpm check:post` proves it against a committed digest of every call).
+
+The engine's materials keep their output curve (`toDisplay`): ordinary lit surfaces stay below 1 and do not glow. What goes above 1 glows: light a material gives off on purpose (`emission`, below), additive particles that pile up past white, and layers that add light after `toDisplay`.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `strength` | 0.5 | How much of the glow is added (0–8). 0 skips the chain only: the main target stays in half floats and `emission` still adds its light, so emitting surfaces are clamped to white instead of glowing, and blending in half floats can round differently; the picture is not that of a renderer made without bloom. |
+| `threshold` | 1 | Brightness (the largest colour channel, in the display values materials write) above which a pixel glows (0–64). |
+| `knee` | 0.5 | Width of the soft start above the threshold (0: a hard cut). |
+| `radius` | 0.03 | How far the glow reaches, as a share of the view's height (0.001–0.5), approximately: it sets the level count from the height in pixels (a whole number, so within a factor √2), so the reach stays about the same at every pixel ratio as long as the count is below the cap of 8 levels and the last level above 2 texels. A large `radius` on a tall surface reaches less. |
+| `resolution` | 0.5 | Size of the first level as a share of the drawing surface (0.125–1). |
+
+`Renderer.setBloom(o)` and `Engine.setBloom(o)` change the settings while running (fields left out keep their value; the engine asks for a frame when something changed); a new `radius` or `resolution` remakes the chain at the next frame. Bloom cannot be switched on after the renderer was made: the main target's format and the `emission` include are chosen then. `Renderer.bloom` (a `BloomPass`, null without the option) has `options` and `stats()` (type `BloomStats`: whether the last frame added a glow, the target's format, the settings, and with `measure = true` the pass's GPU time where `EXT_disjoint_timer_query_webgl2` exists, which is work done; and the level count, the first level's size and the chain's bytes, which is memory held now: at strength 0 the chain of the current size is kept, a chain that no longer fits the size or the target's format is deleted and counts 0).
+
+<!-- check: wrap -->
+```ts
+import { createEngine } from 'wallhammer-web/runtime';
+import type { EngineOptions, EngineView } from 'wallhammer-web/runtime';
+
+declare const options: EngineOptions<EngineView>;
+const engine = createEngine({ ...options, renderer: { ...options.renderer, bloom: { strength: 0.6, radius: 0.04 } } });
+engine.setBloom({ strength: 0 }); // the chain is skipped
+console.log(engine.renderer.bloom?.stats());
+```
+
+**The chain.** In this order, every step a full-screen fill:
+
+1. The samples of the main target are resolved into one texture (`Device.resolveScene`).
+2. *Prefilter* into the first level (`resolution` of the surface): a 13-tap filter (a centre box of weight 0.5 and four corner boxes of 0.125), every box cut by the soft threshold and weighted by 1 / (1 + its luminance), so that one bright pixel moving by a pixel does not make the glow flicker. Every tap is taken in between 0 and 64: NaN as 0, +∞ as 64 and −∞ (like any negative value) as 0, so one broken pixel does not spread through the chain (`bloomCpu` does the same). This is checked on the shader text and on the processor twin; how a given driver delivers NaN, or optimises `isnan` away under fast math, is not tested on a graphics card.
+3. *Down*: each next level is half the one before (rounded up), with the same 13-tap filter. The count is 1 + log2(`radius` × height × `resolution`) rounded, at most 8, and the chain stops before a side would fall below 2 texels. At 1600 × 900 with the defaults: 800 × 450, 400 × 225, 200 × 113, 100 × 57, 50 × 29.
+4. *Up*: from the last level back to the first, each level adds a 3 × 3 tent (1 2 1 / 2 4 2 / 1 2 1, over 16) of the one below it, into a target of its own.
+5. *Composite* in the copy to the canvas: the picture plus `strength` / level count × the tent of the first level, then the grade (if any), then the clamp to 0–1.
+
+The tables of both filters and the threshold are in `bloom-plan.ts` (`DOWN_TAPS`, `DOWN_BOXES`, `UP_TAPS`, `softThreshold`); the shaders are written from them, and `bloomCpu` and `compositeCpu` are a processor twin of the chain for checks.
+
+**Emission.** With bloom on a half-float target the include `<emission>` gives `vec3 emission(vec3 c)` that returns `c` (not below 0); otherwise it returns `vec3(0)`. A material adds it to the display colour it writes, after `toDisplay` and the fog, so the same material works with and without bloom. The include is always registered.
+
+<!-- check: wrap -->
+```ts
+import type { MaterialDesc } from 'wallhammer-web/base';
+
+declare const signVs: string;
+const sign: MaterialDesc = {
+  name: 'sign',
+  attribs: { a_position: 0, a_normal: 1 },
+  passes: {
+    color: {
+      vs: signVs,
+      fs: `#include <header>
+#include <noise>
+#include <lighting>
+#include <emission>
+in vec3 v_world;
+in vec3 v_normal;
+out vec4 o_color;
+void main() {
+  vec3 lit = lightOn(normalize(v_normal), 1.0, 1.0) * vec3(0.2, 0.25, 0.3);
+  vec3 c = applyFog(toDisplay(lit), v_world);
+  o_color = vec4(c + emission(vec3(1.6, 0.5, 0.2)), 1.0); // past white: it glows
+}
+`,
+    },
+  },
+};
+```
+
+In the engine's own materials: the openings of `gen-arch`'s structures give off their window light with `structureMaterial(…, { emission: true })` and `massingMaterial(dims, { emission: true })` (`OPENING_EMISSION` of the glow, and `withEmission(fs, outputLine, glow)` for a material of your own made from them); without the option their shaders are the same as before. Additive particles (`ParticleLayer`) need nothing: their sum goes past 1 by itself.
+
+**Order.** Everything drawn into the main target is in the glow: the passes `color` and `overlay`, particles, sky. The page's own UI (the DOM over the canvas) is not. The `data` mode skips bloom.
+
+**Where it runs.** All depth modes; with the standard mode the engine draws offscreen (as with `readableDepth`) and creates the context without the canvas's own antialiasing, keeping the samples of the main target (`samples`, default 4 offscreen) as far as the driver allows them for `RGBA16F` (`getInternalformatParameter`). The samples are a count both `RGBA16F` and the depth format allow. A driver that will not complete the half-float target, or will not give its resolve texture, gets it again without samples, then an `RGBA8` target and no glow (`stats().format`), and `RGBA8` too is tried without samples; only when no try succeeds does the frame throw, with a message that tells this from a context lost while the target was made. A chain target that cannot be made (an incomplete framebuffer, no framebuffer or no texture) leaves the frame without the glow; nothing that a failed try made is kept. A resize remakes the chain at the next frame, and a resize into an `RGBA8` target deletes it. The on-demand loop draws no extra frames: bloom adds work only to frames that are drawn anyway. After a lost context the half-float target is made again and the chain is made anew at the next frame (the device does not make the old chain again first: its targets are made with `colorTarget(…, { restore: false })`). What the first context allowed is kept, because the `emission` include is fixed when the renderer is made: a renderer made without float colour buffers stays in `RGBA8` without glow after a restore with them; one made with them, restored into a context without, draws in `RGBA8` and shows no glow, with emitted light clamped to white. `Engine.dispose` deletes the chain and the timer's queries (`BloomPass.dispose`); a disposed pass is done: a renderer that keeps drawing shows its frames without it and makes no chain again. `stats().active` describes the last frame shown: a `data` frame reports `active: false`.
+
+**Cost.** Memory: the main target in half floats and the chain. The main target is offscreen with bloom (in the standard mode it would otherwise be the canvas): width × height × (samples × (8 + 4) + 8) bytes, about 80.6 MB at 1600 × 900 with 4 samples (half-float colour and depth per sample, and the resolved colour), plus 5.8 MB for a readable depth copy where one is asked for. The chain storage is `bloomBytes(levels)`: 7.7 MB at 1600 × 900 with the defaults (`stats().bytes`). Time: the fantasy village at 1600 × 900 on an Apple M4 Pro (`tools/bench frames`, still frames) went from 3.5 to 4.0 ms (overview) and from 2.4 to 3.0 ms (street level), about 0.5–0.6 ms for the half-float target, its resolve and the chain together. A smaller `resolution` makes the chain cheaper; `radius` adds levels, each a quarter of the one before. `strength: 0` skips the chain; the half-float target and the emission stay. The timer of `measure` is not reliable on every browser: Chrome on Metal reported 6–13 ms for the same pass, so compare whole frames.
+
+**Limits.** No volumetric light, lens flares or automatic exposure. The sun disc and the moons do not give off emission (they stay below 1). Emission is not fogged. One GPU timer query at a time: leave `measure` off while a tool times whole frames.
+
+**A second pass after the scene.** The composite is a `PresentPass` (in `gpu`): `program(graded)` gives the program of the copy to the canvas, `bind(program)` its own textures and uniforms (units from 1; unit 0 holds the picture), `done()` unbinds them. Another effect reads the same resolved picture (`Device.resolveScene()`, resolved once a frame), fills its own targets with `Device.fill`, and either becomes the present pass itself or adds its texture to the bloom composite as one more term. `Device.setSceneFormat('rgba16f')` (returns the format in effect, `sceneFormat` reads it) and `Device.gpuTimer()` are the device's side of it.
+
 ## Allocation-free frames
 
 A frame of a still scene allocates nothing in the renderer: the Frame block is written in place, the shadow key is compared as numbers and the view key, and the renderer hands its own scratch to the view (`View.axes(out)`, `View.cornerRays(out)`, `View.viewProj(…, out)`, `depthViewProj(…, out)`). These `out` arguments are optional: a rig that ignores them still works and allocates as before. `PerspectiveOrbitRig` and `SteppedOrthoRig` honour them and build `key()` only when a number in it changed; `FreeRig` takes `eye(out)` only (its up comes from the world shape). `SkyLayer` and the frame loop allocate nothing per frame either. Still allocating per frame: the returned `FrameStats` object, the environment (`Environment.frame` and the slots' `pack`), and a refit (the light fit and the view's cull volume).
 
 ## Statistics and benchmarks
 
-`renderer.render(view)` returns `FrameStats` (triangles, draw calls, shadow triangles and calls, CPU ms, instances visible). `renderer.lastStats` keeps the last one. `renderer.benchmark(view, n)` renders `n` frames synchronously and returns ms per frame. It flushes after each frame, as presenting a frame would: without that, Chrome's Metal backend merged the frames of a still view (no shadow pass, so no render target switch between them) into one long render pass, and a whole-town view measured 15–21 ms instead of about 4 ms.
+`renderer.render(view)` returns `FrameStats` (triangles, draw calls, shadow triangles and calls, the parts of the shadow map drawn and their texels, CPU ms, instances visible). `renderer.lastStats` keeps the last one. `renderer.benchmark(view, n)` renders `n` frames synchronously and returns ms per frame. It flushes after each frame, as presenting a frame would: without that, Chrome's Metal backend merged the frames of a still view (no shadow pass, so no render target switch between them) into one long render pass, and a whole-town view measured 15–21 ms instead of about 4 ms.
 
 **Frame profile.** `profileFrame(renderer, view)` from `tools` measures what the frame costs on the graphics card at hand and what every layer adds to it, in the colour and in the shadow pass (see [Tools](tools.md#frame-profile)). It uses two hooks of the renderer that are idle in normal use: `Layer.name` (optional, shown in the profile) and `Renderer.probe` (`RenderProbe`: `draws(layer, pass)` may leave a layer out of a pass or of `prepare`, `drawn(layer, pass, triangles, calls)` reports what it counted). With `probe` null the renderer does exactly what it did before.
 
@@ -1172,5 +1299,7 @@ What is not restored: anything drawn into a texture outside a bake, and GPU obje
   | 13 | nobody: the spare unit the engine's layers select after their binds | keep it empty |
   | 14 | the atmosphere's tables (`ATMOSPHERE_TABLE_UNIT`) | the whole colour pass, with `atmosphere` |
   | 15 | the light horizon (`SHADOW_HORIZON_UNIT`) | with a light horizon |
+
+  After the passes, in `present`, the copy to the canvas uses unit 0 for the picture and bloom unit 1 for its levels; the shadow map is bound again at the start of every frame.
 
   A layer that binds a texture on unit 12 or above takes a held unit over. While it draws the sky the atmosphere layer also uses units 1 to 3 for the sky table and leaves them empty. A unit holds a 2D, a 3D and a cube texture side by side, and a program must not read two kinds from one unit.

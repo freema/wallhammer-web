@@ -54,7 +54,10 @@ destruction are part of it. The engine knows nothing about any project: content 
 | Trees and rocks of streamed cells that block the walker | `/base` (`InstanceSolid`), `/world` (`SolidIndex`, `SolidFeed`), `/runtime` (`streamSolids`) | [Solids of streamed cells](walking.md#solids-of-streamed-cells) | `planet` |
 | Things you can kick or break | `/sim/destruction`, `/gen-arch`, `/core` | [Cookbook](cookbook.md#things-you-can-kick-or-break), [Destruction](destruction.md) | `destruction` |
 | Vehicles and people on schedules | `/sim`, `/render` | [Cookbook](cookbook.md#vehicles-and-people-on-schedules), [Simulation](simulation.md) | `outpost`, `rivers` |
+| Streamed props without popping: form changes, end of reach, cells that arrive or are replaced | `/runtime` (`StreamedWorldOptions.fade`), `/core` (`DITHER_BAND_VS_GLSL`, `DITHER_BAND_FS_GLSL`, `DITHER_BAND_DEPTH_FS`) | [Cookbook](cookbook.md#things-that-appear-without-a-jump), [Streaming](streaming.md#things-that-appear-without-a-jump) | `endless` (`fade=1`, `lodscale=0.1`) |
+| Costly data many worker cells need, built once per page; cells and data kept between visits | `/platform` (`KeyedShare`, `sharedValue`, `openFileStore`), `/runtime` (`shareCellKeys`), `/world` (`CachedCellProvider`) | [Cookbook](cookbook.md#plans-shared-across-workers-and-kept-between-visits), [Streaming](streaming.md#shared-values-across-workers) | `endless` (`plans=shared`, `keep=1`) |
 | Your own place data | your project → the above | [Cookbook](cookbook.md#your-own-place-data) | `destruction` (footprints) |
+| Glow round lights, windows and signs (bloom: light past white spreads) | `/render` (`RendererOptions.bloom`, `<emission>`), `/runtime` (`Engine.setBloom`; `StreamedWorldOptions.materialOrder` draws an additive glow material of streamed cells after the opaque ones), `/gen-arch` (`emission: true`) | [Cookbook](cookbook.md#glow-for-lights-and-signs), [Bloom](rendering.md#bloom) | `fantasy-village` (`bloom=1`) |
 | Find what is slow | `/tools` | [Cookbook](cookbook.md#performance-and-budgets), [Tools](tools.md#frame-profile) | `fantasy-village` |
 | Debug a generated world | `/runtime`, `/marks-store` | [Cookbook](cookbook.md#debugging-with-marks), [Marks](marks.md) | `endless`, `movement` |
 | Skeletons and poses | `/motion` | [Motion](motion.md) | `outpost` |
@@ -77,7 +80,7 @@ Each module is `wallhammer-web/<module>`. A module imports only lower layers; We
 | Entry | What it holds |
 | --- | --- |
 | `base` | Vector and 3 × 4 matrix math, plain-data contracts (`MeshData`, `MaterialDesc`, `InstanceSolid`, …), `View`, `Progress`, `SurfaceChart`, the mark record. |
-| `platform` | Canvas, keys, pointer, gamepad (`bindWalkInput`, `bindFreeInput`), frame loop, workers, `fetchBytes`, the marks panel. |
+| `platform` | Canvas, keys, pointer, gamepad (`bindWalkInput`, `bindFreeInput`), frame loop, workers and the keyed share across them (`KeyedShare`), `fetchBytes`, byte stores (IndexedDB, the origin private file system, memory), the marks panel. |
 | `core` | `Clock`, `definePalette`, ballistic tracks, orbits (`BodySystem`), level fades. |
 | `gen-core` | Hash streams, value noise, polygons, `HeightField`, occupancy, cell ids, `FlatWorld`, near scatter. |
 | `motion` | Skeletons, poses, blends, `MotionGraph`, reach and ground fit, reach, aim and sockets over time (`TwoBoneReach`, `ChainAim`, `SocketBlend`, `WeightFade`), a lagging chain (`ChainLag`), a body carried at a socket of another and getting on and off (`SocketSeat`, `SeatTransition`), steps of several legs (`StepCycle`). No motions of its own. |

@@ -3,6 +3,7 @@
 // WebGL calls and the renderer prototypes from outside.
 //
 //   node bench.mjs frames  --page campus [--reps 3] [--n 40] [--size 1600x900] [--dpr 1]   cost per frame by pass/layer
+//   (frames, flight: --hash 'a=1&b=2' adds switches to the page's hash, to measure a mode against the default)
 //   (campus: --pohyb 0|1 switches the moving population off or on after load; default as the page loads)
 //   node bench.mjs counts  --page campus                                                     draws, triangles, state changes
 //   node bench.mjs startup --page campus [--reps 3]                                          navigation → first frame
@@ -43,6 +44,8 @@ const CMD = process.argv[2] ?? 'frames';
 const PAGE = arg('page', 'campus');
 const REPS = Number(arg('reps', '3'));
 const N = Number(arg('n', '40'));
+/** Switches of the page's hash for `frames` and `flight` (e.g. `fade=1`), so one scenario is measured with and without a mode. */
+const HASH = arg('hash', '');
 const [W, H] = arg('size', '1600x900').split('x').map(Number);
 const DPR = Number(arg('dpr', '1'));
 const REST_S = Number(arg('rest', '20'));
@@ -180,6 +183,8 @@ const SCENARIOS = {
   endless: [
     { name: 'origin', setup: (wh) => wh.setView({ x: 0, z: 0, yawDeg: 160, pitchDeg: 12, distance: 900 }), settle: true },
     { name: 'far', setup: (wh) => wh.setView({ x: 10_000_000, z: 0, yawDeg: 30, pitchDeg: 14, distance: 260 }), settle: true },
+    // Props near the eye at a low pitch: with `--hash lodscale=0.1` (and `&fade=1`) a form change band lies in view.
+    { name: 'props', setup: (wh) => wh.setView({ x: -3000, z: 2000, yawDeg: 30, pitchDeg: 4, distance: 300 }), settle: true },
   ],
   // The page's own presets, still and with the clock running (the figures walk, the banners and the smoke move).
   village: [
@@ -201,7 +206,7 @@ function scenariosOf(pageName) {
 
 async function prepareScenario(page, pageName, sc) {
   if (sc.hash) {
-    await open(page, pageName, sc.hash);
+    await open(page, pageName, [sc.hash, HASH].filter(Boolean).join('&'));
     return;
   }
   await page.evaluate(`(${sc.setup.toString()})(window.__wh)`);
@@ -214,7 +219,7 @@ async function cmdFrames() {
   for (let rep = 0; rep < REPS; rep++) {
     const { browser, page } = await launch();
     try {
-      await open(page, PAGE);
+      await open(page, PAGE, HASH);
       if (PAGE === 'campus') await page.evaluate(() => {
         const v = window.__wh.getView();
         window.__home = { x: v.center.x, z: v.center.z, zoom: v.zoom, rot: v.rotation };
@@ -260,7 +265,7 @@ async function cmdFrames() {
     }
     if (rep < REPS - 1) await sleep(REST_S);
   }
-  save(`frames-${PAGE}-${W}x${H}@${DPR}${ONLY ? `-${ONLY}` : ''}`, { size: [W, H], dpr: DPR, n: N, runs: all });
+  save(`frames-${PAGE}-${W}x${H}@${DPR}${ONLY ? `-${ONLY}` : ''}${HASH ? `-${HASH.replace(/[^a-z0-9]+/gi, '_')}` : ''}`, { size: [W, H], dpr: DPR, n: N, runs: all });
   report(all);
 }
 
@@ -771,7 +776,7 @@ async function cmdFlight() {
   for (let rep = 0; rep < REPS; rep++) {
     const { browser, page } = await launch();
     try {
-      await open(page, 'endless', src !== 'workers' ? `src=${src}` : '');
+      await open(page, 'endless', [src !== 'workers' ? `src=${src}` : '', HASH].filter(Boolean).join('&'));
       await page.evaluate(() => window.__wh.setView({ x: 0, z: 0, yawDeg: 30, pitchDeg: 18, distance: 600 }));
       await page.evaluate(() => window.__wh.settled());
       const r = await page.evaluate(async () => {
@@ -799,7 +804,7 @@ async function cmdFlight() {
     }
     if (rep < REPS - 1) await sleep(REST_S / 2);
   }
-  save(`flight-endless-${src}`, runs);
+  save(`flight-endless-${src}${HASH ? `-${HASH.replace(/[^a-z0-9]+/gi, '_')}` : ''}`, runs);
   for (const k of ['cpuMsAvg', 'cpuMsMax', 'uploadMsAvg', 'uploadMsMax']) console.log(`${k} ${fmt(summary(runs.map((r) => r.flight[k])))}`);
   console.log(`longest task ${fmt(summary(runs.map((r) => Math.max(0, ...r.tasks.map((t) => t.ms)))), 0)}`);
 }

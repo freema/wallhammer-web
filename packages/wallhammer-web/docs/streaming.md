@@ -59,9 +59,29 @@ A `CellProvider` delivers content: `{ name, blocking, request(cell, signal) }`.
 
 Workers that need the same data before they generate cells (a plan of the whole sphere, say) get it with `WorkerPool.broadcast(message)`: one structured copy goes to every worker, to a busy one right after its running job and in any case before the jobs still queued, and the promise resolves when every worker has answered. A cell job sent after the broadcast resolved therefore finds the data in whichever worker takes it. Broadcast replies do not count in `timing`.
 
-`encodeCell` and `decodeCell` convert content to and from the WHC1 binary format. A file provider and a generator provider must give the same bytes; the golden test of the examples checks it, and `examples/endless/scripts/verify.ts` checks baked files.
+`encodeCell` and `decodeCell` convert content to and from the WHC1 binary format. A file provider and a generator provider must give the same bytes; the golden test of the examples checks it, and `examples/endless/scripts/verify.ts` checks baked files. The header and the layouts are written little endian; the payloads (vertex bytes, indices, instance floats, ids) are copied as they lie in memory, so the format requires a little-endian host (as every browser and Node platform in common use is): a file written on a big-endian host would differ.
 
-The format has two versions. A cell that states neither `shapeHash` nor `error` is written in format 1 (`CELL_FORMAT_VERSION`), with the same bytes as before. A cell that states one of them is written in format 2 (`CELL_FORMAT_VERSION_SHAPED`), which adds the two fields after the cell id. `decodeCell` reads both.
+The format has three versions. A cell that states neither `shapeHash` nor `error` is written in format 1 (`CELL_FORMAT_VERSION`), with the same bytes as before. A cell that states one of them is written in format 2 (`CELL_FORMAT_VERSION_SHAPED`), which adds the two fields after the cell id. A cell with a mesh that declares its grid (below) is written in format 3 (`CELL_FORMAT_VERSION_GRID`). `decodeCell` reads all three.
+
+**Declared grids (format 3).** The index list of a regular grid of quads (with or without its skirt) follows from a few numbers. A `CellMesh` may say so in `gridTopology` (`GridTopology`: `quads`, `skirt`, and two optional bit masks, one bit per quad in row order: `diagonals`, set where a quad is cut a–d instead of b–c, and `keep`, clear where a quad and the skirt segment beside it are left out). `encodeCell` checks that the mesh's indices are exactly the declared ones (it throws on a stale declaration, naming the first index that differs), and then writes the grid word and the masks in place of the index list; `decodeCell` makes the very same indices again, of the same width (16-bit up to 65,535 vertices). A cell without declarations keeps format 1 or 2 and its bytes. The masks count in `cellContentBytes`. `spherePatchMesh` declares its grid with `declareGridTopology: true` (`SpherePatch.gridTopology`); `filterGridQuads(mesh, topology, keep)` drops quads of a declared mesh (sharing its vertices) and returns the mesh with its new declaration. `gridTopologyIndices`, `gridTopologyMismatch` and `canonicalGridTopology` are the rule itself. The reader of format 3 checks every length against the bytes present and the draw count of an explicit mesh against its indices (or, without indices, its vertices), checks each attribute of a layout (size 1 to 4, a known type, only the flags it defines, a zero reserved byte), rejects unknown flags, reserved bits, non-zero padding and trailing bytes, and caps the indices it makes (`CELL_GRID_MAX_INDICES`, 2²⁴; lower with `decodeCell(bytes, { maxGridIndices })`). It does not check the values of explicit indices against the vertex count. Formats 1 and 2 are read as before, without these checks.
+
+<!-- check: wrap -->
+```ts
+import { filterGridQuads, spherePatchMesh } from 'wallhammer-web/gen-core';
+import type { CellContent, CellId } from 'wallhammer-web/gen-core';
+import { decodeCell, encodeCell } from 'wallhammer-web/world';
+declare const cell: CellId;
+declare function heightAt(x: number, y: number, z: number): number;
+
+const patch = spherePatchMesh({ radiusM: 100_000, face: cell.face, level: cell.level, x: cell.x, y: cell.y, quads: 32, heightAt, skirtDepth: 2, declareGridTopology: true });
+// Leave out the quads of one corner: the indices change, the declaration says how.
+const cut = filterGridQuads(patch.mesh, patch.gridTopology!, (i, j) => i >= 8 || j >= 8);
+const content: CellContent = { cell, domainVersion: 1, bounds: patch.bounds, meshes: [{ material: 'terrain', mesh: cut.mesh, gridTopology: cut.gridTopology }], instances: [] };
+const bytes = encodeCell(content); // format 3: no index list on the wire
+const back = decodeCell(bytes, { maxGridIndices: 1 << 20 }); // the same indices, restored
+```
+
+For a cell of 32 × 32 quads with a skirt the index list is 6,912 16-bit numbers; declared, it costs the grid word (and 128 bytes per mask), 13,824 bytes less with one fixed diagonal, 13,696 with the diagonals of `split: 'shorter'`.
 
 The shape hash keeps cells of different shapes apart (another radius, another root edge):
 
@@ -82,6 +102,17 @@ A `Ticket` is a point of interest: `{ id, kind, center, altitude?, base, dir?, p
 `DEFAULT_STREAMING` (without `shape` and `face`): `rootLevel` 4, `leafLevel` 8, `rootRange` 2, `splitLevel` 1, `prefetch` 0.5, `hysteresis` 0.75, `maxInFlight` 8, `memoryBudgetBytes` 128 MB. `screenError` is not set.
 
 The memory budget (`memoryBudgetBytes`) counts the CPU and GPU bytes of the cells together; a cell on the GPU keeps its CPU data, so it counts twice. Over the budget the manager forgets cells nobody wants first, then cells kept only by hysteresis, then cells fetched ahead of need; wanted cells are never forgotten. A cell fetched only ahead of need (`prefetch`, or a preload ticket) is requested only while it fits the budget beside what wanted and prefetched cells hold and what the jobs in flight will bring (estimated as the mean CPU bytes of loaded cells of its level). Cells left out for want of room do not count as `queued` and keep `prefetched` false. Without this rule a plan whose wanted cells fill the budget had its prefetched cells forgotten in the step they arrived and asked for again in the next, for as long as the view stood, and the streaming never came to rest.
+
+### Steps that change nothing
+
+A step plans only when something it reads changed (`StreamingConfig.replan`, default `'changed'`). It skips the plan, and returns no work, when all of these hold: the last step that planned changed nothing (no record made or dropped, no change of want or level, no action); the tickets equal those of that step, compared by value; no call since changed a cell (`complete`, `fail`, `resident`, `swapped`, `refresh`, `clearFailures`, `dropResident`, `invalidate`); `gpuReserveBytes` is the same; no retry falls due; and `eligible` is either unset or its owner calls `invalidate()` when one of its answers may change (`manager.eligibleSignals = true`; `StreamedWorld` does). What a skipped step would have decided is what the last step decided, so its results, the request log and every counter are those of a step that plans. `counters()` and `refreshes()` are kept until a cell changes.
+
+- `manager.invalidate()`: the next step plans. Call it after a change of the config, or of what `eligible` answers.
+- `manager.planPasses()`: `{ planned, skipped }` since the manager was made.
+- `replan: 'always'` plans every step, as before; for comparisons.
+- `ticketMoveM` (opt-in, default 0): tickets whose centres and altitudes moved at most this many metres from those of the last plan count as unchanged. The plan then lags the viewer by up to that distance and the requests differ from those of a manager without it; `viewer` and the blend between levels follow the newest tickets all the same.
+
+`StreamedWorld` also keeps its list of drawn cells, the scene's bounds and its shadow work while the manager's drawn set, the uploads and the render origin stay, so a standing view costs a comparison of tickets per frame.
 
 ## Selection by screen-space error
 
@@ -251,6 +282,27 @@ Budgets: `uploadMsPerFrame` (default 3), `blockingMsPerFrame` for blocking provi
 
 Archetypes: the meshes of an archetype's levels of detail are uploaded once, the first time a cell uses it, and shared by every cell; a cell uploads only its instance data (and a vertex array per level). They stay until `dispose`. A cell's GPU bytes (`counters().gpuBytes`, `resident`) are therefore its meshes and its instance data; the archetype meshes are counted by `Device.memory()`, so with a GPU ceiling they are part of what everything but the cells holds.
 
+**Placements of one registered mesh.** An archetype's mesh may be any local mesh, and the instance layout is the application's: a cell can place one registered mesh many times with a full affine transform per placement. Give the batch the 16 floats of the instance-set record (`INSTANCE_SET_LAYOUT` of `render`: the 3 × 4 matrix column by column, then four free numbers; declare the same layout in a data module of your own when a worker generator must not import `render`), the translation relative to the cell origin, and read it in both passes with `INSTANCE_SET_GLSL`: `instancePoint(a_pos) + u_cellOffset`, `instanceNormal(a_normal)` (the inverse transpose, mirrored placements kept pointing out). Grow the cell's bounds by all eight transformed corners of the mesh's box. A mirrored transform reverses the winding: draw both faces (`state: { color: { cull: 'none' }, shadow: { cull: 'none' } }`) or keep mirrored placements in an archetype with a winding of their own; avoid singular transforms. Give a changed mesh a new archetype name (`marker-v2`): the cells name what they draw, and the mesh must be registered before a cell that names it is drawn. The ids of a batch are logical ids, kept across levels; which cell draws is still decided by the cover. Per placement a cell carries 64 bytes of row and 8 of id; the mesh is uploaded once. A mesh that a cell must fetch by a hash of its own is not covered by this. The endless example shows it with `#affine=1` (`examples/endless/src/placements.ts`).
+
+**Draw order of the materials.** In every pass the world draws material after material, each over all its cells.
+By default the materials go by name. `materialOrder` (by material name, lower first, a material not named takes 0,
+equal values by name) puts an additive or transparent material after the opaque ones without renaming it;
+`materialDrawOrder(names, order)` of `runtime` is the same rule as a pure function. The world reads the order's
+entries once when it is made and keeps a frozen copy of what it checked, so changing the object afterwards (or a
+getter that answers differently) changes nothing. Each material draws with its own
+`state` on top of the pass's base state (`passDrawState` of `render`), so the order never lets one material inherit
+what another changed (culling, depth writes, blending, polygon offset).
+
+<!-- check: wrap -->
+```ts
+import type { Material } from 'wallhammer-web/render';
+import type { StreamedWorldOptions } from 'wallhammer-web/runtime';
+declare const base: StreamedWorldOptions;
+declare const glow: Material; // additive, writes no depth
+
+const options: StreamedWorldOptions = { ...base, materials: { ...base.materials, glow }, materialOrder: { glow: 10 } };
+```
+
 **Following the resident cells.** `onResident(cell, meshes, content)` and `onReleased(cell)` in the options see every
 cell that reaches or leaves the GPU (a refreshed cell arrives again with its new content; `reupload` releases all and
 they arrive again). More than one part of a page can follow them: `world.listen({ resident?, released? })` adds a
@@ -314,6 +366,92 @@ world.setTickets([...viewerTickets({ eye: now.eye, altitude: heightAbove(now.eye
 // Before a recording starts (or a shot is played): wait until the frames have loaded everything.
 const ready = (): boolean => world.preloaded;
 ```
+
+### Things that appear without a jump
+
+Without help, three things change from one frame to the next: an archetype switches form where a cell's distance passes
+a `maxDistance` and vanishes past the last one; a cell that joins the drawn cover shows all of its content at once; a
+parent and the children that replace it swap in one frame. The option `fade` (off by default) blends all three by a
+screen-door dither (`dither-fade.ts` of `core`, see [A dither for streamed content](rendering.md#a-dither-for-streamed-content)),
+for the materials that opt in:
+
+- **Bands at form changes and at the end of reach.** A band of `bandM` metres, or `bandShare` of the distance (default
+  0.1), lies at every `maxDistance`. A form change is centred on its distance; the last form's end lies before it, so
+  nothing is drawn beyond `maxDistance`. Bands are narrowed where neighbouring distances leave no room. The share is
+  measured per copy from one point (its base) in the vertex shader, so every pixel of a copy follows the same share,
+  and the two forms that meet use the same ramp from opposite sides: each pixel shows exactly one of them, without a
+  hole and without double density. A batch whose box meets a band draws every form whose span it meets (two draws in
+  a band, one elsewhere); a material that takes no band keeps the old choice of one form per cell.
+- **Cells that come in and go out.** A cell that joins the drawn list comes in over `durationMs` (default 400); one
+  that leaves goes out over the same time. A parent and its children change in the same step and share one transition
+  (the same moving threshold, opposite ends of the pattern), so they cross over with complementary pixels, also when
+  the swap starts while another is under way: a cell that turns back (comes back while going out, or leaves while
+  coming in) keeps exactly the pixels it shows and gives them up, or gains the rest, from there; a cell that comes in
+  where a related cell goes out takes over that cell's transition. One threshold cannot split a place three ways:
+  where a cell comes in while both its parent and its own children still go out, no pixel is left empty but some are
+  drawn by two levels until the older fade ends. The whole step reads one time (`fadeNow`). Preloaded and
+  uploaded-ahead cells fade when they are first drawn, not when they reach the GPU.
+- **Released cells stay for their going-out.** A cell the manager releases while drawn is kept on the GPU until its fade
+  ends, within `maxLeavingBytes` (default 64 MiB; over it the cells that left first are deleted at once, before new
+  content is put on the GPU in the same step). Their bytes
+  are counted by `Device.memory()` like any other. Cells going out draw only the materials that take the fade: a ground
+  that does not take it is swapped as before (with `morph` it already blends by geometry).
+- **Frames.** While anything fades, `onActivity` is called on every step; once the last fade has ended it is not.
+  `world.fading` tells whether a fade runs, `finishFades()` ends them all at once (for a cut, or a test; with kept
+  shadow maps it draws again the places of the cells going out). The scene bounds hold the cells going out, also when
+  nothing else is drawn. The clock of the fades is `fadeNow` (default: `now`, the clock of the budgets): a page that
+  holds it for a picture stops the fades while the budgets keep their own time.
+- **Shadows.** `shadow: 'dither'` draws the same pattern into the shadow map, measured from an eye snapped to a fine
+  world grid; the filter softens it into a partial shadow, stable where the map's texels are fixed to the world (kept
+  maps, `ShadowOptions.reuse`, or an area mode). `'step'` keeps each copy's shadow whole: it switches half way through a
+  fade and at the middle of its band, for a single map that is refitted to the view every frame (where a dithered
+  shadow would crawl). `'auto'` (default) picks `'dither'` with kept maps or an area mode, otherwise `'step'`. With kept
+  maps a fading cell's box is drawn again on each step of its fade, and a cell in a band when the snapped eye moves.
+
+A material opts in by its programs: one that declares `u_whFade` takes the timed fade, one that also declares
+`u_whFadeBand` and `u_whFadeEye` takes the bands. Programs that declare neither are drawn exactly as without the option.
+
+<!-- check: wrap -->
+```ts
+import { DITHER_BAND_DEPTH_FS, DITHER_BAND_FS_GLSL, DITHER_BAND_VS_GLSL } from 'wallhammer-web/core';
+import type { MaterialDesc } from 'wallhammer-web/base';
+import type { StreamedWorldOptions } from 'wallhammer-web/runtime';
+import { StreamedWorld } from 'wallhammer-web/runtime';
+declare const options: StreamedWorldOptions;
+declare const propDesc: MaterialDesc; // colour pass: `void main() {` once; shadow pass: a vertex shader of its own
+declare const propDepthVs: string;
+declare const renderer: StreamedWorldOptions['renderer'];
+
+// Every copy measures its band from its base point (render space); the fragment shaders discard what is left out.
+const vs = (src: string): string => src.replace('void main() {', `${DITHER_BAND_VS_GLSL}\nvoid main() {\n  ditherBandAt(i_base.xyz + u_cellOffset);`);
+const fs = (src: string): string => src.replace('void main() {', `${DITHER_BAND_FS_GLSL}\nvoid main() {\n  ditherFadeBand();`);
+const color = propDesc.passes.color!;
+if (typeof color === 'string') throw new Error('the colour pass needs its own program');
+const fadingProp: MaterialDesc = { ...propDesc, name: 'prop-fade', passes: { color: { vs: vs(color.vs), fs: fs(color.fs) }, shadow: { vs: vs(propDepthVs), fs: DITHER_BAND_DEPTH_FS } } };
+
+const world = new StreamedWorld({
+  ...options,
+  materials: { ...options.materials, prop: renderer.material(fadingProp) },
+  fade: { bandShare: 0.1, durationMs: 400 },
+});
+const quiet = (): boolean => world.settled && !world.fading;
+```
+
+`stats().fade` (only with the option) counts the cells coming in and going out, the bytes kept for going out, the
+batches in a band and the draws they add, the draws of cells going out, and the shadow mode in use. What it costs and
+what still changes at once:
+
+- A band adds one draw per batch inside it; elsewhere the draw count is that of the world without the option. The
+  dither discards fragments, which turns off early depth rejection for the programs that take it (only those).
+- Without kept maps, a single map that is refitted every frame is drawn every frame anyway; with the area modes and
+  no kept maps the whole map is drawn again on every snapped-eye step while a cell lies in a band.
+- A ground (or any mesh) of a cell that does not take the fade still swaps at once. A form whose shading differs much
+  from its neighbour shows the dither as a fine pattern during the band; a wider band spreads it over more distance.
+- With `durationMs` 0 the cells join and leave at once and only the bands remain; with `bandM` 0 every copy switches
+  on its own at the distance (still per copy, not per cell).
+
+The endless example shows it with `#fade=1` (`band=`, `bandm=`, `fadems=`; `lodscale=0.1` brings the form distances of
+its props near the eye).
 
 ## A sphere world
 
@@ -442,6 +580,8 @@ vec3 world = base + localFrame(base) * (a_pos * scale);
 // fragment shader: the sky light of the place
 vec3 lit = albedo * lightOnAt(v_world, n, sunVisibility(v_world, n, 1.2), 1.0);
 ```
+
+**Octahedral normals.** `spherePatchMesh` with `normalEncoding: 'oct16'` (opt-in; the default `'xyz16'` gives the plain bytes) stores each of the two normals of a vertex (its own and the parent's) as an octahedral code of two signed 16-bit numbers and the kind (surface or skirt) in a byte of its own: 4 bytes a vertex fewer (`SPHERE_PATCH_OCT_LAYOUT`, 36 bytes; with cover, extra or both 44, 44 and 52), positions, the shift toward the parent, colours, cover and extra bytes bit for bit those of the plain layout. The worst angular error is under 0.004°. Materials take the attribute locations from `SPHERE_PATCH_OCT_ATTRIBS` (and its `_COVER_`, `_EXTRA_`, `_COVER_EXTRA_` forms); a shader decodes each code with `SPHERE_PATCH_OCT_GLSL` (`spherePatchOctDecode`) before it blends the two, and `sphereGroundVs({ normals: 'oct16' })` (module `env`) does that for the ground. `octEncode16` and `octDecode16` are the same arithmetic on the CPU.
 
 **Horizon culling.** `StreamedWorldOptions.horizon` (off by default) names the centre and the radius of a sphere that hides what lies behind it. A cell is skipped in the view pass when even its highest point, at its nearest distance, is below the horizon of that sphere as seen from the eye: `horizonHidden(eye, radius, nearest, farthest radius)`. The test is on the safe side: it never hides what a straight line of sight reaches. The radius must lie under everything that is drawn: under the lowest height of the content and under the flat triangles of the coarsest cells, which dip inside the sphere between their vertices by up to `facetDropM(level, quads)`. `stats().horizonCulled` counts the cells skipped in the last frame. The shadow pass is not culled by the horizon.
 
@@ -602,6 +742,196 @@ void opened.then((s) => s?.keepOnly(provider.prefix));
 ```
 
 `provider.stats` counts hits, misses, broken entries and bytes. Writes are not awaited, and nothing in the store can reject: a full or missing store only means that a cell is built again.
+
+### Kept stores
+
+`platform` has a second kind of byte store, the kept store (`KeptStore`, a `ByteStore` with more): `openFileStore`
+keeps its entries as files in the origin private file system, `openMemoryStore` in memory (Node, tests). Both take the
+same options:
+
+- `name`: the store; `version`: a text naming everything that changes the bytes. A store opened with another version
+  does not read the old one's entries. The file store keeps each version in a folder of its own under
+  `wallhammer-kept/<name>/` and removes the folder of another version when it opens, unless a page still has that
+  version open (Web Locks tell; without them no other version is removed).
+- `maxBytes` (default 256 MiB): a cap on the stored bytes; the least recently used entries are removed first to make
+  room, also when a store is opened with a smaller cap than before. An entry larger than the cap is not written
+  (`failedWrites`). Writes, removals and evictions of one opened store run one at a time, so writes at once stay within
+  the cap. The cap is per opened store: two pages with the same store each count only what they know, so together they
+  may pass it until the next open. An entry the backend could not remove (or not read, for the moment) stays counted.
+- `gzip`: entries are compressed with `CompressionStream` where it exists (`store.gzip` says whether it is on).
+
+Every entry carries a header with its key, its length and a checksum (of the key and the stored bytes; the magic, the
+flags and the reserved header bytes are checked by value: an unknown flag or a reserved byte that is not zero is a
+miss). An entry that is cut short, has a flipped byte or belongs to another key is a miss (`stats.corrupt`), and a write
+over it repairs it. Nothing a kept
+store does rejects: no file system, a private window, a full quota or a file held by another tab is a miss or a dropped
+write. `stats` counts entries, bytes, hits, misses, broken entries, writes, failed writes, removals for the cap, and the
+bytes read and written.
+
+<!-- check: wrap -->
+```ts
+import { openFileStore } from 'wallhammer-web/platform';
+import { CachedCellProvider } from 'wallhammer-web/world';
+import type { CellProvider, CellStore } from 'wallhammer-web/world';
+
+declare const inner: CellProvider;
+// Everything that changes the bytes of a cell goes into the version: the generator, its domain version, the seed.
+const version = 'my-world/generator-3/domain-1/seed-7';
+const opened = openFileStore({ name: 'my-world-cells', version, maxBytes: 512 * 1024 * 1024, gzip: true });
+const store: CellStore = {
+  get: async (key) => (await opened)?.get(key) ?? null,
+  put: async (key, bytes) => void (await (await opened)?.put(key, bytes)),
+};
+const provider = new CachedCellProvider(inner, store, version);
+// provider.stats: hits, misses, writes, bytes; (await opened)?.stats: entries, bytes, corrupt, evicted …
+```
+
+Points to keep in mind:
+
+- **A speed-up only.** The store may be empty at any visit; the page must make everything it needs without it. Safari
+  removes storage written by script (OPFS and IndexedDB) after seven days without a visit to the site.
+- **Key by everything that changes the bytes.** A version that misses a setting gives cells of the old setting back.
+- **Two tabs.** In a worker the file store reads and writes through synchronous access handles, which are exclusive:
+  while one tab writes a file, the other's read of it is a miss and its write is dropped. A file read while it is being
+  written fails its length or checksum, so it is a miss as well. Two tabs opened with different versions each keep
+  their own folder; the older one is removed by the first open after the last tab of it closed.
+- **Where.** On the page the file store uses the asynchronous file calls where the browser has them (`createWritable`;
+  a write that fails after the stream was opened is aborted, and the entry before it stays). Where the browser gives
+  no file system, `openFileStore` resolves to `null`. Where it can read but not write (no `createWritable` on the page
+  and no worker), the store opens, reads what is there, and every write is dropped (`failedWrites`).
+
+## Failed cell jobs
+
+A cell job that fails (the provider rejects, a worker throws, the bytes do not decode) is retried, but not at once:
+
+- **Back-off.** After the first failure a cell waits 1 s before its next attempt, then 2, 4, 8, 16 and 30 s at most
+  (`retry: { firstMs, maxMs }` in the options of `StreamedWorld`). The wait is kept by cell, also while the manager
+  forgets the cell between two requests, and it is measured on the wall clock (`now`). A cell that waits is not
+  requested and takes no place among `maxInFlight`: other cells go first, and the world asks for a frame
+  (`onActivity`) when the first wait ends, not every frame meanwhile. The wait is cleared for a cell by
+  `refresh(cells)`, for every cell by `retryFailed()` (also from inside `onCellError`), and when the cell's content
+  arrives.
+- **Late results.** A job the world cancelled (the view moved on, `refresh`) that resolves or rejects later changes
+  nothing: it is counted as `stale`. A rejection is taken for a cancellation only when the job's own signal was
+  aborted; an `AbortError` of a live job is a failure like any other.
+- **Reporting.** `onCellError(cell, error, attempt)` hears every failed attempt (1, 2, 3, …) with the provider's
+  error, after the failure is recorded; a listener that throws is written to the console and changes nothing else.
+  Without it the first failure of each cell is written once to the console; later attempts are not.
+- **Errors from workers.** A job that throws in a worker rejects on the page with the worker's message, and its
+  `stack` is the worker's stack (marked as coming from a worker).
+- **Numbers.** `stats()` has `failed` (failed attempts, as before), `failingCells` (distinct cells failing now),
+  `failures` (up to 8: key, cell, attempts, last message, wait left), `retriesWaiting` (failing cells waiting for
+  their next attempt) and `stalled`.
+- **`settled` and `stalled`.** `settled` keeps its meaning: every wanted cell is drawn. A wanted cell that keeps
+  failing keeps it false, so a script that waits for `settled` waits for it. `stalled` is true when the world is not
+  settled only because of failing cells that are wanted now: nothing else is in flight, queued, held for upload or
+  waiting for the plan. A failing cell the view left (or no tickets at all) does not make it stalled.
+  A script can wait for `settled || stalled` and then read `failures`.
+
+<!-- check: wrap -->
+```ts
+import type { CellProvider, StreamingConfig } from 'wallhammer-web/world';
+import type { Material, Renderer } from 'wallhammer-web/render';
+import { StreamedWorld } from 'wallhammer-web/runtime';
+declare const renderer: Renderer;
+declare const terrain: Material;
+declare const config: StreamingConfig;
+declare const provider: CellProvider;
+
+const world = new StreamedWorld({
+  renderer,
+  config,
+  provider,
+  materials: { terrain },
+  onCellError: (cell, error, attempt) => {
+    if (attempt === 1) console.error(`cell ${cell.level}/${cell.x}/${cell.y}:`, error.message, error.stack);
+  },
+  retry: { firstMs: 500, maxMs: 10_000 },
+});
+const s = world.stats();
+if (s.stalled) console.log(s.failingCells, s.failures.map((f) => `${f.key} ×${f.attempts}: ${f.message}`));
+```
+
+The generation time of cells (`generateMsAvg`) comes from the results: `CellResult.ms` is the time where the cell was
+made, and `WorkerCellProvider` sets it to the worker's own time for the job (`WorkerJob.ms`, without any wait for shared
+values). A provider that does not report it is timed on the page for a blocking provider only; one cell gives one sample
+either way, and `stats().generateSamples` says how many there are (cells read back from a store are none).
+`recordGeneration(ms)` is left for time the results do not report.
+
+`CachedCellProvider` is not blocking: on a miss it calls the inner provider from its own promise. Put it over a
+provider that works off the page (workers, files); over a blocking one the generation would run outside the frame
+budget and without timing.
+
+## Shared values across workers
+
+Cells generated in workers often need the same costly data: a plan of a whole region, a table built from the seed.
+Without help every worker builds it for itself, once per worker. A keyed share (`KeyedShare` in `platform`, glued to
+cells by `shareCellKeys` in `runtime`) builds each value once per page and hands a copy to every worker that needs it:
+
+1. A job declares its keys before it runs: `keys(seed, cell)`, a pure function.
+2. Each key is built once: by a `build(key)` callback on the page, or in a builder worker (`builderUrl`, a script that
+   calls `serveShareBuilder(build)`; `builders` of them, default 1).
+3. Before the job is posted, the share posts the value (a structured copy) to that worker, or the worker is told it
+   will come; the worker adopts it and only then runs the job. Each worker receives a key once.
+4. A worker that waits longer than `waitMs` (default 20 s), or hears that the builder failed, builds the value itself.
+   Each key of a job waits its own share's `waitMs`.
+
+The contract: **the builder is a pure function of the key**, the same function in the builder and in the cell workers.
+The value a worker adopts then equals the one it would build, so a cell's bytes are the same with the share, without
+it, after a timeout or after a builder that threw. The worker script names the builder with `provideShared` and reads
+values with `sharedValue(key)`, which returns the adopted copy or builds it (once per thread).
+
+<!-- check: wrap -->
+```ts
+// cell-worker.ts: the same pure builder as the share's.
+import { provideShared, sharedValue } from 'wallhammer-web/platform';
+import { serveCellGenerator } from 'wallhammer-web/runtime';
+import type { CellContent, CellId } from 'wallhammer-web/gen-core';
+declare function buildRegionPlan(key: string): Float32Array;
+declare function planKey(seed: number, cell: CellId): string;
+declare function cellFromPlan(seed: number, cell: CellId, plan: Float32Array): CellContent;
+
+provideShared(buildRegionPlan);
+serveCellGenerator((seed, cell) => cellFromPlan(seed, cell, sharedValue<Float32Array>(planKey(seed, cell))));
+```
+
+<!-- check: wrap -->
+```ts
+// The page.
+import { KeyedShare } from 'wallhammer-web/platform';
+import { WorkerCellProvider, shareCellKeys } from 'wallhammer-web/runtime';
+import type { CellId } from 'wallhammer-web/gen-core';
+declare function planKey(seed: number, cell: CellId): string;
+
+const provider = new WorkerCellProvider(new URL('./cell-worker.ts', import.meta.url), 7);
+const share = new KeyedShare({ builderUrl: new URL('./plan-builder-worker.ts', import.meta.url) });
+const stop = shareCellKeys(provider, share, (seed, cell) => (cell.level >= 6 ? [planKey(seed, cell)] : []));
+share.want([planKey(7, { face: 0, level: 6, x: 0, y: 0 })]); // ahead of need
+// share.stats(): per key built / from the store / copies / failed; per worker thread what it built itself (selfBuilt).
+```
+
+- **Any pool.** `share.serve(pool, needs)` serves any `WorkerPool`, with `needs(message)` naming the keys of a job;
+  `shareCellKeys` is that for `WorkerCellProvider`. It uses `WorkerPool.attachShare`; `WorkerPool.broadcast` is
+  unchanged and still sends one message to every worker.
+- **Numbers.** `pool.threads` gives, per worker thread, its jobs and their time, the values it built itself and the
+  time spent waiting for shared ones. In the endless example (`plans=shared` against `plans=own`), 256 cells of four
+  regions on six workers in Node: the share built the four plans once, the workers alone built 24 (four regions in each
+  worker).
+- **Memory.** A worker keeps every value it adopted or built until `share.forget(key)`, which tells every worker that
+  got the key (also one that built it itself) to drop it, between its jobs, and ends a wait for it. `share.keys()`
+  lists the keys the share holds; a page that travels forgets the ones far away. `share.stats({ entries: false })`
+  gives the totals without the per-key list.
+- **One key, one value.** A worker thread has one table of values for every share of its pool, so two shares on one
+  pool must not name the same key: a job that two shares name the same key for is rejected. Values go to workers as
+  structured copies, so they must survive structured cloning (no functions, no class instances that need their
+  prototype).
+- **Workers that fail.** A worker whose script does not load, or that reports an error outside a job, is retired: its
+  job rejects, it gets no more jobs, and the pool runs on with the others (`pool.alive`). When every worker is retired,
+  jobs reject at once. A job that cannot be posted (a share's hook throws, the message cannot be copied) rejects, and
+  the worker takes the next job.
+- **Between visits.** With `store` (a `ByteStore` such as a kept store) and `codec` (bytes ↔ value), a value is read
+  from the store before it is built and written after; `stats().fromStore` counts them. The same rules as for any kept
+  store apply: key the store's version by everything that changes the values; it is a speed-up only.
 
 ## Edits and refresh
 

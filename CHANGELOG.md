@@ -6,11 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
-### Changed
-
-- **The neon-city example**: a sun that goes round the planet (a turn in 24 minutes of the animation clock; `#day=<minutes>`, `#day=0` holds it, `#sun=<degrees>`, key `T` a quarter turn, `P` pauses it, `__wh.setSun` and `__wh.sun()`). The lit side is an overcast, rainy day (mid-grey concrete under a soft sky light, glass mirroring a pale clouded sky, haze lightening the far towers, a faint contact shadow, about one lit zone of windows in eight kept, signs dimmer, street lamps off), with a band of dusk (a warm band low toward the sun under a grey-violet sky) where each street lamp comes on at its own height of the sun. New views `day-street`, `day-above`, `dusk-skyline` and `terminator`. At load the sun stands where the release's fixed sun stood and the night views are drawn as before; `orbit` and `high` take a sun of their own that keeps their discs night, and the limb's violet glow shows where the limb lies in the night.
-
-## 0.9.5 (unreleased)
+## 0.9.5
 
 ### Fixed
 
@@ -24,6 +20,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Weights over a patch quad** (in `gen-core`): `quadWeights(ad, u, v, out?)` gives the weights of a sphere patch quad's corners a, b, c, d at a point on the mesh's own triangle (the cut from `spherePatchSplitsAD`), with the arithmetic and the ties fixed and documented, and `quadValue(ad, u, v, a, b, c, d)` interpolates four corner values with them. See [A sphere world](packages/wallhammer-web/docs/streaming.md#a-sphere-world).
 - **The clouds' light in a pass of one's own** (in `runtime`, `env`): `CLOUD_VOLUME_LIGHT_GLSL` (the light the volume and the cloud shell light their clouds with: `cvLightAt`, `cvPhases`, `cvSampleLight`), `CloudVolumeLayer.lightUniforms()` (its uniforms for the volume's frame) and `cloudVolumeLightUniforms(style?, cloudCover?)` (the same without a volume); `SCENE_DEPTH_GLSL` (env) decodes a depth value of the main target into the distance along the view (`sceneDepthDistance`) without the cloud model's uniforms. See [The clouds' light in a pass of one's own](packages/wallhammer-web/docs/environment.md#the-clouds-light-in-a-pass-of-ones-own).
 - **`pnpm check:render`** (repository): the clouds' grid on odd screens, the held texture units, the shader noise's CPU twin against numbers read from a GPU, and the clouds' light and depth decoding, in plain Node on the fake WebGL context of `tools/post`. In CI after `check:post`.
+
+### Changed
+
+- **The neon-city example**: a sun that goes round the planet (a turn in 24 minutes of the animation clock; `#day=<minutes>`, `#day=0` holds it, `#sun=<degrees>`, key `T` a quarter turn, `P` pauses it, `__wh.setSun` and `__wh.sun()`). The lit side is an overcast, rainy day (mid-grey concrete under a soft sky light, glass mirroring a pale clouded sky, haze lightening the far towers, a faint contact shadow, about one lit zone of windows in eight kept, signs dimmer, street lamps off), with a band of dusk (a warm band low toward the sun under a grey-violet sky) where each street lamp comes on at its own height of the sun. New views `day-street`, `day-above`, `dusk-skyline` and `terminator`. At load the sun stands where the release's fixed sun stood and the night views are drawn as before; `orbit` and `high` take a sun of their own that keeps their discs night, and the limb's violet glow shows where the limb lies in the night.
 
 ## 0.9.0
 

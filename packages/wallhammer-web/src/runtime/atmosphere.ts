@@ -232,11 +232,12 @@ export class AtmosphereLayer implements Layer {
   }
 
   /**
-   * Binds the tables to their unit (`ATMOSPHERE_TABLE_UNIT`) and selects a spare unit, for a layer that reads the
-   * air in its own `prepare` (before this layer's draw has bound them in the frame).
+   * Binds the tables to their unit (`ATMOSPHERE_TABLE_UNIT`, held for the frame: `Device.holdTexture`) and selects a
+   * spare unit, for a layer that reads the air in its own `prepare` (before this layer's draw has bound them in the
+   * frame).
    */
   bindTables(device: Device): void {
-    device.texture(ATMOSPHERE_TABLE_UNIT, this.tables);
+    device.holdTexture(ATMOSPHERE_TABLE_UNIT, this.tables);
     device.texture(ATMOSPHERE_TABLE_UNIT - 1, null);
   }
 
@@ -254,7 +255,7 @@ export class AtmosphereLayer implements Layer {
       return;
     }
     if (!this.frameChanged()) return;
-    device.texture(ATMOSPHERE_TABLE_UNIT, this.tables);
+    device.holdTexture(ATMOSPHERE_TABLE_UNIT, this.tables);
     device.texture(ATMOSPHERE_TABLE_UNIT - 1, null);
     device.fill(this.sky, this.skyProgram);
   }
@@ -291,7 +292,7 @@ export class AtmosphereLayer implements Layer {
     const view = ctx.view;
     // The tables stay on their unit for the layers that follow; the unit selected afterwards is a spare one, so a
     // texture made later in the frame does not land on the tables' unit.
-    ctx.device.texture(ATMOSPHERE_TABLE_UNIT, this.tables);
+    ctx.device.holdTexture(ATMOSPHERE_TABLE_UNIT, this.tables);
     ctx.device.texture(ATMOSPHERE_TABLE_UNIT - 1, null);
     if (view.pixelGrowth <= 0) return;
     const f = view.axes().forward;

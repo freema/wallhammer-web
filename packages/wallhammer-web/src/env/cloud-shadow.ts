@@ -12,11 +12,12 @@
 
 import type { Vec3 } from '../base/math.ts';
 import type { EnvSlot } from '../base/env-slot.ts';
+import { TEXTURE_UNITS } from '../base/texture-units.ts';
 
 /** Name of the slot; the environment link switches `cloudLight` to the texture when a block holds it. */
 export const CLOUD_SHADOW_SLOT = 'cloudShadow';
-/** Texture unit of `u_cloudShadow` in every program (the link fixes the sampler to it). */
-export const CLOUD_SHADOW_UNIT = 12;
+/** Texture unit of `u_cloudShadow` in every program (the link fixes the sampler to it; `TEXTURE_UNITS.cloudShadow` of base). */
+export const CLOUD_SHADOW_UNIT = TEXTURE_UNITS.cloudShadow;
 /** Texels along each edge of the texture by default. */
 export const CLOUD_SHADOW_SIZE = 512;
 /** Edge of the texture's square by default, in cloud sizes (`CloudConfig.sizeM`): 24 × 2400 m = 57.6 km. */

@@ -16,7 +16,7 @@
 
 import { PART_FLAG, PART_ROLE } from '../../base/index.ts';
 import type { PartRole, StructurePart } from '../../base/index.ts';
-import { hashInts, unit } from '../../gen-core/index.ts';
+import { hashInts, shaderHash2U, unit } from '../../gen-core/index.ts';
 import type { Edge, StructurePlan } from '../structure/buildings.ts';
 import { INTERIOR_DIM } from '../structure/dims.ts';
 import { DOOR_KIND, GROUND_FLOOR } from '../structure/facade.ts';
@@ -36,19 +36,9 @@ const MAX_STOREY = 255;
 
 // --- Night light ----------------------------------------------------------------------------------------------------
 
-/** The GLSL `hashU` (render/glsl.ts) on 32-bit unsigned integers. */
-function hashU(x: number): number {
-  x >>>= 0;
-  x = (x ^ (x >>> 16)) >>> 0;
-  x = Math.imul(x, 0x7feb352d) >>> 0;
-  x = (x ^ (x >>> 15)) >>> 0;
-  x = Math.imul(x, 0x846ca68b) >>> 0;
-  return (x ^ (x >>> 16)) >>> 0;
-}
-/** The GLSL `hash2(ivec2(px, py), seed)`, including the float conversion of the shader. */
+/** The GLSL `hash2(ivec2(px, py), seed)` (`shaderHash2U` of gen-core), including the float conversion of the shader. */
 function hash2(px: number, py: number, seed: number): number {
-  const v = hashU((Math.imul(px >>> 0, 0x9e3779b1) ^ hashU((py + Math.imul(seed >>> 0, 0x85ebca6b)) >>> 0)) >>> 0);
-  return Math.fround(v) / 4294967296;
+  return Math.fround(shaderHash2U(px, py, seed)) / 4294967296;
 }
 /** `uint(a * b)` as the shader computes it in 32-bit floats. */
 const f32uint = (a: number, b: number): number => Math.floor(Math.fround(Math.fround(a) * b)) >>> 0;

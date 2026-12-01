@@ -21,6 +21,8 @@ export const SHADER_VARIANTS = [
   // Octahedral normals of the ground: their own colour programs, alone and with the extra channel's vertex hook.
   'planet#normals=oct16',
   'planet#normals=oct16&extra=lift',
+  // The ground's lift hook that reads the cover (liftCover): its own colour and shadow programs.
+  'planet#canopy=cover',
   // Affine placements of one registered mesh: their own colour and shadow programs.
   'endless#affine=1',
   // The props with the dither of the fade (colour and shadow programs with the band).

@@ -27,6 +27,7 @@ import type { DepthTarget, Device, InstanceBuffer, MainSamples, Mesh, Program, T
 import { UBO_BINDING } from '../gpu/index.ts';
 import { LOCAL_UP_DEFINE, LOCAL_UP_FLOATS, LOCAL_UP_GLSL, LOCAL_UP_MEMBER, LOG_DEPTH_EPILOGUE, LOG_DEPTH_PRELUDE, NOISE, PIXEL_SIZE_GLSL, frameBlockFloats, shaderHeader } from './glsl.ts';
 import type { RadialUp } from '../base/up.ts';
+import { LAYER_TEXTURE_UNITS, TEXTURE_UNITS, heldTextureUnitName } from '../base/texture-units.ts';
 import type { FrameSlotSizes, FrameSlotsGlsl } from './glsl.ts';
 import { DEPTH_FS, DEPTH_VS, SHADOW_AREAS_GLSL, SHADOW_AREAS_MAX, SHADOW_HORIZON_UNIT, shadowAreaFloats, shadowAreaMembers } from './shadow-glsl.ts';
 import { AREA_BLOCKS, AREA_REACH_BLOCKS, areaBlockRects, followFocus, ladderStep, lightFrame, newShadowArea } from './shadow-areas.ts';
@@ -38,8 +39,8 @@ import { EMISSION_GLSL, EMISSION_OFF_GLSL } from './bloom-glsl.ts';
 
 export type { InstanceBounds, PassName };
 
-/** Texture unit that holds the shadow map during the `color` and `data` passes. */
-export const SHADOW_MAP_UNIT = 0;
+/** Texture unit that holds the shadow map during the `color` and `data` passes (`TEXTURE_UNITS.shadowMap` of base). */
+export const SHADOW_MAP_UNIT = TEXTURE_UNITS.shadowMap;
 
 export interface DrawContext {
   readonly device: Device;
@@ -225,6 +226,28 @@ export interface RendererOptions {
    * `emission` include. Default off: nothing changes, not a shader nor a call to the graphics card.
    */
   bloom?: boolean | BloomOptions;
+  /**
+   * What happens when a layer leaves a held texture unit (`TEXTURE_UNITS` of base: the shadow map, the cloud shadow
+   * texture, the atmosphere's tables, the light horizon) with another texture after its `prepare` or `draw`. Default
+   * `'restore'`: the renderer binds the held texture again, so the layers after it still find it, and writes one
+   * warning per layer and unit to the console (`Renderer.heldClashes`). `'throw'`: the same, then an Error naming the
+   * layer and the unit (for development builds and checks). A layer that binds over a held unit and puts the held
+   * texture back is never reported.
+   */
+  heldUnits?: 'restore' | 'throw';
+}
+
+/** A layer that left a held texture unit with another texture (`Renderer.heldClashes`). */
+export interface HeldUnitClash {
+  /** `Layer.name`, else the layer's class name. */
+  layer: string;
+  unit: number;
+}
+
+/** The warning (or the error) for a layer that left a held unit with another texture. */
+function heldClashMessage(layer: string, unit: number): string {
+  const what = heldTextureUnitName(unit) ?? 'the texture held there';
+  return `wallhammer: layer "${layer}" left texture unit ${unit} without ${what}, which the engine holds there for every layer after it; it was bound again. Bind a layer's own textures on units ${LAYER_TEXTURE_UNITS.first}–${LAYER_TEXTURE_UNITS.last} (LAYER_TEXTURE_UNITS, layerTextureUnit of base), or bind the held texture back after the draw.`;
 }
 
 /** Axis-aligned extent of everything drawn. */
@@ -442,6 +465,10 @@ export class Renderer {
   depthNearM: number;
   /** Measuring hooks (`RenderProbe`). Null in normal use; set only while profiling and reset afterwards. */
   probe: RenderProbe | null = null;
+  /** `RendererOptions.heldUnits`; may be changed at any time. */
+  heldUnits: 'restore' | 'throw';
+  /** Every layer and held unit reported so far (`RendererOptions.heldUnits`), each once, in the order seen. */
+  readonly heldClashes: HeldUnitClash[] = [];
   /** Bloom (`RendererOptions.bloom`), or null when it is off. */
   readonly bloom: BloomPass | null = null;
 
@@ -521,6 +548,7 @@ export class Renderer {
       if (!this.bloom.halfFloat) device.setSceneFormat('rgba8');
     }
     this.depthNearM = options.depthNearM ?? 0.1;
+    this.heldUnits = options.heldUnits ?? 'restore';
     const slots = options.frameSlots ?? { afterLight: 0, afterView: 0, glsl: { afterLight: '', afterView: '' } };
     this.shadowMode = options.shadows?.mode ?? 'single';
     this.shadowReuse = options.shadows?.reuse ?? false;
@@ -1146,9 +1174,32 @@ export class Renderer {
         continue;
       }
       device.setState(base);
+      const held = device.heldIntact();
       layer.draw(ctx);
+      if (held !== 0) this.checkHeld(layer, held);
     }
     device.setState(base);
+  }
+
+  /**
+   * After a layer's `prepare` or `draw`: the held units that held their texture before the call (`before`, from
+   * `Device.heldIntact`) and do not now are reported and bound again (`heldUnits`).
+   */
+  private checkHeld(layer: Layer, before: number): void {
+    const broken = before & ~this.device.heldIntact();
+    if (broken === 0) return;
+    const name = layer.name ?? (layer as { constructor?: { name?: string } }).constructor?.name ?? 'a layer';
+    let first = '';
+    for (let unit = 0; unit < 32; unit++) {
+      if (!(broken & (1 << unit))) continue;
+      const message = heldClashMessage(name, unit);
+      first ||= message;
+      if (this.heldClashes.some((c) => c.layer === name && c.unit === unit)) continue;
+      this.heldClashes.push({ layer: name, unit });
+      if (this.heldUnits !== 'throw') console.warn(message);
+    }
+    this.device.restoreHeld(broken);
+    if (this.heldUnits === 'throw') throw new Error(first);
   }
 
   /** `drawPass` for one layer while a probe is set: may leave the layer out, reports what it counted. */
@@ -1157,7 +1208,9 @@ export class Renderer {
     const tris = stats.tris;
     const calls = stats.calls;
     this.device.setState(base);
+    const held = this.device.heldIntact();
     layer.draw(ctx);
+    if (held !== 0) this.checkHeld(layer, held);
     probe.drawn?.(layer, ctx.pass, stats.tris - tris, stats.calls - calls);
   }
 
@@ -1184,6 +1237,8 @@ export class Renderer {
     // Without a graphics context there is nothing to draw into; the frame after its restore draws everything again.
     if (device.lost) return this.lastStats;
     const t0 = performance.now();
+    // Every hold is the frame's own: the holders hold their units again in this frame.
+    device.releaseHeld();
     for (const hook of this.beforeFrame) hook(view);
     const bounds = this.bounds;
     const bg = this.background;
@@ -1289,7 +1344,12 @@ export class Renderer {
     this.frameBlock.update(f);
     // Layers draw their own targets now, with the block of this frame and before any pass has begun.
     const probe = this.probe;
-    for (const layer of this.layers) if (layer.prepare && !(probe?.draws && !probe.draws(layer, 'prepare'))) layer.prepare(device, view);
+    for (const layer of this.layers) {
+      if (!layer.prepare || (probe?.draws && !probe.draws(layer, 'prepare'))) continue;
+      const held = device.heldIntact();
+      layer.prepare(device, view);
+      if (held !== 0) this.checkHeld(layer, held);
+    }
     // A layer that filled a target changed the draw state; the clears below need the depth mask of the base state.
     device.setState(BASE_STATE);
 
@@ -1388,8 +1448,9 @@ export class Renderer {
     device.target(null);
     device.viewport(0, 0, view.width, view.height);
     device.clear(bg, true);
-    if (areaState) device.texture(SHADOW_HORIZON_UNIT, this.shadowHorizon?.texture ?? areaState.noHorizon);
-    device.texture(SHADOW_MAP_UNIT, this.shadowTarget.texture);
+    // Held for every layer of the main passes (`TEXTURE_UNITS`): a layer that leaves them is caught (`heldUnits`).
+    if (areaState) device.holdTexture(SHADOW_HORIZON_UNIT, this.shadowHorizon?.texture ?? areaState.noHorizon);
+    device.holdTexture(SHADOW_MAP_UNIT, this.shadowTarget.texture);
     if (this.mode === 'data') this.drawPass('data', view, main);
     else {
       this.drawPass('color', view, main);

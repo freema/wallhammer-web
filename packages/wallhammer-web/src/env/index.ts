@@ -51,6 +51,7 @@ export {
   CLOUD_VOLUME_TILE,
   DEFAULT_CLOUD_VOLUME_SHAPE,
   DEFAULT_CLOUD_WEATHER_RULES,
+  SCENE_DEPTH_GLSL,
   cloudVolumeBayer,
   cloudVolumeColumnDepth,
   cloudVolumeDeck,

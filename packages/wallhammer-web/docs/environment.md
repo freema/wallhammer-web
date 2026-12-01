@@ -579,7 +579,7 @@ engine.add(weather);
 
 **The scene inside the layer.** Where the main target's depth can be read (the reversed and logarithmic depth modes, or a canvas drawn with two samples), `prepare` first copies the depth the last frame drew (`Device.sceneDepth`). A ray's march ends where that scene lies along it: the last frame's depth reprojected to this frame's eye. So a mountain that reaches into the layer has the clouds in front of it and none from behind it, with no bands where the two cross, also with multisampling.
 
-**The march.** In `prepare` one full-screen draw fills a target of `quality.scale` of the screen's width and height (`rgba16f`; where float targets cannot be drawn into, `rgba8` with the colour stored as its square root). With `history` (the default) it marches one texel of every 2 × 2 block per frame, in turn (`cloudVolumeBayer`), into a target a quarter that size. Each texel:
+**The march.** In `prepare` one full-screen draw fills a target of `quality.scale` of the screen's width and height (`rgba16f`; where float targets cannot be drawn into, `rgba8` with the colour stored as its square root). With `history` (the default) it marches one texel of every 2 × 2 block per frame, in turn (`cloudVolumeBayer`), into a target a quarter that size. Each axis is rounded up on its own (`cloudVolumeTargetSize`), so on a screen of an odd width or height the target's texels per pixel differ between the axes; the march, the history and the composite map a texel to the screen with one ratio per axis. Each texel:
 
 - takes its view ray's span in the layer (`cloudVolumeSpan`), up to `maxDistanceM` (120 km), and stops at the ground sphere or plane, or at the scene;
 - puts `steps` samples along it, fewer on short spans and more on a span that runs far through the layer (toward the horizon, or with the eye inside the layer): as many as keep the farthest samples within half a cell of the shape, up to four times `steps`. Inside the layer and along long rays they crowd toward the eye. A jitter per pixel (`cloudVolumeJitter`: interleaved gradient noise, moved on by the golden ratio with every `frameIndex`, so a few frames in a row sample each pixel at evenly spread places) shifts them. Through clear air every second sample is taken, the march steps back at the first cloud, and it stops once less than 1 % of the light behind gets through;
@@ -663,6 +663,63 @@ import type { Engine, EngineView } from 'wallhammer-web/runtime';
 
 declare const engine: Engine<EngineView>;
 if (engine.cloudVolume) engine.cloudVolume.style = { edge: 6, selfShadow: 0.8, even: 0.6, lit: [1.05, 1.04, 1], shade: [1.3, 1.35, 1.75] };
+```
+
+### The clouds' light in a pass of one's own
+
+A layer of one's own that draws something lit as the clouds are (a fog bank, a cloud deck of its own, mist) takes the volume's light: `CLOUD_VOLUME_LIGHT_GLSL` (runtime) is the text the march and the cloud shell light their clouds with. Put it after `<header>`, `<lighting>` and `<atmosphere>`, each include on its own line. It reads no texture of the volume and no uniform but its own three:
+
+- `cvLightAt(rel, world)` once per pixel (or per stretch of a ray): the point relative to the centre of the sphere in render space with local up (`Renderer.upCenter()`; on a flat world any point of the same height), and the point in render space. It sets `cvL` (toward the light), `cvSun`, `cvSkyGrey`, `cvSkyBlue` and `cvGround`: the frame's sun or moon and sky, or with the atmosphere the sun through the air and the sky's light at that height.
+- `cvPhases(dir)` for the view ray `dir` (unit, render space).
+- `cvSampleLight(tau, d, h, weather, ph, cosT)` per sample: the light it scatters toward the eye per unit of its opacity, linear (sum it and pass it through `toDisplay`). `tau` is the optical depth toward the light, `d` the density 0–1, `h` the height in the layer from 0 at its base to 1 at its top, `weather` the place's cover, deck share and precipitation (0–1 each; `vec3(0.5, 0.0, 0.0)` for plain heaped cloud), `ph` from `cvPhases` and `cosT = dot(dir, cvL)`. A term of one's own (the slope of a deck's top toward the sun, a hollow) multiplies `cvSun` after `cvLightAt`, or the result.
+
+Its uniforms come from `cloudVolume.lightUniforms()` (the gain of the volume's frame, which undoes the overcast's dimming of the sun, the ambient gain and the volume's `style`), or without a volume from `cloudVolumeLightUniforms(style?, cloudCover?)` (defaults: `DEFAULT_CLOUD_VOLUME_STYLE`, no cover). With the atmosphere the program reads its tables on unit 14 (`ATMOSPHERE_TABLE_UNIT`), held there for the colour pass by the atmosphere layer; a layer that draws in its `prepare` binds them first with `AtmosphereLayer.bindTables(device)`.
+
+The scene's distance along a pixel's ray comes from `SCENE_DEPTH_GLSL` (env): `sceneDepthDistance(depth, map)`, the distance along the view of a depth value of `Device.sceneDepth()` under `map = cloudVolumeDepthMap(device.depthMode, renderer.projection.viewProj, renderer.projection.logScale)` (1e30 where nothing was drawn), the decoding of the volume's own march without the cloud model's uniforms. Divide by the cosine between the ray and the view's forward axis for the distance along the ray.
+
+<!-- check: wrap -->
+```ts
+import { SCENE_DEPTH_GLSL, cloudVolumeDepthMap } from 'wallhammer-web/env';
+import type { Material, Renderer } from 'wallhammer-web/render';
+import { CLOUD_VOLUME_LIGHT_GLSL, cloudVolumeLightUniforms } from 'wallhammer-web/runtime';
+import type { Engine, EngineView } from 'wallhammer-web/runtime';
+
+declare const engine: Engine<EngineView>;
+declare const renderer: Renderer;
+
+const BANK_FS = `#include <header>
+#include <noise>
+#include <lighting>
+#include <atmosphere>
+${CLOUD_VOLUME_LIGHT_GLSL}
+${SCENE_DEPTH_GLSL}
+uniform highp sampler2D u_scene;
+uniform vec4 u_sceneMap;
+uniform vec3 u_center;  // Renderer.upCenter()
+uniform vec3 u_eye;     // the eye in render space
+in vec3 v_dir;          // the view ray through the pixel, scaled to depth 1 along the view
+out vec4 o_color;
+void main() {
+  float along = sceneDepthDistance(texelFetch(u_scene, ivec2(gl_FragCoord.xy), 0).r, u_sceneMap);
+  float t = min(along * length(v_dir), 4000.0);
+  vec3 dir = normalize(v_dir);
+  vec3 p = u_eye + dir * (0.5 * t);
+  cvLightAt(p - u_center, p);
+  float tau = 2.0;  // the bank's optical depth toward the light at p, from one's own field
+  vec3 light = cvSampleLight(tau, 0.6, 0.5, vec3(0.5, 0.0, 0.0), cvPhases(dir), dot(dir, cvL));
+  float alpha = 1.0 - exp(-0.0004 * t);
+  o_color = vec4(toDisplay(light) * alpha, alpha);
+}`;
+
+// In the layer's draw, with the material's colour program in use:
+declare const bank: Material;
+const program = bank.program('color')!;
+const p = renderer.projection;
+const map = cloudVolumeDepthMap(renderer.device.depthMode, p.viewProj, p.logScale);
+const light = engine.cloudVolume ? engine.cloudVolume.lightUniforms() : cloudVolumeLightUniforms();
+for (const name in light) program.set(name, light[name]!);
+program.set('u_sceneMap', { vec4: map });
+void BANK_FS;
 ```
 
 ## Fog

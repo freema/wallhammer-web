@@ -170,8 +170,8 @@ export class CloudShadowLayer implements Layer {
       this.sinceDraw = 0;
       this.draws++;
     }
-    // On its unit for every layer of the frame; the unit selected afterwards is a spare one.
-    device.texture(CLOUD_SHADOW_UNIT, this.texture);
+    // Held on its unit for every layer of the frame (`Device.holdTexture`); the unit selected afterwards is a spare one.
+    device.holdTexture(CLOUD_SHADOW_UNIT, this.texture);
     device.texture(CLOUD_SHADOW_UNIT + 1, null);
   }
 

@@ -403,6 +403,23 @@ export function cloudVolumeDepthDistance(depth: number, map: readonly [number, n
 }
 
 /**
+ * GLSL of the decoding alone (needs nothing before it): `float sceneDepthDistance(float depth, vec4 map)`, the distance
+ * along the view (metres, the eye's forward axis) of a value of the main target's depth (`Device.sceneDepth()`, read
+ * with `texelFetch` or `texture`), under `map = cloudVolumeDepthMap(device.depthMode, renderer.projection.viewProj,
+ * renderer.projection.logScale)` as a `vec4` uniform; 1e30 where nothing was drawn (the clear depth) or `map.x` is 0.
+ * The same arithmetic as `cloudVolumeDepthDistance` of `CLOUD_VOLUME_GLSL` and on the CPU, for a pass of one's own
+ * that needs the scene's distance without the cloud model's uniforms.
+ */
+export const SCENE_DEPTH_GLSL = /* glsl */ `
+float sceneDepthDistance(float depth, vec4 map) {
+  if (map.x > 2.5) return depth >= 0.999999 ? 1e30 : exp2(depth / map.w) - 1.0;
+  if (map.x < 0.5 || (map.x < 1.5 ? depth <= 0.0 : depth >= 0.9999999)) return 1e30;
+  float ndc = map.x > 1.5 ? depth * 2.0 - 1.0 : depth;
+  return map.z / (ndc - map.y) * map.w;
+}
+`;
+
+/**
  * Whether the history of the last frame still fits the view: not after a cut (the view turned by more than 30°,
  * `turnCos` the cosine of the turn) or a jump (the eye moved by more than a quarter of its distance to the layer,
  * `layerDistanceM`, 0 inside it, and by at least 100 m).

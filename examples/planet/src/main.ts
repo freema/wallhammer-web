@@ -25,7 +25,8 @@
 //   split=shorter cuts every quad of the surface along its diagonal whose ends differ less in height (default: one
 //   fixed diagonal; the view `split-crest` shows the difference best); extra=slope carries the slope in the surface's
 //   extra channel and tints steep ground by it, extra=lift also raises the cliffs by the ground's vertex hook
-//   (world.ts, `PlanetCellOptions`; shaders.ts). grid=1 declares the surface's and the water's indices as grids, so the
+//   (world.ts, `PlanetCellOptions`; shaders.ts). canopy=cover lifts the canopy of a wood by the cover the ground's
+//   lift hook reads (a sparse wood lower, a dense one higher, in the colour and the shadow pass; shaders.ts). grid=1 declares the surface's and the water's indices as grids, so the
 //   cells travel in format 3 of the cell file (the same meshes); normals=oct16 stores the surface's normals as
 //   octahedral codes, 4 bytes a vertex fewer, read by the ground's oct16 shaders. The numbers of both are printed by
 //   the example's verify script. patches=1 adds the stone fields (world.ts `PATCH_RULES`): flat stones close together
@@ -308,7 +309,7 @@ const provider: CellProvider = stripOn
 // headless check of the flight (flight-check.ts) runs on the same configuration.
 const streaming = flightStreaming(Math.max(64, Math.round(num('cells', SELECTION.maxCells))));
 const config: StreamingConfig = { ...streaming, screenError: { ...streaming.screenError!, maxErrorPx: Math.max(0.25, num('px', SELECTION.maxErrorPx)) } };
-const [terrain, object, tree, water] = [terrainMaterial(cellOptions.extra, cellOptions.normals), OBJECT_MATERIAL, TREE_MATERIAL, WATER_MATERIAL].map((m) => renderer.material(m)) as [Material, Material, Material, Material];
+const [terrain, object, tree, water] = [terrainMaterial(cellOptions.extra, cellOptions.normals, q.get('canopy') === 'cover'), OBJECT_MATERIAL, TREE_MATERIAL, WATER_MATERIAL].map((m) => renderer.material(m)) as [Material, Material, Material, Material];
 /** Where a tree changes to its coarse mesh: at 700 m a crown is 10 to 15 pixels wide on a screen 900 pixels high. */
 const TREE_FINE_M = 700;
 /** The thinned trees of level 7 reach about 5 km from the eye (world.ts, `THIN_RANK`). */

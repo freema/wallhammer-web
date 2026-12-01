@@ -9,6 +9,8 @@
 // precision and this file in double, so a texel can differ by one step of 8 bits where its value lies on a rounding
 // boundary. Nothing else differs.
 
+import { shaderHash3U, shaderHashU } from '../gen-core/index.ts';
+
 /** One octave set of a tileable noise: cells across the volume of the first octave, then doubled per octave. */
 export interface NoiseVolumeRecipe {
   /** Texels along each edge (a power of two). */
@@ -49,22 +51,12 @@ export const PERLIN_GRADIENTS: readonly (readonly [number, number, number])[] = 
   [0, 1, 1], [0, -1, 1], [0, 1, -1], [0, -1, -1],
 ];
 
-// --- The shader's integer hash (`hashU` of the include `noise`), repeated -------------------------------------------
+// --- The shader's integer hash (`hashU` and `hash3` of the include `noise`): gen-core's shader-noise.ts ---------------
 
-function hashU(x: number): number {
-  x = (x ^ (x >>> 16)) >>> 0;
-  x = Math.imul(x, 0x7feb352d) >>> 0;
-  x = (x ^ (x >>> 15)) >>> 0;
-  x = Math.imul(x, 0x846ca68b) >>> 0;
-  return (x ^ (x >>> 16)) >>> 0;
-}
+const hashU = shaderHashU;
 
 /** The hash word of one lattice cell (as `hash3` of the include `noise`, before it is turned into a float). */
-function cellHash(x: number, y: number, z: number, seed: number): number {
-  const hz = hashU(((z >>> 0) + seed) >>> 0);
-  const hy = hashU((Math.imul(y >>> 0, 0xc2b2ae35) ^ hz) >>> 0);
-  return hashU((Math.imul(x >>> 0, 0x9e3779b1) ^ hy) >>> 0);
-}
+const cellHash = shaderHash3U;
 
 /** Seed of octave `k` of a volume made from `seed`. */
 export function octaveSeed(seed: number, k: number): number {

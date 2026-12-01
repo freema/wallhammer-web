@@ -25,6 +25,7 @@ export type { CellDetail, InstanceCellGroup, InstanceCellLayerOptions } from './
 export type {
   DrawContext,
   FrameStats,
+  HeldUnitClash,
   InstanceBatch,
   InstanceBounds,
   InstancedLayerOptions,

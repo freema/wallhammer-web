@@ -7,7 +7,7 @@ import { sphereGroundDepthVs, sphereGroundVs } from '../../packages/wallhammer-w
 import { cubeDirection, cubeGrid, cubeNeighbour } from '../../packages/wallhammer-web/src/gen-core/cube-sphere.ts';
 import { hashInts, unit } from '../../packages/wallhammer-web/src/gen-core/hash.ts';
 import { valueNoise3 } from '../../packages/wallhammer-web/src/gen-core/noise.ts';
-import { SPHERE_PATCH_COVER_EXTRA_LAYOUT, SPHERE_PATCH_COVER_LAYOUT, spherePatchMesh, spherePatchRadius, spherePatchSplitsAD } from '../../packages/wallhammer-web/src/gen-core/sphere-patch.ts';
+import { SPHERE_PATCH_COVER_EXTRA_LAYOUT, SPHERE_PATCH_COVER_LAYOUT, quadValue, quadWeights, spherePatchMesh, spherePatchRadius, spherePatchSplitsAD } from '../../packages/wallhammer-web/src/gen-core/sphere-patch.ts';
 import { sphereStripSurface } from '../../packages/wallhammer-web/src/gen-core/strip-surface.ts';
 import type { SpherePatch, SpherePatchOptions } from '../../packages/wallhammer-web/src/gen-core/sphere-patch.ts';
 
@@ -332,5 +332,124 @@ export const SPHERE_PATCH_CASES: [string, () => Result][] = [
       if (!t.includes(hook)) problems.push('the hook is not pasted');
     }
     return { ok: problems.length === 0, detail: problems.length ? problems.join('; ') : 'off = unchanged text; extra hands on v_extra; the hook moves the vertex in both passes before the lift' };
+  }],
+  ['sphere-quad-weights', () => {
+    // `quadWeights`: the corner weights of a patch quad on the mesh's own triangle, with the arithmetic pinned.
+    const problems: string[] = [];
+    const w = (ad: boolean, u: number, v: number): number[] => [...quadWeights(ad, u, v)];
+    const same = (a: readonly number[], b: readonly number[]): boolean => a.length === b.length && a.every((x, k) => Object.is(x, b[k]));
+    // Pinned: corners, the middle, the ties on each diagonal, both triangles of both cuts (the exact numbers).
+    const pins: [boolean, number, number, number[]][] = [
+      [false, 0, 0, [1, 0, 0, 0]],
+      [false, 1, 0, [0, 1, 0, 0]],
+      [false, 0, 1, [0, 0, 1, 0]],
+      [false, 1, 1, [0, 0, 0, 1]],
+      [false, 0.25, 0.5, [1 - 0.25 - 0.5, 0.25, 0.5, 0]],
+      [false, 0.75, 0.5, [0, 1 - 0.5, 1 - 0.75, 0.75 + 0.5 - 1]],
+      [false, 0.5, 0.5, [1 - 0.5 - 0.5, 0.5, 0.5, 0]],
+      [true, 0, 0, [1, 0, 0, 0]],
+      [true, 1, 1, [0, 0, 0, 1]],
+      [true, 0.75, 0.25, [1 - 0.75, 0.75 - 0.25, 0, 0.25]],
+      [true, 0.25, 0.75, [1 - 0.75, 0, 0.75 - 0.25, 0.25]],
+      [true, 0.5, 0.5, [1 - 0.5, 0.5 - 0.5, 0, 0.5]],
+      [true, 0.1, 0.7, [1 - 0.7, 0, 0.7 - 0.1, 0.1]],
+    ];
+    for (const [ad, u, v, want] of pins) if (!same(w(ad, u, v), want)) problems.push(`${ad ? 'a–d' : 'b–c'} (${u}, ${v}): ${w(ad, u, v).join(', ')}, wanted ${want.join(', ')}`);
+    // Written into a buffer the caller gives (an array or a typed array), returned as it.
+    const buf = new Float64Array(4);
+    if (quadWeights(true, 0.3, 0.1, buf) !== buf || buf[1] !== 0.3 - 0.1) problems.push('the weights are not written into the given buffer');
+    // Over a fine grid of the quad: each weight in 0–1, the sum 1, the weights reproduce the point, continuous across the
+    // diagonal, and quadValue sums them left to right.
+    let worstSum = 0;
+    let worstPos = 0;
+    for (const ad of [false, true]) {
+      for (let a = 0; a <= 64; a++) {
+        for (let b = 0; b <= 64; b++) {
+          const u = a / 64;
+          const v = b / 64;
+          const k = w(ad, u, v);
+          if (k.some((x) => x < -1e-15 || x > 1 + 1e-15)) problems.push(`${ad} (${u}, ${v}): a weight outside 0–1`);
+          worstSum = Math.max(worstSum, Math.abs(k[0]! + k[1]! + k[2]! + k[3]! - 1));
+          worstPos = Math.max(worstPos, Math.abs(k[1]! + k[3]! - u), Math.abs(k[2]! + k[3]! - v));
+          const val = quadValue(ad, u, v, 3, -5, 7, 11);
+          if (!Object.is(val, k[0]! * 3 + k[1]! * -5 + k[2]! * 7 + k[3]! * 11)) problems.push('quadValue is not the weights summed left to right');
+        }
+      }
+      for (const t of [0.1, 0.5, 0.9]) {
+        const e = 1e-12;
+        const [p, q] = ad ? [w(ad, t + e, t), w(ad, t, t + e)] : [w(ad, t - e, 1 - t), w(ad, t + e, 1 - t)];
+        if (p.some((x, i) => Math.abs(x - q[i]!) > 1e-9)) problems.push(`${ad ? 'a–d' : 'b–c'}: a jump across the diagonal at ${t}`);
+      }
+    }
+    if (worstSum > 1e-15 || worstPos > 1e-15) problems.push(`sum off by ${worstSum}, point off by ${worstPos}`);
+    // The mesh's own triangles: in a patch cut by 'shorter', every quad's two triangles (read from its indices) are the
+    // ones quadWeights picks, a point of the quad weighted only by the corners of the triangle that holds it.
+    const p = spherePatchMesh(at(2, 6, 13, 40, { split: 'shorter' }));
+    const n = Q + 1;
+    const idx = p.mesh.indices!;
+    let quadsAD = 0;
+    const letters = (vtx: number, base: number): string => ({ [base]: 'a', [base + 1]: 'b', [base + n]: 'c', [base + n + 1]: 'd' } as Record<number, string>)[vtx] ?? '?';
+    for (let j = 0; j < Q; j++) {
+      for (let i = 0; i < Q; i++) {
+        const q = j * Q + i;
+        const base = j * n + i;
+        const t1 = [idx[q * 6]!, idx[q * 6 + 1]!, idx[q * 6 + 2]!].map((x) => letters(x, base)).join('');
+        const t2 = [idx[q * 6 + 3]!, idx[q * 6 + 4]!, idx[q * 6 + 5]!].map((x) => letters(x, base)).join('');
+        const ad = t1 === 'abd';
+        if (ad) quadsAD++;
+        if (ad ? t2 !== 'adc' : t1 !== 'abc' || t2 !== 'bdc') problems.push(`quad ${i}, ${j}: triangles ${t1} ${t2}`);
+        for (const [u, v] of [[0.8, 0.15], [0.15, 0.8], [0.3, 0.3], [0.7, 0.6]] as const) {
+          const k = w(ad, u, v);
+          const used = 'abcd'.split('').filter((_, c) => k[c]! > 0).join('');
+          // The triangle holding (u, v) on the grid.
+          const holds = ad ? (u >= v ? 'abd' : 'adc') : u + v <= 1 ? 'abc' : 'bdc';
+          if ([...used].some((c) => !holds.includes(c)) || ![t1, t2].includes(holds)) problems.push(`quad ${i}, ${j} (${u}, ${v}): weights on ${used}, triangle ${holds}, mesh ${t1} ${t2}`);
+        }
+      }
+    }
+    if (quadsAD === 0 || quadsAD === Q * Q) problems.push(`the patch has ${quadsAD} of ${Q * Q} quads cut a–d (needs both cuts)`);
+    return { ok: problems.length === 0, detail: problems.length ? problems.slice(0, 5).join('; ') : `${pins.length} pinned weights (corners, ties on the diagonals, both triangles of both cuts) bit for bit; 0–1, sum 1 and the point itself within 1e-15 over 65 × 65 points; continuous across the diagonals; quadValue sums left to right; the mesh's triangles in all ${Q * Q} quads (${quadsAD} cut a–d) are those the weights use` };
+  }],
+  ['sphere-ground-lift-cover', () => {
+    // `liftCover`: the lift's hook takes the vertex's blended cover as a fourth argument, the same vector in both passes.
+    const base = { thinRank: [0.12, 0.25, 0.5, 1], thinFrom: [0.75, 0.6, 0.55, 0.5], lift: 'float coverLift(float a, float b, float c, vec4 cover) { return cover.g; }' };
+    const hook = 'vec3 groundVertex(vec3 p, vec4 extra) { return p + localUp(p) * extra.g; }';
+    const problems: string[] = [];
+    const clean = (t: string): string => t.replace(/\/\/[^\n]*/g, '');
+    const plain = [sphereGroundVs(base), sphereGroundDepthVs(base)];
+    const off = [sphereGroundVs({ ...base, liftCover: false }), sphereGroundDepthVs({ ...base, liftCover: false })];
+    if (off[0] !== plain[0] || off[1] !== plain[1]) problems.push('liftCover: false changes the programs');
+    for (const t of plain) if (/coverLift\([^;]*,\s*cover\)/.test(clean(t))) problems.push('without liftCover the lift is called with the cover');
+    for (const extra of [undefined, { vertex: hook }]) {
+      for (const waterline of [false, true]) {
+        const o = { ...base, liftCover: true, ...(extra ? { extra } : {}) };
+        const passes: [string, string][] = [
+          ['colour', sphereGroundVs({ ...o, waterline })],
+          ['shadow', sphereGroundDepthVs(o)],
+        ];
+        const covers: string[] = [];
+        for (const [name, text] of passes) {
+          const main = clean(text.slice(text.indexOf('void main()')));
+          const calls = main.match(/coverLift\(/g)?.length ?? 0;
+          if (calls !== 1) problems.push(`${name}: coverLift called ${calls} times`);
+          const call = main.indexOf('coverLift(');
+          const args = main.slice(call, main.indexOf(';', call));
+          if (!/,\s*cover\)/.test(args)) problems.push(`${name}: the lift is called without the cover (${args})`);
+          // The cover: the blend of the two levels' attributes with the blend factor of the vertex, before the call.
+          const decl = main.indexOf('vec4 cover = mix(a_cover, a_coarseCover, m);');
+          const morph = main.indexOf('float m = spherePatchMorph(p);');
+          if (!(morph >= 0 && morph < decl && decl < call)) problems.push(`${name}: the cover is not mix(a_cover, a_coarseCover, m) between the blend factor and the call`);
+          covers.push(main.slice(decl, main.indexOf(';', decl)));
+          if (extra) {
+            const moved = main.indexOf('p = groundVertex(p, extra);');
+            if (!(moved >= 0 && moved < call)) problems.push(`${name}: the vertex hook does not move the point before the lift`);
+          }
+          // The share of the lift reads the same cover.
+          if (!/coverLiftShare\(cover\.a\)/.test(main)) problems.push(`${name}: coverLiftShare does not read cover.a`);
+        }
+        if (covers[0] !== covers[1]) problems.push(`the passes blend the cover differently: ${covers.join(' | ')}`);
+      }
+    }
+    return { ok: problems.length === 0, detail: problems.length ? problems.join('; ') : 'liftCover: one coverLift(mark, share, ground, cover) in each pass, cover = mix(a_cover, a_coarseCover, m) after the blend factor (and after the vertex hook) in both, coverLiftShare(cover.a); off (or unset) = the three-argument call, text unchanged' };
   }],
 ];

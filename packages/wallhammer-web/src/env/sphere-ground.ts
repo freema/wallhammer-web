@@ -2,8 +2,8 @@
 // `SPHERE_PATCH_COVER_ATTRIBS` of gen-core): the vertex shader of the colour pass and of the shadow pass, the share
 // of the far look by level (`sphereCoverThinGlsl`), and the parts that find where the ground goes under a level.
 //
-// The content keeps its look: the vertex shader calls four functions the caller defines (the `lift` block), and the
-// fragment shader is the caller's own, reading the varyings documented on `sphereGroundVs`. With `extra` the vertex
+// The content keeps its look: the vertex shader calls four functions the caller defines (the `lift` block; with
+// `liftCover` the lift also reads the vertex's blended cover), and the fragment shader is the caller's own, reading the varyings documented on `sphereGroundVs`. With `extra` the vertex
 // shaders also read the patch's extra channel (`extraAt` of gen-core), hand it on as `v_extra` and may move the vertex
 // by a hook of the caller's (`groundVertex`), the same in the colour and the shadow pass.
 //
@@ -75,12 +75,21 @@ export interface SphereGroundOptions {
   thinFrom: readonly number[];
   /**
    * GLSL defining the hooks of the cover's lift: `float coverLift(float mark, float share, float ground)` (metres the
-   * cover lifts the surface, from the colour's alpha, the share of the far look and the ground's height),
+   * cover lifts the surface, from the colour's alpha, the share of the far look and the ground's height; with
+   * `liftCover` a fourth argument, the blended cover),
    * `float coverLiftShare(float hidden)` (the share of that lift where the cover hides `hidden` of the ground),
    * `float coverElevation(vec3 p, vec3 n)` (sine of the view's angle above the ground) and
    * `vec3 coverShade(float sinE)` (the factor on the cover's colour at that angle). It may read the thin functions.
    */
   lift: string;
+  /**
+   * The lift's hook also takes the vertex's cover: `float coverLift(float mark, float share, float ground, vec4 cover)`,
+   * `cover` the cover blended between levels as `v_cover` is made from it (`mix(a_cover, a_coarseCover, m)`, 0–1 per
+   * byte: rgb what stands on the surface looks like from afar, a the share it hides). Both passes compute it alike, so
+   * the shadow follows the lifted surface. Default false: the three-argument hook, and both programs unchanged byte
+   * for byte. Give both shaders the same value.
+   */
+  liftCover?: boolean;
   /**
    * The patch's extra channel (made with `extraAt`; the material binds `SPHERE_PATCH_COVER_EXTRA_ATTRIBS`, or
    * `SPHERE_PATCH_EXTRA_ATTRIBS` for a patch without `coverAt`). Default: none, and both programs are unchanged byte
@@ -157,7 +166,7 @@ ${x.main}  vec4 cover = mix(a_cover, a_coarseCover, m);
   v_color = mix(a_color, a_coarseColor, m);
 ${w ? '  float landFine = 1.0 - step(0.5, a_color.a);\n  float landCoarse = 1.0 - step(0.5, a_coarseColor.a);\n  v_landMark = mix(vec2(landFine, landFine * a_color.a), vec2(landCoarse, landCoarse * a_coarseColor.a), m);\n' : ''}  float share = coverShareAt(p);
   float ground = localHeight(p);
-  float whole = coverLift(v_color.a, share, ground);
+  float whole = coverLift(v_color.a, share, ground${o.liftCover === true ? ', cover' : ''});
   p += localUp(p) * (whole * coverLiftShare(cover.a));
   v_world = p;
   v_air = atmosphereAir(p, v_airThrough);
@@ -218,7 +227,12 @@ void main() {
   float m = spherePatchMorph(p);
   p += localUp(p) * (a_coarseShift * m);
 ${x.main}  // The cover casts its shadow as the colour pass lifts it.
-  float lift = coverLift(mix(a_color.a, a_coarseColor.a, m), coverShareAt(p), localHeight(p)) * coverLiftShare(mix(a_cover.a, a_coarseCover.a, m));
+${
+    o.liftCover === true
+      ? `  vec4 cover = mix(a_cover, a_coarseCover, m);
+  float lift = coverLift(mix(a_color.a, a_coarseColor.a, m), coverShareAt(p), localHeight(p), cover) * coverLiftShare(cover.a);`
+      : '  float lift = coverLift(mix(a_color.a, a_coarseColor.a, m), coverShareAt(p), localHeight(p)) * coverLiftShare(mix(a_cover.a, a_coarseCover.a, m));'
+  }
   p += localUp(p) * lift;
   gl_Position = u_lightRender * vec4(p, 1.0);
 }`;

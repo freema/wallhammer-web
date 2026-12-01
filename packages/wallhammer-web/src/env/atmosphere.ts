@@ -26,6 +26,7 @@ import { smoothstep } from '../base/math.ts';
 import type { RGB, Vec3 } from '../base/math.ts';
 import type { TextureData } from '../base/data.ts';
 import type { EnvSlot, FrameEnvironment } from '../base/env-slot.ts';
+import { TEXTURE_UNITS } from '../base/texture-units.ts';
 
 /** What the air is made of. Fixed when the slot is created: the tables are computed from it. */
 export interface AtmosphereMedium {
@@ -203,8 +204,8 @@ export function atmosphereFor(radiusM: number, heightM: number): AtmosphereMediu
 
 // --- Tables ----------------------------------------------------------------------------------------------------------
 
-/** Texture unit the atmosphere layer keeps the tables on during the colour pass (sampler `u_atmTables`). */
-export const ATMOSPHERE_TABLE_UNIT = 14;
+/** Texture unit the atmosphere layer keeps the tables on during the colour pass (sampler `u_atmTables`; `TEXTURE_UNITS.atmosphereTables` of base). */
+export const ATMOSPHERE_TABLE_UNIT = TEXTURE_UNITS.atmosphereTables;
 
 /** Where each table lies in the texture, in texels: x, y, width, height. */
 export const ATMOSPHERE_TABLE_LAYOUT = {

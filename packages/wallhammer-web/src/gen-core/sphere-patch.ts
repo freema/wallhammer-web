@@ -151,6 +151,61 @@ export function spherePatchSplitsAD(split: SpherePatchSplit, ra: number, rb: num
   return split === 'shorter' && Math.abs(ra - rd) < Math.abs(rb - rc);
 }
 
+/**
+ * The weights of the corners of a patch quad at a point of it, on the triangle of the mesh that holds the point:
+ * `out[0..3]` for a (i, j), b (i + 1, j), c (i, j + 1), d (i + 1, j + 1), the corner order of `spherePatchSplitsAD`.
+ * `u` runs from a to b and `v` from a to c, both 0–1 in the quad's grid coordinates (not in metres). `ad`: the quad is
+ * cut along a–d (`spherePatchSplitsAD` with the corners' distances from the centre, as the mesh decides; false for
+ * the fixed diagonal b–c). The triangles are the mesh's: cut b–c, (a, b, c) where u + v ≤ 1 and (b, d, c) beyond; cut
+ * a–d, (a, b, d) where u ≥ v and (a, d, c) beyond. A point on the diagonal belongs to the first, and both triangles
+ * give it the same weights. The arithmetic, in this order: cut a–d and u ≥ v: 1 − u, u − v, 0, v; cut a–d and u < v:
+ * 1 − v, 0, v − u, u; cut b–c and u + v ≤ 1: 1 − u − v, u, v, 0; else 0, 1 − v, 1 − u, u + v − 1. A caller that
+ * repeats these numbers (a walker's ground, a strip laid on the drawn surface, a check of the mesh) gets the same bits.
+ * This interpolates over the quad's grid; `spherePatchRadius` instead meets the flat triangle along a line from the
+ * centre, a different number off the grid's vertices.
+ */
+export function quadWeights<T extends { [k: number]: number }>(ad: boolean, u: number, v: number, out: T): T;
+export function quadWeights(ad: boolean, u: number, v: number): [number, number, number, number];
+export function quadWeights(ad: boolean, u: number, v: number, out: { [k: number]: number } = [0, 0, 0, 0]): { [k: number]: number } {
+  if (ad) {
+    if (u >= v) {
+      out[0] = 1 - u;
+      out[1] = u - v;
+      out[2] = 0;
+      out[3] = v;
+    } else {
+      out[0] = 1 - v;
+      out[1] = 0;
+      out[2] = v - u;
+      out[3] = u;
+    }
+  } else if (u + v <= 1) {
+    out[0] = 1 - u - v;
+    out[1] = u;
+    out[2] = v;
+    out[3] = 0;
+  } else {
+    out[0] = 0;
+    out[1] = 1 - v;
+    out[2] = 1 - u;
+    out[3] = u + v - 1;
+  }
+  return out;
+}
+
+/** Scratch of `quadValue`. */
+const QUAD_W = [0, 0, 0, 0];
+
+/**
+ * A value of the corners a, b, c, d (heights, a channel) interpolated over the quad's drawn triangle at (u, v):
+ * `w0 · a + w1 · b + w2 · c + w3 · d` with the weights of `quadWeights`, summed left to right (every term, also those
+ * of weight 0). Allocates nothing.
+ */
+export function quadValue(ad: boolean, u: number, v: number, a: number, b: number, c: number, d: number): number {
+  const w = quadWeights(ad, u, v, QUAD_W);
+  return w[0]! * a + w[1]! * b + w[2]! * c + w[3]! * d;
+}
+
 export interface SpherePatchOptions {
   /** Radius of the base sphere in metres. */
   radiusM: number;

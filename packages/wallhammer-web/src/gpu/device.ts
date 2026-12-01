@@ -21,6 +21,7 @@ import { texelBytes } from '../base/data.ts';
 import type { InstanceData, MeshData, ScalarType, TextureData, TextureFormat, TextureSampling, VertexLayout } from '../base/data.ts';
 import type { BlendFactor, BlendSpec, CullMode, DrawState, Uniforms } from '../base/material.ts';
 import type { DepthMode } from '../base/view.ts';
+import { TEXTURE_UNITS } from '../base/texture-units.ts';
 import type { GL, GpuBuffer, MainSamples, Mesh, Texture } from './gl.ts';
 import { Program, bindAttribs, createBuffer, createTexture, drawMesh, forgetContextExtensions, rendererName, tryCreateTexture } from './gl.ts';
 import type { AttribSpec } from './gl.ts';
@@ -366,6 +367,9 @@ export interface PresentPass {
 /** Samples per pixel of the offscreen main target (what a canvas with antialiasing usually has). */
 const SCENE_SAMPLES = 4;
 
+/** A unit's binding the device did not follow (after a context was made again). */
+const UNKNOWN_BINDING: unique symbol = Symbol('unknown binding');
+
 export class Device {
   private readonly gl: GL;
   readonly name: string;
@@ -437,6 +441,17 @@ export class Device {
   private readonly bakeOf = new Map<Texture, BakeRecipe>();
   /** The handle a caller holds → the texture that stands behind it now (only once the two differ). */
   private readonly liveTexture = new Map<Texture, WebGLTexture | null>();
+  /**
+   * What each texture unit holds as far as the device knows, three entries per unit (2D, 3D, cube): a texture, null
+   * (nothing), or `UNKNOWN_BINDING` after a context was made again. For the held units (`holdTexture`); nothing reads
+   * it to skip a bind.
+   */
+  private readonly unitBinds: (WebGLTexture | null | typeof UNKNOWN_BINDING)[] = [];
+  /** The unit `activeTexture` selected last (a fresh context selects unit 0). */
+  private activeUnit = 0;
+  /** The units held for the frame (`holdTexture`), and per unit the 2D texture held there. */
+  private readonly heldList: number[] = [];
+  private readonly heldTexture: (WebGLTexture | null)[] = [];
   private readonly restoredListeners: (() => void)[] = [];
   private loseExt: LoseContext | null = null;
 
@@ -656,6 +671,7 @@ export class Device {
         : tryCreateTexture(gl, { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, width, height });
     if (!resolved) return undo('Cannot create the resolve texture');
     gl.bindTexture(gl.TEXTURE_2D, null);
+    this.noteBind(0, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, resolveFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, resolved, 0);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return undo('The resolve target is incomplete');
@@ -694,10 +710,12 @@ export class Device {
     gl.deleteRenderbuffer(s.color);
     gl.deleteRenderbuffer(s.depth);
     gl.deleteTexture(s.resolved);
+    this.textureGone(s.resolved);
     this.untrack(s);
     if (s.depthCopy) {
       gl.deleteFramebuffer(s.depthCopy.fbo);
       gl.deleteTexture(s.depthCopy.texture);
+      this.textureGone(s.depthCopy.texture);
       this.untrack(s.depthCopy);
     }
     this.scene = null;
@@ -719,6 +737,7 @@ export class Device {
     if (!s.depthCopy) {
       const texture = createTexture(gl, { internalFormat: gl.DEPTH_COMPONENT32F, format: gl.DEPTH_COMPONENT, type: gl.FLOAT, width: s.width, height: s.height });
       gl.bindTexture(gl.TEXTURE_2D, null);
+      this.noteBind(0, null);
       const fbo = gl.createFramebuffer();
       if (!fbo) throw new Error('Cannot create the depth copy');
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -873,6 +892,12 @@ export class Device {
     }
     this.boundFbo = null;
     this.current = null;
+    // A fresh context selects unit 0; what the objects made again below leave bound is not followed: every unit is
+    // unknown and every hold forgotten, until the holders hold their units again.
+    this.activeUnit = 0;
+    this.unitBinds.fill(UNKNOWN_BINDING);
+    for (let i = this.unitBinds.length; i < 96; i++) this.unitBinds[i] = UNKNOWN_BINDING;
+    this.heldList.length = 0;
     this.samplersSet = new WeakSet<Program>();
     this.clip = this.depth === 'reversed' ? (gl.getExtension('EXT_clip_control') as ClipControl | null) : null;
     // A fresh context has the standard convention; the next `target` call switches to the depth mode's own.
@@ -1040,6 +1065,7 @@ export class Device {
       magFilter: gl.LINEAR,
       ...(repeat ? { wrap: gl.REPEAT } : {}),
     });
+    this.noteBind(0, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
     const fbo = gl.createFramebuffer();
@@ -1081,12 +1107,14 @@ export class Device {
       const t = tryCreateTexture(gl, { ...f, width, height, minFilter: gl.LINEAR, magFilter: gl.LINEAR });
       if (!t) {
         gl.bindTexture(gl.TEXTURE_2D, null);
+        this.noteBind(0, null);
         for (const made of textures) gl.deleteTexture(made);
         return null;
       }
       textures.push(t);
     }
     gl.bindTexture(gl.TEXTURE_2D, null);
+    this.noteBind(0, null);
     const fbo = gl.createFramebuffer();
     if (!fbo) {
       for (const t of textures) gl.deleteTexture(t);
@@ -1109,7 +1137,11 @@ export class Device {
     if (!this.colorTargets.delete(impl)) return;
     this.untrack(impl);
     if (impl.fbo) this.gl.deleteFramebuffer(impl.fbo);
-    for (const tex of impl.textures) if (tex) this.gl.deleteTexture(tex);
+    for (const tex of impl.textures) {
+      if (!tex) continue;
+      this.gl.deleteTexture(tex);
+      this.textureGone(tex);
+    }
     (impl as { fbo: WebGLFramebuffer | null }).fbo = null;
   }
 
@@ -1171,7 +1203,10 @@ export class Device {
     if (!this.layeredTargets.delete(impl)) return;
     this.untrack(impl);
     if (impl.fbo) this.gl.deleteFramebuffer(impl.fbo);
-    if (impl.texture) this.gl.deleteTexture(impl.texture);
+    if (impl.texture) {
+      this.gl.deleteTexture(impl.texture);
+      this.textureGone(impl.texture);
+    }
     impl.fbo = null;
   }
 
@@ -1201,6 +1236,7 @@ export class Device {
     gl.texParameteri(kind, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(kind, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.bindTexture(kind, null);
+    this.noteBind(cube ? 2 : 1, null);
     const fbo = gl.createFramebuffer();
     if (!fbo) throw new Error('Cannot create a layered target');
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -1249,14 +1285,18 @@ export class Device {
   volumeTexture(unit: number, t: VolumeTarget | null): void {
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE0 + unit);
+    this.activeUnit = unit;
     gl.bindTexture(gl.TEXTURE_3D, t ? t.texture : null);
+    this.noteBind(1, t ? t.texture : null);
   }
 
   /** Binds a cube target's texture to a texture unit (null unbinds the unit's cube map); see `volumeTexture`. */
   cubeTexture(unit: number, t: CubeTarget | null): void {
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE0 + unit);
+    this.activeUnit = unit;
     gl.bindTexture(gl.TEXTURE_CUBE_MAP, t ? t.texture : null);
+    this.noteBind(2, t ? t.texture : null);
   }
 
   /** A 1 × 1 RGBA8 texture. */
@@ -1273,13 +1313,19 @@ export class Device {
    * context is lost the caller gets a handle with nothing behind it yet.
    */
   private newTexture(make: () => WebGLTexture): Texture {
-    if (!this.retainUploads) return make();
+    if (!this.retainUploads) return this.landed(make());
     let t: Texture;
     if (this.gl.isContextLost()) {
       t = {} as Texture;
       this.liveTexture.set(t, null);
-    } else t = make();
+    } else t = this.landed(make());
     this.textureRecipes.set(t, make);
+    return t;
+  }
+
+  /** A texture just made by `createTexture` of gl.ts, which leaves it bound on the selected unit. */
+  private landed(t: WebGLTexture): WebGLTexture {
+    this.noteBind(0, t);
     return t;
   }
 
@@ -1347,15 +1393,90 @@ export class Device {
   texture(unit: number, tex: Texture | null): void {
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE0 + unit);
+    this.activeUnit = unit;
     // After a context loss a handle may stand for a texture made again (`retainUploads`).
     if (tex && this.liveTexture.size > 0) {
       const live = this.liveTexture.get(tex);
       if (live !== undefined) {
         gl.bindTexture(gl.TEXTURE_2D, live);
+        this.noteBind(0, live);
         return;
       }
     }
     gl.bindTexture(gl.TEXTURE_2D, tex);
+    this.noteBind(0, tex);
+  }
+
+  /**
+   * Binds `tex` on `unit` (as `texture`) and holds it there for the rest of the frame: the renderer then checks around
+   * every layer's `prepare` and `draw` that the unit still holds it, and puts it back where a layer left another
+   * texture (`RendererOptions.heldUnits`). For the engine's own held units (`TEXTURE_UNITS` of base: the shadow map,
+   * the cloud shadow texture, the atmosphere's tables, the light horizon); the renderer forgets every hold at the start
+   * of a frame and their holders hold them again.
+   */
+  holdTexture(unit: number, tex: Texture | null): void {
+    if (!Number.isInteger(unit) || unit < 0 || unit > 31) throw new Error(`holdTexture: unit ${unit} is not one of 0–31`);
+    this.texture(unit, tex);
+    if (!this.heldList.includes(unit)) this.heldList.push(unit);
+    this.heldTexture[unit] = this.unitBinds[unit * 3] as WebGLTexture | null;
+  }
+
+  /** Forgets the hold of one unit (`holdTexture`), or of every unit. Binds nothing. */
+  releaseHeld(unit?: number): void {
+    if (unit === undefined) this.heldList.length = 0;
+    else {
+      const i = this.heldList.indexOf(unit);
+      if (i >= 0) this.heldList.splice(i, 1);
+    }
+  }
+
+  /** The units held now (`holdTexture`), in ascending order. */
+  heldUnits(): number[] {
+    return [...this.heldList].sort((a, b) => a - b);
+  }
+
+  /**
+   * Bit `u` set for every held unit `u` that holds what was held there, as far as the device knows: every bind goes
+   * through it, and a texture made or uploaded lands on the selected unit, which it follows too. Binds made on the
+   * context behind the device's back are not seen.
+   */
+  heldIntact(): number {
+    let mask = 0;
+    const list = this.heldList;
+    for (let i = 0; i < list.length; i++) {
+      const unit = list[i]!;
+      if (this.unitBinds[unit * 3] === this.heldTexture[unit]) mask |= 1 << unit;
+    }
+    return mask;
+  }
+
+  /**
+   * Binds the held texture again on every held unit whose bit is set in `mask`, then selects the spare unit
+   * (`TEXTURE_UNITS.spare`), so that a texture made later does not land on a held unit.
+   */
+  restoreHeld(mask: number): void {
+    const gl = this.gl;
+    for (const unit of this.heldList) {
+      if (!(mask & (1 << unit))) continue;
+      const tex = this.heldTexture[unit] ?? null;
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      this.activeUnit = unit;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      this.noteBind(0, tex);
+    }
+    this.texture(TEXTURE_UNITS.spare, null);
+  }
+
+  /** What the selected unit holds now, for the bind just made (`kind` 0 2D, 1 3D, 2 cube). */
+  private noteBind(kind: 0 | 1 | 2, tex: WebGLTexture | null): void {
+    this.unitBinds[this.activeUnit * 3 + kind] = tex;
+  }
+
+  /** A texture was deleted: no unit holds it any more, and a hold of it is forgotten. */
+  private textureGone(tex: WebGLTexture | null | undefined): void {
+    if (!tex) return;
+    for (let i = 0; i < this.unitBinds.length; i++) if (this.unitBinds[i] === tex) this.unitBinds[i] = null;
+    for (let i = this.heldList.length - 1; i >= 0; i--) if (this.heldTexture[this.heldList[i]!] === tex) this.heldList.splice(i, 1);
   }
 
   /**
@@ -1660,7 +1781,11 @@ export class Device {
     if (live !== undefined) {
       this.liveTexture.delete(t);
       this.gl.deleteTexture(live);
-    } else this.gl.deleteTexture(t);
+      this.textureGone(live);
+    } else {
+      this.gl.deleteTexture(t);
+      this.textureGone(t);
+    }
   }
 
   /**
@@ -1687,6 +1812,7 @@ export class Device {
     const gl = this.gl;
     const inputTextures = inputs.map((i) => this.createTexture(i.texture));
     const outs = targets.map((t) => createTexture(gl, { ...textureFormat(gl, 'rgba8'), width, height, ...sampling(gl, t) }));
+    if (outs.length > 0) this.noteBind(0, outs[outs.length - 1]!);
     const fbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     outs.forEach((t, i) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, t, 0));
@@ -1722,6 +1848,7 @@ export class Device {
   private finishMipmaps(t: Texture, s: TextureSampling): void {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, t);
+    this.noteBind(0, t);
     gl.generateMipmap(gl.TEXTURE_2D);
     const aniso = s.anisotropy ? gl.getExtension('EXT_texture_filter_anisotropic') : null;
     if (aniso && s.anisotropy) {

@@ -9,6 +9,7 @@
 import { clamp, smoothstep } from '../base/math.ts';
 import type { Vec3 } from '../base/math.ts';
 import type { EnvSlot } from '../base/env-slot.ts';
+import { shaderValueNoise3 } from '../gen-core/shader-noise.ts';
 import { cloudCoverTerms, cloudDeckClosed } from './environment.ts';
 
 /** A cloud cover that varies by place. */
@@ -90,39 +91,7 @@ export function cloudFieldSlot(params: CloudCoverField): EnvSlot<CloudCoverField
   };
 }
 
-// --- The integer hash and value noise of the shader include `noise`, repeated in TypeScript ----------------------
-
-function hashU(x: number): number {
-  x = (x ^ (x >>> 16)) >>> 0;
-  x = Math.imul(x, 0x7feb352d) >>> 0;
-  x = (x ^ (x >>> 15)) >>> 0;
-  x = Math.imul(x, 0x846ca68b) >>> 0;
-  return (x ^ (x >>> 16)) >>> 0;
-}
-
-function hash3(x: number, y: number, z: number, seed: number): number {
-  const hz = hashU(((z >>> 0) + seed) >>> 0);
-  const hy = hashU((Math.imul(y >>> 0, 0xc2b2ae35) ^ hz) >>> 0);
-  return hashU((Math.imul(x >>> 0, 0x9e3779b1) ^ hy) >>> 0) / 4294967296;
-}
-
-function mix(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function vnoise3(px: number, py: number, pz: number, seed: number): number {
-  const fx = Math.floor(px), fy = Math.floor(py), fz = Math.floor(pz);
-  let tx = px - fx, ty = py - fy, tz = pz - fz;
-  tx = tx * tx * (3 - 2 * tx);
-  ty = ty * ty * (3 - 2 * ty);
-  tz = tz * tz * (3 - 2 * tz);
-  const ix = fx | 0, iy = fy | 0, iz = fz | 0;
-  const a = mix(hash3(ix, iy, iz, seed), hash3(ix + 1, iy, iz, seed), tx);
-  const b = mix(hash3(ix, iy + 1, iz, seed), hash3(ix + 1, iy + 1, iz, seed), tx);
-  const c = mix(hash3(ix, iy, iz + 1, seed), hash3(ix + 1, iy, iz + 1, seed), tx);
-  const d = mix(hash3(ix, iy + 1, iz + 1, seed), hash3(ix + 1, iy + 1, iz + 1, seed), tx);
-  return mix(mix(a, b, ty), mix(c, d, ty), tz);
-}
+// The value noise of the shader include `noise` on the CPU: `shaderValueNoise3` of gen-core.
 
 /** The shader's cloud cover 0–1 at unit up `up` on a sphere of radius `radiusM`, in the frame of the field. */
 export function cloudFieldCover(f: CloudCoverField, up: Vec3, radiusM: number): number {
@@ -135,12 +104,12 @@ export function cloudFieldCover(f: CloudCoverField, up: Vec3, radiusM: number): 
     let qy = (up[1] * radiusM - f.patchOffset[1]) * inv;
     let qz = (up[2] * radiusM - f.patchOffset[2]) * inv;
     if (f.patchWarp > 0) {
-      const w = f.patchWarp * (vnoise3(qx * 0.6 + 31, qy * 0.6 + 31, qz * 0.6 + 31, 73) - 0.5);
+      const w = f.patchWarp * (shaderValueNoise3(qx * 0.6 + 31, qy * 0.6 + 31, qz * 0.6 + 31, 73) - 0.5);
       qx += w;
       qy += w;
       qz += w;
     }
-    const p = 0.65 * vnoise3(qx, qy, qz, 71) + 0.35 * vnoise3(qx * 2.3 + 17, qy * 2.3 + 17, qz * 2.3 + 17, 72);
+    const p = 0.65 * shaderValueNoise3(qx, qy, qz, 71) + 0.35 * shaderValueNoise3(qx * 2.3 + 17, qy * 2.3 + 17, qz * 2.3 + 17, 72);
     c += amount * (2 * p - 1);
   }
   return clamp(c, 0, 1);

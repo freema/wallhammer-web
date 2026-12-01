@@ -31,6 +31,7 @@ export { DAMAGE, PART_FLAG, PART_ROLE, RUBBLE, entryDir, entryRung, entryVariant
 export type { ConvexPiece, DamageEntry, DamageRung, DestructibleMaterial, DestructionEvent, PartRole, RubbleArchetype, RubbleFootprint, StructureBond, StructureDesc, StructurePart, StructureState } from './destructible.ts';
 export { RIG_ATTRIBS, RIG_BEND_AXIS, RIG_CLOCK_STEP, RIG_FINISH, RIG_INSTANCE_FLOATS, RIG_INSTANCE_LAYOUT, RIG_MAX_CLOCKS, RIG_MOTION, RIG_SWING_KIND, RIG_VERTEX_FLOATS, RIG_VERTEX_LAYOUT, packRgb, rigClockPhase, rigClockRates, rigExtended, writeRigFrame, writeRigInstance } from './rig.ts';
 export type { RigDesc, RigFinish, RigInstance, RigMotion, RigPart, RigSegment, RigShape } from './rig.ts';
+export { HELD_TEXTURE_UNITS, LAYER_TEXTURE_UNITS, TEXTURE_UNITS, heldTextureUnitName, layerTextureUnit } from './texture-units.ts';
 export { Progress } from './progress.ts';
 export type { ProgressReport, ProgressStage } from './progress.ts';
 export { RAD_PER_TURN, detAcos, detAsin, detAtan, detAtan2, detCos, detCosTurns, detSin, detSinCos, detSinCosTurns, detSinTurns } from './trig.ts';

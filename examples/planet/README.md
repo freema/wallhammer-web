@@ -159,6 +159,9 @@ it is cold. Nothing grows above 1700 m (`PLANT_TOP_M`) nor below 4 m.
   the band does not break into dark islands of wood from a few kilometres up. The tree line
   ends the canopy in the same way. The same share shrinks each tree away as it leaves, so the far look takes over
   without a jump in tone. The strips are pulled up over the canopy where they cross a wood.
+  With `#canopy=cover` the ground's lift hook also reads the vertex's cover (`liftCover` of `sphereGroundVs` and
+  `sphereGroundDepthVs`): a sparse wood stands at half of `CANOPY_M`, a dense one at 1.5 times it, in both passes
+  (`CANOPY_BY_COVER_VS` in `shaders.ts`); the cells are the same.
 - **Cost.** A cell of level 10 in a forest takes 3–4 ms in Node; the coarse levels add about 50 thinned trees per
   cell. On the host GPU (1600×900, no clouds) the frame from 2 km and from 20 km up costs about 0.2–0.3 ms more than
   before the woods, near the ground in a forest about 0.5 ms more with three times the instances.

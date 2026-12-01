@@ -49,6 +49,45 @@ Bind them with `device.volumeTexture(unit, target)` and `device.cubeTexture(unit
 
 Layers draw in the order they were added (`renderer.add`, or `engine.add`, which keeps the volumetric clouds, until `moveCloudsBefore`, and then the precipitation layer last). The pass base state is set before each layer and restored after it.
 
+### Texture units
+
+Some texture units are held: the engine binds a texture on them once and every layer drawn after reads it from there without binding it again. `TEXTURE_UNITS` (base) names them: the shadow map on 0 (bound by the renderer at the start of the main passes), the cloud shadow texture on 12 (the cloud shadow layer's `prepare`, for the rest of the frame), the atmosphere's tables on 14 (the atmosphere layer, for the colour pass) and the light horizon on 15 (the renderer, with a shadow mode that has areas); `HELD_TEXTURE_UNITS` lists the four. Unit 13 (`TEXTURE_UNITS.spare`) is kept empty: the engine's layers select it after their binds, because a texture made or uploaded lands on the selected unit.
+
+A layer binds its own textures on units 1 to 11 (`LAYER_TEXTURE_UNITS`) during its own `prepare` or `draw`; `layerTextureUnit(i)` gives the unit of its texture number `i` and throws past 11. Whatever a layer leaves there, the next layer binds its own over it. A layer that must use a held unit binds the held texture back before it returns.
+
+The renderer checks the held units around every layer's `prepare` and `draw`. Where a layer left a held unit with another texture, it binds the held texture back, so the layers after it keep their light, and writes one warning per layer and unit to the console (`Renderer.heldClashes` lists them). `RendererOptions.heldUnits: 'throw'` (or `renderer.heldUnits = 'throw'` at any time) throws an Error naming the layer and the unit instead, for development builds and checks. The check follows every bind made through the device (`Device.texture`, `volumeTexture`, `cubeTexture` and the textures it makes); a hold is `Device.holdTexture(unit, texture)`, forgotten at the start of every frame, and `Device.heldIntact()` and `Device.restoreHeld(mask)` are what the renderer uses.
+
+```ts
+import { layerTextureUnit } from 'wallhammer-web/base';
+import type { Program, Texture } from 'wallhammer-web/gpu';
+import type { DrawContext, Layer } from 'wallhammer-web/render';
+
+class FieldLayer implements Layer {
+  name = 'field';
+  readonly program: Program;
+  readonly field: Texture;
+  readonly mist: Texture;
+  constructor(program: Program, field: Texture, mist: Texture) {
+    this.program = program;
+    this.field = field;
+    this.mist = mist;
+  }
+
+  draw(ctx: DrawContext): void {
+    if (ctx.pass !== 'color') return;
+    const d = ctx.device;
+    d.use(this.program);
+    // Units 1 and 2: a layer's own. The shadow map, the cloud shadow, the tables and the horizon stay where they are.
+    d.texture(layerTextureUnit(0), this.field);
+    d.texture(layerTextureUnit(1), this.mist);
+    this.program.int('u_field', layerTextureUnit(0));
+    this.program.int('u_mist', layerTextureUnit(1));
+    d.drawFullscreen();
+    ctx.count(1);
+  }
+}
+```
+
 Ready-made layers (which one: a single mesh → `MeshLayer`; many meshes with their own boxes → `PieceLayer`; a few thousand instances → `InstancedLayer`; many thousands of instances over a large area → `InstanceCellLayer`):
 
 - **`MeshLayer`**: one material, one mesh, uniforms, textures and an optional `bind` hook. Passes default to every pass the material has a program for. Textures bind to units 1, 2, … in order. Unit 0 (`SHADOW_MAP_UNIT`) holds the shadow map.
@@ -1286,7 +1325,7 @@ What is not restored: anything drawn into a texture outside a bake, and GPU obje
 - Includes are a plain text replace without nesting or include guards.
 - Depth modes: the shadow map keeps 24-bit standard depth in every mode. With logarithmic depth a multisampled pixel has one depth for all its samples, so the line where two surfaces cut through each other is not antialiased (outlines are).
 - The shadow map does not follow animation time. Moving shadow casters other than `TransientLayer` batches need `invalidateShadows()`, or `shadowCasters: 'dynamic'` with `shadowDirty()` (see [Moving casters](#moving-casters)).
-- Texture units are shared by convention, with no allocator. Some are held for a whole pass; a layer binds its own textures from unit 1 up and may use units 1–11:
+- Texture units are shared by convention, with no allocator (see [Texture units](#texture-units)). Some are held for a whole pass; a layer binds its own textures from unit 1 up and may use units 1–11. The renderer binds a held unit back where a layer left another texture on it and says so (`RendererOptions.heldUnits`), but only for binds made through the device:
 
   | Unit | Held by | When |
   | --- | --- | --- |
@@ -1302,4 +1341,4 @@ What is not restored: anything drawn into a texture outside a bake, and GPU obje
 
   After the passes, in `present`, the copy to the canvas uses unit 0 for the picture and bloom unit 1 for its levels; the shadow map is bound again at the start of every frame.
 
-  A layer that binds a texture on unit 12 or above takes a held unit over. While it draws the sky the atmosphere layer also uses units 1 to 3 for the sky table and leaves them empty. A unit holds a 2D, a 3D and a cube texture side by side, and a program must not read two kinds from one unit.
+  A layer that binds a texture on unit 12 or above takes a held unit over for its own draw; the renderer binds the held texture back after it (with a warning). While it draws the sky the atmosphere layer also uses units 1 to 3 for the sky table and leaves them empty. A unit holds a 2D, a 3D and a cube texture side by side, and a program must not read two kinds from one unit.

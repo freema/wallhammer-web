@@ -19,6 +19,7 @@
     "check:follow": "node tools/follow-check/check.ts",
     "check:streaming": "node tools/streaming/check.ts",
     "check:post": "node tools/post/check.ts",
+    "check:render": "node tools/render/check.ts",
     "test:marks": "node tools/marks/test.ts",
     "serve": "node tools/serve/serve.ts",
     "build": "pnpm --filter wallhammer-web build",

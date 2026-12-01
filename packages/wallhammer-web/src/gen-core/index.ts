@@ -8,8 +8,9 @@ export { hashInt, hashInts, hashString, mix32, pickWeighted, rand, randRange, st
 export { valueNoise2 } from './noise.ts';
 export { fractalNoise3, valueNoise3 } from './noise.ts';
 export type { FractalNoise3 } from './noise.ts';
+export { shaderHash1, shaderHash2, shaderHash2U, shaderHash3, shaderHash3U, shaderHashU, shaderValueNoise2, shaderValueNoise3 } from './shader-noise.ts';
 export { CUBE_FACE_AXES, cubeDirection, cubeDirectionWarped, cubeFaceCoords, cubeFaceOf, cubeGrid, cubeNeighbour, cubeUnwarp, cubeWarp, directionTangents } from './cube-sphere.ts';
-export { SPHERE_PATCH_ATTRIBS, SPHERE_PATCH_COVER_ATTRIBS, SPHERE_PATCH_COVER_EXTRA_ATTRIBS, SPHERE_PATCH_COVER_EXTRA_LAYOUT, SPHERE_PATCH_COVER_LAYOUT, SPHERE_PATCH_EXTRA_ATTRIBS, SPHERE_PATCH_EXTRA_LAYOUT, SPHERE_PATCH_GLSL, SPHERE_PATCH_LAYOUT, spherePatchMesh, spherePatchRadius, spherePatchSplitsAD } from './sphere-patch.ts';
+export { SPHERE_PATCH_ATTRIBS, SPHERE_PATCH_COVER_ATTRIBS, SPHERE_PATCH_COVER_EXTRA_ATTRIBS, SPHERE_PATCH_COVER_EXTRA_LAYOUT, SPHERE_PATCH_COVER_LAYOUT, SPHERE_PATCH_EXTRA_ATTRIBS, SPHERE_PATCH_EXTRA_LAYOUT, SPHERE_PATCH_GLSL, SPHERE_PATCH_LAYOUT, quadValue, quadWeights, spherePatchMesh, spherePatchRadius, spherePatchSplitsAD } from './sphere-patch.ts';
 export type { SpherePatch, SpherePatchOptions, SpherePatchSplit } from './sphere-patch.ts';
 export { SPHERE_PATCH_OCT_ATTRIBS, SPHERE_PATCH_OCT_COVER_ATTRIBS, SPHERE_PATCH_OCT_COVER_EXTRA_ATTRIBS, SPHERE_PATCH_OCT_COVER_EXTRA_LAYOUT, SPHERE_PATCH_OCT_COVER_LAYOUT, SPHERE_PATCH_OCT_EXTRA_ATTRIBS, SPHERE_PATCH_OCT_EXTRA_LAYOUT, SPHERE_PATCH_OCT_GLSL, SPHERE_PATCH_OCT_LAYOUT, octDecode16, octEncode16 } from './sphere-patch-encoding.ts';
 export type { SpherePatchNormalEncoding } from './sphere-patch-encoding.ts';

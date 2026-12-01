@@ -23,6 +23,7 @@ docker compose exec -T dev sh -c 'cd /app && pnpm check:walk'
 docker compose exec -T dev sh -c 'cd /app && pnpm check:follow'
 docker compose exec -T dev sh -c 'cd /app && pnpm check:streaming'
 docker compose exec -T dev sh -c 'cd /app && pnpm check:post'
+docker compose exec -T dev sh -c 'cd /app && pnpm check:render'
 docker compose exec -T dev sh -c 'cd /app && pnpm test:marks'
 docker compose exec -T dev sh -c 'cd /app && pnpm check:pack'     # needs the network
 docker compose exec -T dev sh -c 'cd /app/examples/planet && pnpm verify'
@@ -46,6 +47,7 @@ A check passes when it exits 0 and its last line counts every case as passed: bo
 | `check:follow` | `N/N follow cases passed in … ms` |
 | `check:streaming` | `streaming: N of N cases ok, … ms` |
 | `check:post` | `post: all N passed` |
+| `check:render` | `render: N of N cases ok` |
 | `test:marks` | `marks: N of N cases ok` |
 | `check:pack` | `ok: the packed package installs, loads and type-checks` |
 | planet `pnpm verify` | `planet: all checks passed` |

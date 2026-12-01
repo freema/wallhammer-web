@@ -246,6 +246,17 @@ vec3 forestFloor(vec3 ground, float g) {
 
 const TERRAIN_VS = sphereGroundVs({ thinRank: THIN_RANK, thinFrom: THIN_FROM, lift: CANOPY_VS });
 
+/**
+ * `canopy=cover`: the canopy's lift reads the vertex's cover (`SphereGroundOptions.liftCover` of env): a wood that
+ * hides little of the ground (its baked share near 0.26) stands at half the canopy's height, a dense one (0.5 and
+ * more) at 1.5 times it, in the colour and the shadow pass alike. The rest of the canopy as `CANOPY_VS`.
+ */
+const CANOPY_BY_COVER_VS = CANOPY_VS.replace(
+  'float coverLift(float sea, float share, float ground) {\n  return CANOPY_M * share',
+  'float coverLift(float sea, float share, float ground, vec4 cover) {\n  return CANOPY_M * (0.5 + smoothstep(0.26, 0.5, cover.a)) * share',
+);
+if (CANOPY_BY_COVER_VS === CANOPY_VS) throw new Error('planet: the canopy lift by the cover found no coverLift to replace');
+
 /** The fragment shader of the ground; `extra`: with the tint by the slope channel (`v_extra`, world.ts `slopeExtra`). */
 const terrainFs = (extra: boolean): string => /* glsl */ `#include <header>
 #include <noise>
@@ -430,15 +441,16 @@ vec3 groundVertex(vec3 p, vec4 extra) {
  * `TERRAIN_MATERIAL` without them; with `extra` the cells carry the slope channel (`SPHERE_PATCH_COVER_EXTRA_ATTRIBS`),
  * the fragment shader tints by it, and with `lift` the vertex hook raises the cliffs in the colour and the shadow pass
  * alike; with `normals: 'oct16'` the programs read the octahedral normals (`SPHERE_PATCH_OCT_…_ATTRIBS`), under a
- * name of their own.
+ * name of their own; with `canopyByCover` (`canopy=cover`) the canopy's lift reads the cover (`CANOPY_BY_COVER_VS`).
  */
-export function terrainMaterial(extra: PlanetCellOptions['extra'], normals: PlanetCellOptions['normals'] = 'xyz16'): MaterialDesc {
-  if (extra === 'none' && normals === 'xyz16') return TERRAIN_MATERIAL;
+export function terrainMaterial(extra: PlanetCellOptions['extra'], normals: PlanetCellOptions['normals'] = 'xyz16', canopyByCover = false): MaterialDesc {
+  if (extra === 'none' && normals === 'xyz16' && !canopyByCover) return TERRAIN_MATERIAL;
   const oct = normals === 'oct16';
-  const ground = { thinRank: THIN_RANK, thinFrom: THIN_FROM, lift: CANOPY_VS, ...(extra !== 'none' ? { extra: extra === 'lift' ? { vertex: CLIFF_LIFT_GLSL } : {} } : {}), ...(oct ? { normals } : {}) };
+  const lift = canopyByCover ? { lift: CANOPY_BY_COVER_VS, liftCover: true } : { lift: CANOPY_VS };
+  const ground = { thinRank: THIN_RANK, thinFrom: THIN_FROM, ...lift, ...(extra !== 'none' ? { extra: extra === 'lift' ? { vertex: CLIFF_LIFT_GLSL } : {} } : {}), ...(oct ? { normals } : {}) };
   const attribs = extra === 'none' ? (oct ? SPHERE_PATCH_OCT_COVER_ATTRIBS : SPHERE_PATCH_COVER_ATTRIBS) : oct ? SPHERE_PATCH_OCT_COVER_EXTRA_ATTRIBS : SPHERE_PATCH_COVER_EXTRA_ATTRIBS;
   return {
-    name: ['planet-terrain', ...(extra !== 'none' ? [extra] : []), ...(oct ? ['oct16'] : [])].join('-'),
+    name: ['planet-terrain', ...(extra !== 'none' ? [extra] : []), ...(oct ? ['oct16'] : []), ...(canopyByCover ? ['canopy-cover'] : [])].join('-'),
     attribs,
     passes: { color: { vs: sphereGroundVs(ground), fs: terrainFs(extra !== 'none') }, shadow: { vs: sphereGroundDepthVs(ground), fs: DEPTH_FS } },
   };

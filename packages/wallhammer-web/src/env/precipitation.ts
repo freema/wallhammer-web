@@ -20,6 +20,7 @@
 // the same when the eye (or the render origin) moves.
 
 import type { Vec3 } from '../base/math.ts';
+import { shaderHash3 } from '../gen-core/shader-noise.ts';
 import type { WeatherState } from './environment.ts';
 
 /** How drops or flakes of one kind fall. */
@@ -381,17 +382,5 @@ function swayAxes(velocity: Vec3): [Vec3, Vec3] {
   return [a, b];
 }
 
-// The integer hashes of `<noise>` (hashU, hash3), the same bits on the CPU.
-function hashU(x: number): number {
-  x = (x ^ (x >>> 16)) >>> 0;
-  x = Math.imul(x, 0x7feb352d) >>> 0;
-  x = (x ^ (x >>> 15)) >>> 0;
-  x = Math.imul(x, 0x846ca68b) >>> 0;
-  return (x ^ (x >>> 16)) >>> 0;
-}
-
-function hash3(x: number, y: number, z: number, seed: number): number {
-  const hz = hashU(((z >>> 0) + seed) >>> 0);
-  const hy = hashU((Math.imul(y >>> 0, 0xc2b2ae35) ^ hz) >>> 0);
-  return hashU((Math.imul(x >>> 0, 0x9e3779b1) ^ hy) >>> 0) / 4294967296;
-}
+// The integer hash `hash3` of `<noise>`, the same bits on the CPU: `shaderHash3` of gen-core.
+const hash3 = shaderHash3;

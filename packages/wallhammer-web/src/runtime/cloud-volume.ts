@@ -125,7 +125,10 @@ void main() {
 
 /** Uniforms every draw shares: the view's rays and the target's encoding. */
 const VIEW_GLSL = /* glsl */ `
-uniform vec4 u_cvView;      // x, y screen size in pixels, z target texels per pixel, w 1 = 8-bit target
+uniform vec4 u_cvView;      // x, y screen size in pixels, z unused, w 1 = 8-bit target
+// Texels of the layer's grid (the history target, or the march target without one) per screen pixel, across and down:
+// one ratio per axis, as the targets are rounded up on each axis on their own.
+uniform vec2 u_cvGrid;
 uniform vec3 u_cvEye;       // the eye relative to the reference point (u_cvRef), from the CPU
 uniform vec3 u_cvEyeRender; // the eye in render space
 uniform vec3 u_cvRayCenter; // view rays scaled to depth 1 along the view: centre, half the width, half the height
@@ -409,7 +412,7 @@ float cvGroundAlong(vec3 e, vec3 dir) {
 
 void main() {
   vec2 texel = u_cvBlock.z > 1.5 ? floor(gl_FragCoord.xy) * 2.0 + u_cvBlock.xy + 0.5 : gl_FragCoord.xy;
-  vec3 dir = cvRay(texel / u_cvView.z);
+  vec3 dir = cvRay(texel / u_cvGrid);
   vec4 span = cloudVolumeSpan(u_cvEye, dir);
   bool layer = span.y > span.x;
   float entry = layer ? span.x : ${FAR};
@@ -604,7 +607,7 @@ void main() {
   ivec2 last = textureSize(u_cvMarchColor, 0) - 1;
   ivec2 m = c / 2;
   bool fresh = c - m * 2 == b;
-  vec3 dir = cvRay((vec2(c) + 0.5) / u_cvView.z);
+  vec3 dir = cvRay((vec2(c) + 0.5) / u_cvGrid);
   vec4 span = cloudVolumeSpan(u_cvEye, dir);
   bool layer = span.y > span.x;
   float entry = layer ? span.x : ${FAR};
@@ -690,15 +693,17 @@ void main() {
 const COMPOSITE_VS = /* glsl */ `#include <header>
 ${CLOUD_VOLUME_GLSL}
 ${VIEW_GLSL}
-uniform vec4 u_cvTiling; // x tiles across, y edge of a tile in pixels, z nearest depth along the view, w 1: the quad lies where the layer begins
+uniform vec4 u_cvTiling; // x tiles across, y edge of a tile in texels of the grid, z nearest depth along the view, w 1: the quad lies where the layer begins
 void main() {
   int tile = gl_VertexID / 6;
   int k = gl_VertexID - tile * 6;
   int across = int(u_cvTiling.x);
   ivec2 t = ivec2(tile % across, tile / across);
   vec2 corner = vec2(k == 1 || k == 4 || k == 5 ? 1.0 : 0.0, k == 2 || k == 3 || k == 5 ? 1.0 : 0.0);
-  vec2 p0 = vec2(t) * u_cvTiling.y;
-  vec2 p1 = min(p0 + u_cvTiling.y, u_cvView.xy);
+  // The edge of a tile in pixels, across and down.
+  vec2 edge = u_cvTiling.y / u_cvGrid;
+  vec2 p0 = vec2(t) * edge;
+  vec2 p1 = min(p0 + edge, u_cvView.xy);
   vec2 px = mix(p0, p1, corner);
   vec2 ndc = px / u_cvView.xy * 2.0 - 1.0;
   if (u_cvTiling.w < 0.5) {
@@ -708,8 +713,8 @@ void main() {
   // The nearest the layer comes along the view in the tile and half a tile around (at the corners and the centre):
   // no cloud of the tile lies nearer. None of them in the layer: the tile is far from it.
   float z = 1e30;
-  vec2 q0 = p0 - 0.5 * u_cvTiling.y;
-  vec2 q1 = p1 + 0.5 * u_cvTiling.y;
+  vec2 q0 = p0 - 0.5 * edge;
+  vec2 q1 = p1 + 0.5 * edge;
   for (int i = 0; i < 5; i++) {
     vec2 p = i == 4 ? 0.5 * (q0 + q1) : mix(q0, q1, vec2(float(i & 1), float(i >> 1)));
     vec3 r = cvRayAt1(p);
@@ -742,7 +747,7 @@ uniform highp sampler2D u_cvColor;
 uniform highp sampler2D u_cvInfo;
 out vec4 o_color;
 void main() {
-  vec2 low = gl_FragCoord.xy * u_cvView.z - 0.5;
+  vec2 low = gl_FragCoord.xy * u_cvGrid - 0.5;
   vec2 fl = floor(low);
   vec2 f = low - fl;
   ivec2 b = ivec2(fl);
@@ -902,6 +907,55 @@ export interface CloudVolumeStyle {
 
 /** The style that changes nothing. */
 export const DEFAULT_CLOUD_VOLUME_STYLE: CloudVolumeStyle = { edge: 1, selfShadow: 1, even: 0, lit: [1, 1, 1], shade: [1, 1, 1] };
+
+/**
+ * The light of the clouds for a pass of one's own (after `<header>`, `<lighting>` and `<atmosphere>`, each include on
+ * its own line before it): the volume's own light (`CloudVolumeLayer` and the cloud shell read the same text).
+ *
+ * - `void cvLightAt(vec3 rel, vec3 world)`: once per pixel (or per stretch of a ray), at a point given twice:
+ *   relative to the centre of the sphere in render space with local up (`Renderer.upCenter()`; on a flat world any
+ *   reference point, only its height along +y matters), and in render space. It sets the globals `cvL` (the light's
+ *   direction), `cvSun`, `cvSkyGrey`, `cvSkyBlue` and `cvGround`: the frame's sun (or moon) and sky, or with the
+ *   atmosphere the sun through the air at that point and the sky's light at its height.
+ * - `vec3 cvPhases(vec3 dir)`: the three phase values of the view ray `dir` (unit, render space) toward `cvL`.
+ * - `vec3 cvSampleLight(float tau, float d, float h, vec3 weather, vec3 ph, float cosT)`: the light a sample scatters
+ *   toward the eye per unit of its opacity, linear (pass the sum through `toDisplay`, as the volume does): `tau` the
+ *   optical depth toward the light (no unit), `d` the density 0–1, `h` the height in the layer 0 (base) – 1 (top),
+ *   `weather` (cover, deck share, precipitation, each 0–1; (0.5, 0, 0) for plain heaped cloud), `ph` from `cvPhases`,
+ *   `cosT` = dot(dir, cvL). Terms of one's own (a slope toward the sun, a hollow) multiply `cvSun` after `cvLightAt`
+ *   or the result.
+ *
+ * Uniforms: `u_cvLook` (y the gain that undoes the frame's overcast dimming of the sun, z the ambient gain),
+ * `u_cvLit` and `u_cvShade` (the style); `CloudVolumeLayer.lightUniforms()` gives those of a volume's frame,
+ * `cloudVolumeLightUniforms(style, cloudCover)` the same without one (default style `DEFAULT_CLOUD_VOLUME_STYLE`).
+ * With the atmosphere the program reads its tables on `ATMOSPHERE_TABLE_UNIT` (14): held there for the colour pass by
+ * the atmosphere layer; in a `prepare` bind them with `AtmosphereLayer.bindTables(device)`.
+ */
+export const CLOUD_VOLUME_LIGHT_GLSL: string = VOLUME_LIGHT_GLSL;
+
+/**
+ * The uniforms of `CLOUD_VOLUME_LIGHT_GLSL` without a volume layer: `style` (default `DEFAULT_CLOUD_VOLUME_STYLE`) and
+ * the gain that undoes the overcast dimming of the sun under a cloud cover of `cloudCover` (0–1, the frame's
+ * `cloudCover`; default 0), as `CloudVolumeLayer.lightUniforms()` gives them for its frame. Also `u_cvEdge`.
+ */
+export function cloudVolumeLightUniforms(style: CloudVolumeStyle = DEFAULT_CLOUD_VOLUME_STYLE, cloudCover = 0): Uniforms {
+  return { u_cvLook: { vec4: [0, cloudVolumeGain(cloudCover), AMBIENT_GAIN, 1] }, ...styleUniformsOf(style) };
+}
+
+/** The gain that undoes the frame's overcast dimming of the sun at the clouds (`u_cvLook.y`). */
+function cloudVolumeGain(cloudCover: number): number {
+  return 1 / Math.max(cloudCoverTerms(cloudCover, 0).sunShare, 1e-3);
+}
+
+/** The uniforms of a style for `VOLUME_LIGHT_GLSL` and the density's edge. */
+function styleUniformsOf(style: CloudVolumeStyle): Uniforms {
+  const { edge, selfShadow, even, lit, shade } = style;
+  return {
+    u_cvEdge: { float: Math.max(0.01, edge) - 1 },
+    u_cvLit: { vec4: [lit[0] - 1, lit[1] - 1, lit[2] - 1, Math.max(0, selfShadow) - 1] },
+    u_cvShade: { vec4: [shade[0] - 1, shade[1] - 1, shade[2] - 1, Math.min(1, Math.max(0, even))] },
+  };
+}
 
 /** What the layer keeps of a frame's view for the next one. */
 interface FrameCamera {
@@ -1119,12 +1173,16 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
 
   /** The uniforms of `style` for `VOLUME_LIGHT_GLSL`. */
   styleUniforms(): Uniforms {
-    const { edge, selfShadow, even, lit, shade } = this.style;
-    return {
-      u_cvEdge: { float: Math.max(0.01, edge) - 1 },
-      u_cvLit: { vec4: [lit[0] - 1, lit[1] - 1, lit[2] - 1, Math.max(0, selfShadow) - 1] },
-      u_cvShade: { vec4: [shade[0] - 1, shade[1] - 1, shade[2] - 1, Math.min(1, Math.max(0, even))] },
-    };
+    return styleUniformsOf(this.style);
+  }
+
+  /**
+   * The uniforms of `CLOUD_VOLUME_LIGHT_GLSL` for a pass of one's own, as the layer lights its clouds in this frame:
+   * the gain of the last `prepare` (from the frame's cloud cover), the ambient gain and `style`. Needs no texture of
+   * the layer.
+   */
+  lightUniforms(): Uniforms {
+    return { u_cvLook: { vec4: [0, this.gain, AMBIENT_GAIN, 1] }, ...this.styleUniforms() };
   }
 
   /** Takes the textures of `bindField` off their units. */
@@ -1199,7 +1257,7 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     this.weight = this.enabled ? cloudVolumeFade(height, this.fadeFromM, this.fadeToM) : 0;
     this.under = this.rainShafts > 0 && height < this.shape.baseM;
     const cover = this.link.frame?.cloudCover ?? 0;
-    this.gain = 1 / Math.max(cloudCoverTerms(cover, 0).sunShare, 1e-3);
+    this.gain = cloudVolumeGain(cover);
     // The weather map and the volumes are made (and kept) also while the layer is faded out, so it is ready.
     if (this.enabled) {
       this.weather.prepare(device, view);
@@ -1349,15 +1407,19 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
   }
 
   /** Uniforms of every draw: the reference point, the layer, the rays and the target's encoding. */
-  private viewUniforms(view: View): Record<string, { vec4: [number, number, number, number] } | { vec3: [number, number, number] }> {
+  private viewUniforms(view: View): Record<string, { vec4: [number, number, number, number] } | { vec3: [number, number, number] } | { vec2: [number, number] }> {
     const rays = this.rays;
     const s = this.shape;
-    const t = this.picture ?? this.marchTarget;
-    const w = this.historyTargets ? this.historyTargets[0].width : (t?.width ?? view.width);
+    // The grid the passes map to the screen: the history target, or without one the march target (each axis rounded up
+    // on its own, so the texels per pixel differ between the axes on a screen of an odd size).
+    const grid = this.historyTargets ? this.historyTargets[0] : (this.picture ?? this.marchTarget);
+    const gw = grid ? grid.width : view.width;
+    const gh = grid ? grid.height : view.height;
     return {
       u_cvRef: { vec4: this.ref },
       u_cvSlab: { vec4: [s.baseM, s.topM, s.extinctionPerM, this.maxDistanceM] },
-      u_cvView: { vec4: [view.width, view.height, w / view.width, this.format === 'rgba8' ? 1 : 0] },
+      u_cvView: { vec4: [view.width, view.height, 0, this.format === 'rgba8' ? 1 : 0] },
+      u_cvGrid: { vec2: [gw / view.width, gh / view.height] },
       u_cvEye: { vec3: rays.rel },
       u_cvEyeRender: { vec3: rays.eye },
       u_cvRayCenter: { vec3: rays.center },
@@ -1458,7 +1520,7 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     const uniforms = { ...this.viewUniforms(ctx.view), ...this.sceneUniforms(SCENE_UNIT) };
     for (const name in uniforms) p.set(name, uniforms[name]!);
     const [tx, ty] = cloudVolumeTiles(picture.width, picture.height);
-    p.set('u_cvTiling', { vec4: [tx, CLOUD_VOLUME_TILE / (picture.width / ctx.view.width), this.renderer.depthNearM * 1.5, this.tileDepth ? 1 : 0] });
+    p.set('u_cvTiling', { vec4: [tx, CLOUD_VOLUME_TILE, this.renderer.depthNearM * 1.5, this.tileDepth ? 1 : 0] });
     device.texture(COLOR_UNIT, picture.textures[0]!);
     device.texture(INFO_UNIT, picture.textures[1]!);
     device.texture(SCENE_UNIT, this.sceneTexture);

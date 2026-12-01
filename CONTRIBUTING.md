@@ -36,6 +36,7 @@ docker compose exec -T dev sh -c 'cd /app && pnpm check:walk'         # walk: N 
 docker compose exec -T dev sh -c 'cd /app && pnpm check:follow'       # N/N follow cases passed in … ms
 docker compose exec -T dev sh -c 'cd /app && pnpm check:streaming'    # streaming: N of N cases ok, … ms
 docker compose exec -T dev sh -c 'cd /app && pnpm check:post'         # post: all N passed
+docker compose exec -T dev sh -c 'cd /app && pnpm check:render'       # render: N of N cases ok
 docker compose exec -T dev sh -c 'cd /app && pnpm test:marks'         # marks: N of N cases ok
 docker compose exec -T dev sh -c 'cd /app && pnpm check:pack'         # ok: the packed package installs, loads and type-checks
 ```

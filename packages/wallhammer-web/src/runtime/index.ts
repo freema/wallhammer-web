@@ -27,7 +27,7 @@ export { streamSolids } from './solids.ts';
 export type { StreamSolidsOptions } from './solids.ts';
 export { CloudShadowLayer, CloudWeatherMap } from './cloud-shadows.ts';
 export type { CloudShadowOptions, CloudShadowSource, CloudWeatherMapOptions } from './cloud-shadows.ts';
-export { CloudVolumeLayer, DEFAULT_CLOUD_VOLUME_STYLE } from './cloud-volume.ts';
+export { CLOUD_VOLUME_LIGHT_GLSL, CloudVolumeLayer, DEFAULT_CLOUD_VOLUME_STYLE, cloudVolumeLightUniforms } from './cloud-volume.ts';
 export type { CloudFarLayer, CloudVolumeOptions, CloudVolumeStyle } from './cloud-volume.ts';
 export { LIQUID_SCENE_UNIT, LiquidBackdropLayer, LiquidLensLayer, LiquidNearLayer, LiquidShaftsLayer } from './liquid.ts';
 export type { LiquidLayerOptions, LiquidLensOptions, LiquidShaftsLayerOptions } from './liquid.ts';

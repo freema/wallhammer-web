@@ -1,5 +1,6 @@
 // Shadow map pass: depth only, seen from the directional light.
 
+import { TEXTURE_UNITS } from '../base/texture-units.ts';
 import { shaderHeader } from './glsl.ts';
 
 export const DEPTH_VS = /* glsl */ `${shaderHeader()}
@@ -22,8 +23,11 @@ void main() {}`;
 /** The most areas one shadow map holds (a 2 × 2 grid of parts). */
 export const SHADOW_AREAS_MAX = 4;
 
-/** Texture unit of the light horizon texture (`Renderer.shadowHorizon`), far above the units layers bind. */
-export const SHADOW_HORIZON_UNIT = 15;
+/**
+ * Texture unit of the light horizon texture (`Renderer.shadowHorizon`), far above the units layers bind
+ * (`TEXTURE_UNITS.shadowHorizon` of base).
+ */
+export const SHADOW_HORIZON_UNIT = TEXTURE_UNITS.shadowHorizon;
 
 /** Floats the shadow areas add to the end of the Frame block. */
 export function shadowAreaFloats(areas: number): number {

@@ -1231,6 +1231,8 @@ function lagBody(): Skeleton {
   ]);
 }
 const LAG: LagChain = { bones: [2, 3, 4], end: [0, -0.14, 0], stiffness: 60, damping: 8, gravity: 0, maxAngle: 50 * DEG };
+/** How far a chain drawn at calls shorter than its step may be from one drawn at its step's rate, share of its length. */
+const LAG_CUT = 0.01;
 
 /** A root at (x, y, z) turned by `yaw` about y. */
 function yawRoot(yaw: number, x: number, y: number, z: number, out = new Float64Array(12)): Float64Array {
@@ -1442,6 +1444,37 @@ const LAGS: Scenario[] = [
       }, { ...LAG, maxAngle: 0 }, (_, __, ___, m) => void (worst = Math.max(worst, m)));
       const ok = apart < 1e-9 && Math.max(...ref) > 1 * DEG && worst < 1e-6;
       return { ok, detail: `frames of 1/120 s against 1/60 s: angles after each step differ by ${apart.toExponential(1)} rad (swing ${f(Math.max(...ref) / DEG, 1)}°); limit 0 with frames of 1/144 s: largest drawn angle ${f(worst / DEG, 4)}°` };
+    },
+  },
+  {
+    name: 'lag-cut-of-time',
+    run() {
+      // The same smooth motion (a start to a run of 3 m/s, the heading weaving, a sway sideways) cut into calls of 1/60 s
+      // and of 1/120 s (steps of 1/60 s): the free end drawn at every 1/120 s call is where the 1/60 s run puts it at
+      // that time (between two of its calls, the straight line between them), within `LAG_CUT` of the chain's length.
+      // Before, a call that ran no step drew the last step's shape, so the chain moved in steps of two calls.
+      const at = (t: number, r: Float64Array): void => {
+        const u = Math.min(t / 0.5, 1);
+        const z = 3 * (t < 0.5 ? 0.5 * (u * u * u - (u * u * u * u) / 2) : 0.25 + t - 0.5);
+        yawRoot(0.9 * Math.sin(3 * t), 0.3 * Math.sin(4 * t), 0, z, r);
+      };
+      const ref: number[][] = [];
+      lagRun(240, (i, r) => void at(i / 60, r), LAG, (_, __, w) => void ref.push(lagTip(w)));
+      let worst = 0;
+      let swing = 0;
+      lagRun(479, (i, r) => {
+        at(i / 120, r);
+        return 1 / 120;
+      }, LAG, (i, _, w) => {
+        const tip = lagTip(w);
+        const a = ref[i >> 1]!, b = ref[(i + 1) >> 1]!;
+        swing = Math.max(swing, Math.hypot(b[0]! - a[0]!, b[1]! - a[1]!, b[2]! - a[2]!));
+        const m = [(a[0]! + b[0]!) / 2, (a[1]! + b[1]!) / 2, (a[2]! + b[2]!) / 2];
+        worst = Math.max(worst, Math.hypot(tip[0]! - m[0]!, tip[1]! - m[1]!, tip[2]! - m[2]!));
+      });
+      // The chain's length from its joint to its free end: 0.1 + 0.134 + 0.141 m (made-up links).
+      const length = 0.1 + Math.hypot(0.12, 0.06) + Math.hypot(0.14, 0.02);
+      return { ok: worst <= LAG_CUT * length, detail: `free end at 1/120 s calls off the 1/60 s run by at most ${f(worst * 1000, 2)} mm (bound ${f(LAG_CUT * length * 1000, 2)} mm, ${LAG_CUT * 100} % of the chain's ${f(length, 3)} m; the free end moves up to ${f(swing * 1000, 1)} mm in 1/60 s)` };
     },
   },
 ];
@@ -1716,13 +1749,25 @@ const STEP_PATTERNS: StepPattern[] = [
  * at the middle of the eased swing: 0.23 m a frame. Its step changes from one frame to the next by at most the swing's
  * acceleration (about 0.05 m) and, at a lift, the body's speed for a frame (0.1 m at 6 m/s: a lifted end starts out
  * carried with the body). Between frame rates a step lands within 2 cm when the cycle never has to hasten, within
- * 0.3 m (a drift of its phase) when it does.
+ * 0.35 m (a drift of its phase: the haste is judged and eased once an update) when it does.
  */
 const STEP_BOUND = 0.25;
 const STEP_BEND = 0.16;
 const STEP_RATE_FREE = 0.02;
-const STEP_RATE_HELD = 0.3;
+const STEP_RATE_HELD = 0.35;
 const STEP_DESC: StepCycleDesc = { homes: STEP_HOMES, patterns: STEP_PATTERNS, reach: 0.5 };
+/**
+ * Largest factor the cycle's rate may change by between two updates while it hastens, at 60 and 120 updates a second
+ * (the haste changes by at most 16 times the usual rate a second; the rest is the slowing body's own). Before the
+ * haste was eased it stepped by up to ×3 (`MAX_HASTE`) in one update.
+ */
+const STEP_HASTE_60 = 1.4;
+const STEP_HASTE_120 = 1.2;
+/** Two ways of stepping whose offsets for the hind legs differ by 0.35 of a pass. */
+const GAIT_CHANGE: StepPattern[] = [
+  { speed: 1, stride: 1, offsets: [0, 0.5, 0.25, 0.75], duty: 0.6, lift: 0.1 },
+  { speed: 2, stride: 1.4, offsets: [0, 0.5, 0.6, 0.1], duty: 0.5, lift: 0.1 },
+];
 const bumps = (x: number, z: number): number => 0.05 * Math.sin(0.7 * x) * Math.cos(0.5 * z);
 
 function stepBody(): Skeleton {
@@ -2011,6 +2056,39 @@ const STEPS: Scenario[] = [
     },
   },
   {
+    name: 'steps-restore-older-state',
+    run() {
+      // A state in the layout of 0.9.5 (its tag, without the last number, the eased haste) is read, with no haste. Saved
+      // on the ramp at a frame without haste and cut to that layout, it goes on exactly as the run it came from.
+      const OLD_TAG = 0x53544350;
+      let at = -1;
+      let old: Uint8Array | null = null;
+      let tailA = 2166136261;
+      stepRun(RAMP, 60, (i, c) => {
+        if (at < 0 && i >= 300 && c.data[c.data.length - 1] === 0) {
+          at = i;
+          const b = c.save();
+          old = b.slice(0, b.length - 8);
+          new DataView(old.buffer).setFloat64(0, OLD_TAG, true);
+        }
+        if (at >= 0 && i > at) tailA = stepFingerprint(c, tailA);
+      });
+      const other = new StepCycle(STEP_DESC);
+      other.restore(old!);
+      let tailB = 2166136261;
+      stepRun(RAMP, 60, (i, c) => {
+        if (i > at) tailB = stepFingerprint(c, tailB);
+      }, other, at + 1);
+      let refused = false;
+      try {
+        other.restore(old!.subarray(0, old!.length - 8));
+      } catch {
+        refused = true;
+      }
+      return { ok: tailA === tailB && at >= 0 && refused, detail: `a ${old!.length}-byte state of the older layout (now ${other.byteLength}) read at frame ${at}; the rest ${tailA.toString(16)} / ${tailB.toString(16)}; a short one refused ${refused}` };
+    },
+  },
+  {
     name: 'steps-support-plane',
     run() {
       // Standing on a plane rising 0.2 along the world's z and 0.1 along x, turned 0.6 rad: the plane under the ends
@@ -2075,6 +2153,70 @@ const STEPS: Scenario[] = [
         }
       }
       return { ok: worst < 1e-6, detail: `targets after the change of frame off the moved ones by at most ${worst.toExponential(1)} m over 560 frames` };
+    },
+  },
+  {
+    name: 'steps-haste-eased',
+    run() {
+      // 0.8 m/s, a burst to 6 m/s within 0.2 s, then a hard slowing to 0.5 m/s while turning: the cycle hastens, and
+      // its rate changes between two updates by at most a small factor (eased in and out), at 60 and at 120 updates a
+      // second (counted from 0.5 s, where both rates are at least `minRate`). The slowing is too hard for any haste to
+      // keep every end within reach: the planted ends stay within 0.15 m past it (with the haste of one update they
+      // went 0.38 m past it at 60 Hz, 0.20 m at 120 Hz).
+      const path = stepPath(6, (t) => [t < 2 ? 0.8 : t < 2.2 ? 0.8 + (t - 2) * 26 : t < 4 ? 6 : t < 4.3 ? 6 - (t - 4) * 55 / 3 : 0.5, t > 4 ? 0.8 : 0]);
+      const parts: string[] = [];
+      let ok = true;
+      for (const [hz, bound] of [[60, STEP_HASTE_60], [120, STEP_HASTE_120]] as const) {
+        let worst = 1;
+        let farthest = 0;
+        let prev = 0;
+        stepRun(path, hz, (i, c, root) => {
+          const r = c.rate;
+          if (i / hz >= 0.5 && prev >= 1 && r >= 1) worst = Math.max(worst, r / prev, prev / r);
+          prev = r;
+          for (let l = 0; l < 4; l++) if (c.planted[l] === 1) farthest = Math.max(farthest, fromHome(c, l, root));
+        });
+        if (!(worst <= bound) || !(farthest <= STEP_DESC.reach! + 0.15)) ok = false;
+        parts.push(`${hz} Hz: rate steps by at most ×${f(worst, 3)} (bound ×${bound}), farthest planted end ${f(farthest, 3)} m (reach ${STEP_DESC.reach})`);
+      }
+      return { ok, detail: parts.join('; ') };
+    },
+  },
+  {
+    name: 'steps-gait-change-swing',
+    run() {
+      // Two patterns whose offsets for the hind legs differ by 0.35 of a pass; the speed crosses between them in 0.12 s,
+      // started at 40 moments 25 ms apart, so some crossing falls in every part of a swing. No swing stops (its share
+      // stays put between two updates while the end is in the air) and none lasts longer than its time at the slower
+      // pattern ((1 − duty) / rate = 0.4 s) and a frame.
+      const desc: StepCycleDesc = { homes: STEP_HOMES, patterns: GAIT_CHANGE, reach: 0.6 };
+      const parts: string[] = [];
+      let ok = true;
+      for (const hz of [60, 120]) {
+        let held = 0;
+        let longest = 0;
+        for (let k = 0; k < 40; k++) {
+          const t0 = 1.5 + k * 0.025;
+          const path = stepPath(4, (t) => [t < t0 ? 1 : t < t0 + 0.12 ? 1 + (t - t0) / 0.12 : 2, 0]);
+          const still = new Float64Array(4), air = new Float64Array(4), last = new Float64Array(4), was = new Float64Array(4);
+          stepRun(path, hz, (_, c) => {
+            for (let l = 0; l < 4; l++) {
+              if (c.planted[l] === 0) {
+                air[l] = air[l]! + 1 / hz;
+                if (was[l] === 0 && c.swing[l]! <= last[l]!) still[l] = still[l]! + 1 / hz;
+                else still[l] = 0;
+                held = Math.max(held, still[l]!);
+                longest = Math.max(longest, air[l]!);
+              } else air[l] = still[l] = 0;
+              last[l] = c.swing[l]!;
+              was[l] = c.planted[l]!;
+            }
+          }, new StepCycle(desc));
+        }
+        if (!(held === 0) || !(longest <= 0.4 + 1 / hz + 1e-9)) ok = false;
+        parts.push(`${hz} Hz: longest held in the air ${f(held, 3)} s, longest swing ${f(longest, 3)} s`);
+      }
+      return { ok, detail: `40 crossings: ${parts.join('; ')}` };
     },
   },
   {

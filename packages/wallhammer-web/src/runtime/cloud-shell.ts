@@ -27,7 +27,7 @@ import type { DrawContext, Layer, Renderer } from '../render/index.ts';
 import { CLOUD_FIELD_SLOT, CLOUD_OCTAVES, CLOUD_RAIN_DENSITY, CLOUD_VOLUME_GLSL } from '../env/index.ts';
 import { NOISE_VOLUME_SHAPE } from '../gen-tex/index.ts';
 import type { EnvironmentLink } from './environment-link.ts';
-import { VOLUME_DENSITY_GLSL, VOLUME_LIGHT_GLSL } from './cloud-volume.ts';
+import { VOLUME_DENSITY_GLSL, VOLUME_LAYER_GLSL, VOLUME_LIGHT_GLSL, withLayerByPlace } from './cloud-volume.ts';
 import type { CloudFarLayer, CloudVolumeLayer } from './cloud-volume.ts';
 
 const POSITION_LAYOUT: VertexLayout = { stride: 12, attribs: [{ name: 'a_pos', size: 3, type: 'f32', offset: 0 }] };
@@ -275,6 +275,26 @@ void main() {
 #endif
 }`;
 
+/**
+ * `CLOUD_SHELL_FIELD_FS` with the cloud layer by place (a cover by place with regions): the height in the layer and the
+ * way up to the top of a sample's clouds are those of the layer over the sample.
+ */
+const CLOUD_SHELL_FIELD_REGIONS_FS = withLayerByPlace(CLOUD_SHELL_FIELD_FS, [
+  [`${VOLUME_LIGHT_GLSL}\n`, `${VOLUME_LIGHT_GLSL}\n${VOLUME_LAYER_GLSL}`],
+  [
+    '    float h = (cloudVolumeHeight(rel) - u_cvSlab.x) / thick;\n',
+    '    vec2 lay = cvLayerAt(rel);\n    float thickL = max(lay.y - lay.x, 1.0);\n    float h = (cloudVolumeHeight(rel) - lay.x) / thickL;\n',
+  ],
+  ['    float hIn = min((cloudVolumeHeight(eye + dir * tIn) - u_cvSlab.x) / thick, hTop);\n', '    float hIn = min((cloudVolumeHeight(eye + dir * tIn) - lay.x) / thickL, hTop);\n'],
+  ['abs(cosDown) / thick, 0.0, hTop);', 'abs(cosDown) / thickL, 0.0, hTop);'],
+  ['    float tauUp = sigmaIn * min((hTop - hs) * thick / muL, 2500.0) * 0.5;\n', '    float tauUp = sigmaIn * min((hTop - hs) * thickL / muL, 2500.0) * 0.5;\n'],
+  // The samples spread only over the stretch in which the ray lies in the layer of the places along it.
+  [
+    '  if (t1 <= t0) discard;\n',
+    '  if (t1 <= t0) discard;\n  vec2 cl = cvLayerClip(eye, dir, cvLayerAlong(eye, dir, t0, t1), vec2(t0, t1));\n  if (cl.y > cl.x) {\n    t0 = cl.x;\n    t1 = cl.y;\n  }\n',
+  ],
+]);
+
 /** A cube sphere: `segments` quads along each face edge, unit radius. */
 function cubeSphere(segments: number): MeshData {
   const n = Math.max(1, Math.floor(segments));
@@ -383,24 +403,24 @@ export class CloudShellLayer implements Layer, CloudFarLayer {
     if (!u) return false;
     const ref = (u['u_cvRef'] as { vec4: readonly number[] }).vec4;
     const radius = ref[3]!;
-    const s = volume.shape;
+    const [baseM, topM] = volume.slab();
     if (radius <= 0) {
       volume.unbindField(device);
       return true;
     }
-    if (!this.fieldProgram) this.fieldProgram = device.program('cloud shell (volume)', r.resolve(CLOUD_SHELL_VS), r.resolve(CLOUD_SHELL_FIELD_FS), ATTRIBS);
+    if (!this.fieldProgram) this.fieldProgram = device.program('cloud shell (volume)', r.resolve(CLOUD_SHELL_VS), r.resolve(volume.layerByPlace ? CLOUD_SHELL_FIELD_REGIONS_FS : CLOUD_SHELL_FIELD_FS), ATTRIBS);
     const p = this.fieldProgram;
     const eye = ctx.view.cornerRays()[0]!.origin;
     const height = Math.hypot(eye[0] - ref[0]!, eye[1] - ref[1]!, eye[2] - ref[2]!) - radius;
     // From above the layer its top, from below its base, from inside both.
-    const spheres = height >= s.topM ? [1] : height <= s.baseM ? [0] : [1, 0];
+    const spheres = height >= topM ? [1] : height <= baseM ? [0] : [1, 0];
     device.setState({ depthTest: true, depthWrite: false, cullBack: false, blend: { src: 'src-alpha', dst: 'one-minus-src-alpha' } });
     device.use(p);
     for (const name in u) p.set(name, u[name]!);
     p.set('u_shellBase', { vec4: [radius, this.opacity, 0, 0] });
     p.vec3v('u_shellEye', eye);
     for (const top of spheres) {
-      p.set('u_shellCenter', { vec4: [ref[0]!, ref[1]!, ref[2]!, radius + (top ? s.topM : s.baseM)] });
+      p.set('u_shellCenter', { vec4: [ref[0]!, ref[1]!, ref[2]!, radius + (top ? topM : baseM)] });
       p.float('u_shellTop', top);
       device.draw(this.mesh);
       ctx.count(this.mesh.triangles);

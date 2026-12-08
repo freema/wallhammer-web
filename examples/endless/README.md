@@ -221,6 +221,11 @@ reads it, `holdTime(null)` lets it run; while it is held no frame is asked for u
 `__wh.finishFades()` ends every fade; `__wh.settled()` and the page's `isSettled` wait for the fades too, except while
 the clock is held (the held fade is the picture asked for).
 
+`#fade=1&fadeprog=split` draws the props with two programs (`fadingMaterials`): the dither program only for the cells
+coming in or going out and the batches across a band, the plain prop program (no discard) for everything else. The
+pixels are the same; the panel's `fade` line and `__wh.stats().streaming.fade.fadingDraws` count the draws of the
+dither program.
+
 ### Volumetric clouds and their shadows (`#vol=0` switches them off)
 
 The clouds are the engine's volumetric clouds (`createEngine({ cloudVolume: true })`): heaped clouds from 1.5 to 4 km

@@ -1,6 +1,7 @@
 // Scenarios of the walker (engine `world/walker.ts`) over the collision world: sliding along a wall, resting in a
-// corner, steps and stairs, slopes, jumps and ceilings, no steering or turning in the air, falling off an edge, a thin
-// wall at speed, determinism, a solid that appears over the body, and the CPU time of one step (spec M2, 3.3 and 3.4).
+// corner, steps and stairs, a step up under an underside the body does not fit under (and one it fits), slopes, jumps
+// and ceilings, no steering or turning in the air, falling off an edge, a thin wall at speed, determinism, a solid that
+// appears over the body, and the CPU time of one step (spec M2, 3.3 and 3.4).
 // Then the saved state (`saveState`, `loadState`, `simState`): a save loaded into a second walker saves the same bytes,
 // a restored walker steps on and draws exactly like the original, offsets and refused buffers, and the walker as a
 // part of a `Simulation` snapshot. Last the momentum options (`deceleration`, `runAcceleration`, `turnSpeedAtRun`):
@@ -117,6 +118,43 @@ const steps: Scenario = {
     const ok = Math.abs(y30 - 0.3) < 1e-9 && x30 > 4 && y50 === 0 && x50 <= 2 - 0.3 + 1e-6 && Math.abs(k.position[1]! - 1.6) < 1e-9 && k.position[0]! > 5 && stalled === 0;
     return verdict(ok,
       `0.30 m: up at y ${f(y30)} x ${f(x30)}; 0.50 m: stopped at x ${f(x50)} y ${f(y50)}; stairs 8 × 0.2 m: y ${f(k.position[1]!)} x ${f(k.position[0]!)}, stalled steps ${stalled}`);
+  },
+};
+
+const stepHeadroom: Scenario = {
+  name: 'walker-step-headroom',
+  run() {
+    // A step of 0.24 m (its face at x = 2) under a roof whose underside reaches a metre out before the face; the body
+    // is 1.7 m tall. `roof` is the underside's height over the floor; the walk is straight at the step or at 30° to it.
+    const one = (roof: number, angle: number): { x: number; y: number; z: number; into: number; back: number } => {
+      const w = flat();
+      w.addPrism([2, -5, 12, -5, 12, 5, 2, 5], 0, 0.24);
+      w.addPrism([1, -5, 12, -5, 12, 5, 1, 5], roof, roof + 0.2);
+      const k = walker(w, 0, 0, 0);
+      let into = 0;
+      let far = 0;
+      let back = 0;
+      walk(k, intent(Math.cos(angle), Math.sin(angle)), 4, (k) => {
+        into = Math.max(into, k.position[1]! + k.setup.height - roof);
+        far = Math.max(far, k.position[0]!);
+        back = Math.max(back, far - k.position[0]!);
+      });
+      return { x: k.position[0]!, y: k.position[1]!, z: k.position[2]!, into, back };
+    };
+    const low = one(1.8, 0);
+    const slant = one(1.8, Math.PI / 6);
+    const high = one(2, 0);
+    // A lintel 1.75 m over flat ground (0.3 m deep), then open ground: walked under.
+    const w = flat();
+    w.addPrism([2, -5, 2.3, -5, 2.3, 5, 2, 5], 1.75, 2.2);
+    const k = walker(w, 0, 0, 0);
+    walk(k, intent(1, 0), 4);
+    const r = DEFAULT_WALKER.radius;
+    const ok = low.y === 0 && low.into <= 1e-9 && low.back <= 1e-6 && Math.abs(low.x - (2 - r)) < 1e-3
+      && slant.y === 0 && slant.into <= 1e-9 && slant.x <= 2 - r + 1e-3 && slant.z > 2
+      && Math.abs(high.y - 0.24) < 1e-9 && high.x > 4 && high.into <= 0
+      && k.position[1] === 0 && k.position[0]! > 4;
+    return verdict(ok, `roof 1.80 m: stays on the floor (y ${f(low.y)}) at the face (x ${f(low.x)}), head into the roof ${f(low.into)} m, thrown back ${f(low.back)} m; at 30°: slides along the face to z ${f(slant.z)} (x ${f(slant.x)}, y ${f(slant.y)}); roof 2.00 m: up the step (y ${f(high.y)}, x ${f(high.x)}); lintel 1.75 m over flat ground: through to x ${f(k.position[0]!)}`);
   },
 };
 
@@ -1213,6 +1251,6 @@ const slopeProbe: Scenario = {
   },
 };
 
-export const WALKER_SCENARIOS: Scenario[] = [wall30, corner, steps, slopes, jump, airMomentum, standingJump, fall, thinWall,
+export const WALKER_SCENARIOS: Scenario[] = [wall30, corner, steps, stepHeadroom, slopes, jump, airMomentum, standingJump, fall, thinWall,
   determinism, appear, timing, stateRoundTrip, stateContinues, stateOffsets, stateSim, stopDistance, runUp, turnArc, momentumDefaults, chartMomentum, retune,
   stopFixedStep, airRate, slopeDefaults, slopeUpDown, slopeStairs, slopeDeterminism, slopeProbe];

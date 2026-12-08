@@ -372,7 +372,8 @@ import type { Layer } from 'wallhammer-web/render';
 import { CloudShellLayer, createEngine } from 'wallhammer-web/runtime';
 import type { EngineOptions, EngineView } from 'wallhammer-web/runtime';
 declare const options: EngineOptions<EngineView>; // canvas, view, palette, background, renderer: { radialUp }
-declare const blended: Layer; // the first layer that blends: a surface seen through, far air shells
+declare const water: Layer; // blends, below the clouds: the sea, lakes, rivers
+declare const shells: Layer; // blends, in front of the clouds from every view: far air shells
 
 const RADIUS_M = 600_000;
 const slot = cloudFieldSlot({ axis: [0, 1, 0], zonal: [0.6, 0.5, 0.3, 0.3, 0.4, 0.5, 0.5, 0.3], patchAmount: 0.4, patchSizeM: 45_000, patchWarp: 0.6, patchOffset: [0, 0, 0], darkness: 0.3 });
@@ -389,8 +390,9 @@ shell.baseRadiusM = RADIUS_M;
 shell.center = [0, -RADIUS_M, 0]; // the sphere's centre in render space, every frame
 engine.add(shell);
 if (engine.cloudVolume) engine.cloudVolume.shell = shell; // the far clouds, and all of them from 15–30 km up
-engine.add(blended);
-engine.moveCloudsBefore(blended); // opaque layers, then the clouds, then what blends over them
+engine.addBelowClouds(water); // before the clouds and the shell: covered by them from above
+engine.add(shells);
+engine.moveCloudsBefore(shells); // opaque layers and water, then the clouds, then what blends over them
 // Each frame: the frame's cover is the cover under the eye (here with up = +y at the eye).
 engine.env.weather = { ...engine.env.weather, cloudCover: cloudFieldCover(slot.params, [0, 1, 0], RADIUS_M) };
 ```
@@ -444,6 +446,43 @@ The frame's light stays dimmed by the global `weather.cloudCover`. So the shader
 `cloudFieldCover(field, up, radiusM)` and `cloudFieldSun(cover, noise, darkness)` are the same functions on the CPU: the app asks them for the weather under the eye.
 
 Cost per fragment of a lit material: the cover (two `vnoise3` lookups, three with `patchWarp`) and, where the cover is above 0.01 and below 1, the three octaves of the pattern. Under a clear sky and under a cover of 1 the pattern is left out, because it has no part in the share there.
+
+#### Regions
+
+`CloudCoverField.regions` lays local patches over the field: a low deck over a bay, a clear hole over a valley, a fog bank over the sea. Each region (`CloudCoverRegion`) has a place, a radius with a soft edge, its own cover, and if it gives them its own cloud type and its own cloud layer. Within `radiusM` of `up` (measured along the chord) the region's values hold; over the next `edgeM` they blend into the field's by a smoothstep; beyond that it has no part. Regions are laid over the field in order, a later one over an earlier one. At most `CLOUD_REGION_MAX` (4) are read; the rest are left out.
+
+| `CloudCoverRegion` | Meaning |
+| --- | --- |
+| `up` | Unit up of its middle, in the frame of the field. |
+| `radiusM`, `edgeM` | Radius in metres where the region holds; the width of the soft edge beyond it (at least 1 m). |
+| `cover` | 0–1, the cover inside. It takes the place of the field's cover there, also for the cloud shadows, the shell's pattern and the frame's light. |
+| `deck`, `rain` | Optional, 0–1: the deck share and the precipitation of the cloud weather map inside, in place of what `CloudWeatherRules` gives for the cover. Left out: by the rules. |
+| `baseM`, `topM` | Optional: base and top of the cloud layer inside, metres above the ground, in place of the volume's `shape.baseM` and `shape.topM`. Left out: the volume's. |
+
+The regions are opt-in when the slot is made: a field made without `regions` keeps the Frame block, the programs and the pictures as they were. A field made with `regions` (an empty list will do) adds the members `u_cloudRegion0A` … `u_cloudRegion3C` (orders 1250–1340), and every reader of the cover lays them over it: the cloud shadows, the shell's pattern, the cloud weather map (cover, deck share and precipitation) and the volume. Change `slot.params.regions` from frame to frame as any other part of the field; the weather map refreshes when they change.
+
+With regions that have a layer of their own the volume marches each view ray over the span of every place's layer (`cloudFieldLayerSpan`), but only over the stretch in which the ray lies in the layer of the places along it, and each sample reads the layer over it. The cloud shell, as the volume's far layer, and the shadow texture do the same, so the deck reads the same from above, from below, from afar and in its shadow. A region's layer blends into the volume's own over its edge: seen from the side the edge is a slope from one layer to the other.
+
+`cloudFieldCover`, `cloudFieldKind(field, up, radiusM, rules)`, `cloudFieldLayer(field, up, radiusM, layer)` and `cloudRegionWeight(region, up, radiusM)` are the same on the CPU (the shader's `CLOUD_REGIONS_GLSL`): ask them for the weather under the eye. The `planet` example shows a low deck (`deck=1`) and a sea fog (`deck=fog`).
+
+<!-- check: wrap -->
+```ts
+import { cloudFieldCover, cloudFieldSlot } from 'wallhammer-web/env';
+import type { CloudCoverField, CloudCoverRegion } from 'wallhammer-web/env';
+declare const field: CloudCoverField; // the field of the planet, as above
+declare const bay: [number, number, number]; // unit up over the bay
+declare const eyeUp: [number, number, number];
+const RADIUS_M = 600_000;
+
+// A closed, dry deck from 300 to 1300 m, 9 km round the bay, fading out over 7 km beyond.
+const deck: CloudCoverRegion = { up: bay, radiusM: 9000, edgeM: 7000, cover: 1, deck: 1, rain: 0, baseM: 300, topM: 1300 };
+const slot = cloudFieldSlot({ ...field, regions: [deck] });
+// Later: take it away (the slot keeps its members) or move it.
+slot.params = { ...slot.params, regions: [] };
+const coverHere = cloudFieldCover({ ...field, regions: [deck] }, eyeUp, RADIUS_M);
+```
+
+Cost: with regions every cover lookup adds four distance tests, and the volume's samples one more (the layer). A dry deck still has the gaps of the volume's wide lookup (`wideCover`, see [Volumetric clouds](#volumetric-clouds)); precipitation closes them. The cloud weather map has about 0.6 km per texel on a sphere of 100 km: a region much smaller than a few texels comes out softer in the volume than in the shadows.
 
 ### The cloud shell
 
@@ -653,7 +692,7 @@ if (engine.cloudVolume) {
 }
 ```
 
-`createEngine` keeps the layer after every layer added through `engine.add`, before the precipitation; `engine.moveCloudsBefore(layer)` puts it before `layer` (water, glass, the air shells of a planet) and keeps it there. `enabled = false` turns it off at run time and shows the shell in full. `noise` and `weather` are its noise volumes and cloud weather map.
+`createEngine` keeps the layer after every layer added through `engine.add`, before the precipitation; `engine.moveCloudsBefore(layer)` puts it before `layer` (what blends in front of the clouds from every view: glass round the eye, the air shells of a planet) and keeps it there. The clouds write no depth, so a layer drawn after them is laid over them wherever its own depth test passes: water below them would show through a cloud sheet seen from above. Add water, lakes and rivers with `engine.addBelowClouds(layer)`: before the volume and its far layer wherever they stand, covered by the clouds from above as the ground beside it, in front of them from below. `enabled = false` turns it off at run time and shows the shell in full. `noise` and `weather` are its noise volumes and cloud weather map.
 
 `style` (`CloudVolumeStyle`, `DEFAULT_CLOUD_VOLUME_STYLE` changes nothing) is the look of the clouds over what the frame's light gives; change it at any time, and the shell that draws the volume's clouds follows. `edge` above 1 makes the density rise faster from a cloud's edge: crisp outlines and solid bodies in the place of soft ones (the cloud shadows follow). `selfShadow` scales how much the clouds shade themselves, `even` (0–1) takes the bright rim toward the sun away, and `lit` and `shade` multiply the sun's light and the sky's and ground's light in the clouds by channel: the colour of their sunlit sides and of their shaded sides and bases.
 
@@ -790,7 +829,7 @@ The slots of the engine and its content modules:
 | --- | --- | --- | --- |
 | `sky` | `env`, `createEngine({ sky })` | `u_sky…` (1000–1070) | sky colours, sun and moon, cover, fog, precipitation, eye |
 | `atmosphere` | `env`, `createEngine({ atmosphere })` | `u_atm…` (1100–1180) | sun direction, eye, its params |
-| `cloudField` | `env`, `cloudFieldSlot` | `u_cloudField…` (1200–1240) | its params, the global cover |
+| `cloudField` | `env`, `cloudFieldSlot` | `u_cloudField…` (1200–1240), with `regions` `u_cloudRegion…` (1250–1340) | its params, the global cover |
 | `cloudShadow` | `env`, `createEngine({ cloudShadows })` | `u_cloudShadow…` (1300–1340) | the light, the eye, the clouds' drift, the projection of the last draw |
 | `season` | `gen-ground` | `u_season` (65) | day of year |
 | `snow` | `gen-ground` | none, include `<snow>` | reads `u_weather.x` |

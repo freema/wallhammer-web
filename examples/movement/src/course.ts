@@ -68,7 +68,7 @@ export const STATIONS: readonly Station[] = [
   { id: 'steps', label: 'Steps 8 × 0.2 m; a 0.3 m step walks up, a 0.5 m one does not', rect: pad(100, 20), color: [0.7, 0.66, 0.5], spot: [88, 21.5, FACE_PX] },
   { id: 'ramps', label: 'Ramps of 20°, 35° and 55° (steeper than 45° does not climb)', rect: pad(100, 60), color: [0.6, 0.6, 0.6], spot: [92, 60, FACE_PX] },
   { id: 'platforms', label: 'Platforms and gaps of 1 to 2.5 m to jump (the longer ones only running)', rect: pad(100, 100), color: [0.5, 0.66, 0.52], spot: [87, 98, FACE_PX] },
-  { id: 'passages', label: 'Low passages: a 1.5 m ceiling (too low) and a 2 m one (passes)', rect: pad(60, 100), color: [0.66, 0.5, 0.62], spot: [59, 90, FACE_PZ] },
+  { id: 'passages', label: 'Low passages: a 1.5 m ceiling (too low) and a 2 m one (passes); a 0.24 m step under a slab at 1.8 m (refused) and at 2 m (taken)', rect: pad(60, 100), color: [0.66, 0.5, 0.62], spot: [59, 90, FACE_PZ] },
   { id: 'thin-wall', label: 'Thin wall 0.1 m (no way through, not even running)', rect: pad(20, 100), color: [0.5, 0.62, 0.68], spot: [20, 93, FACE_PZ] },
   { id: 'footbridge', label: 'Footbridge over a pit; out of the pit up a 20° ramp', rect: pad(20, 60), color: [0.62, 0.52, 0.4], spot: [31, 60, FACE_NX] },
 ];
@@ -228,6 +228,13 @@ export const PLATFORMS: readonly (readonly [number, number, number])[] = [
 ];
 export const PLATFORM_Z: readonly [number, number] = [96, 100];
 
+/** Headroom over a step (on the passages' pad): the step's height, and per lane its left edge x and the slab's underside. */
+export const HEADROOM_STEP_M = 0.24;
+export const HEADROOM_LANES: readonly (readonly [number, number])[] = [
+  [67.6, 1.8],
+  [71.2, 2],
+];
+
 export interface Course {
   seed: number;
   field: HeightField;
@@ -282,6 +289,16 @@ export function buildCourse(seed: number): Course {
     world.addPrism([x0 + 2, 96, x0 + 2.4, 96, x0 + 2.4, 102, x0 + 2, 102], 0, 2.5, passages);
     world.addPrism([x0 - 0.4, 96, x0 + 2.4, 96, x0 + 2.4, 102, x0 - 0.4, 102], ceiling, 2.5, passages);
   }
+
+  // Beside them, a step of 0.24 m (its face at z = 100, 4 m deep up to a back wall) in two lanes 2.4 m wide, each under
+  // a slab hung from the back wall whose underside reaches a metre out before the step's face: at 1.8 m over the
+  // ground in the left lane (a body of 1.7 m does not fit over the step: it meets it as a wall), at 2 m in the right.
+  for (const [x0, under] of HEADROOM_LANES) {
+    world.addPrism([x0, 100, x0 + 2.4, 100, x0 + 2.4, 104, x0, 104], 0, HEADROOM_STEP_M, passages);
+    world.addPrism([x0, 99, x0 + 2.4, 99, x0 + 2.4, 104, x0, 104], under, under + 0.2, passages);
+  }
+  world.addPrism([HEADROOM_LANES[0]![0] - 0.4, 104, HEADROOM_LANES[1]![0] + 2.8, 104, HEADROOM_LANES[1]![0] + 2.8, 104.4, HEADROOM_LANES[0]![0] - 0.4, 104.4], 0, 2.5, passages);
+  world.addPrism([HEADROOM_LANES[0]![0] + 2.4, 99, HEADROOM_LANES[1]![0], 99, HEADROOM_LANES[1]![0], 104, HEADROOM_LANES[0]![0] + 2.4, 104], 0, 2.5, passages);
 
   // A thin wall: 0.1 m thick, 16 m long, face toward the start at z = 99.95.
   world.addBox(20, 100, 8, 0.05, 0, 0, 2.5, { tag: tag('thin-wall') });

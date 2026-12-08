@@ -186,6 +186,10 @@ const ON_BASE_EPS = 1e-6;
 const STILL_SPEED = 1e-4;
 /** Undersides are found a hair inside the radius, so a side the body only touches is not a ceiling. */
 const CEILING_INSET = 1e-3;
+/** A rise of the ground smaller than this is not tested against what is over it (no step), metres. */
+const RISE_EPS = 1e-6;
+/** A step up refused for want of headroom is met as a side from this far above the feet, metres. */
+const STEP_SIDE_EPS = 1e-3;
 /** A change of ground height smaller than this (beyond what the slope explains) is not eased as a step, metres. */
 const STEP_EASE_MIN = 0.02;
 /**
@@ -499,6 +503,27 @@ export class Walker {
         }
       }
     }
+    // A rise of the ground is taken only where the body's height fits under what is over the new place (the lowest
+    // underside above its head now): otherwise the rise is a side. A world with nothing over the body never refuses.
+    let ahead = NaN;
+    if (this.grounded && (hx !== 0 || hz !== 0)) {
+      ahead = w.groundAt(out.x, out.z, y, s.maxStepUp, s.radius);
+      if (ahead > y + RISE_EPS && !this.fitsUnder(out.x, out.z, ahead, y)) {
+        // Every standable top above the feet is a side for this move; slid along it.
+        w.slide(p[0]!, p[2]!, s.radius, y + STEP_SIDE_EPS, hi, hx, hz, out);
+        ahead = w.groundAt(out.x, out.z, y, s.maxStepUp, s.radius);
+        if (ahead > y + RISE_EPS && !this.fitsUnder(out.x, out.z, ahead, y)) {
+          // Still rising under too low an underside (the base surface itself): the body stays where it is.
+          const len = Math.sqrt(hx * hx + hz * hz);
+          out.x = p[0]!;
+          out.z = p[2]!;
+          out.hit = true;
+          out.nx = -hx / len;
+          out.nz = -hz / len;
+          ahead = NaN;
+        }
+      }
+    }
     if (out.hit) {
       // Velocity into the touched side is dropped, so the body slides along it and does not press on.
       const vn = v[0]! * out.nx + v[2]! * out.nz;
@@ -518,7 +543,7 @@ export class Walker {
     const x = p[0]!;
     const z = p[2]!;
     if (this.grounded) {
-      const ground = w.groundAt(x, z, y, s.maxStepUp, s.radius);
+      const ground = ahead === ahead ? ahead : w.groundAt(x, z, y, s.maxStepUp, s.radius);
       // How far below the feet the ground may be and still be followed: a step down, plus the drop of the base over
       // this move on a slope (so the body runs down a steep slope instead of hopping).
       let snap = s.maxStepUp;
@@ -548,7 +573,19 @@ export class Walker {
           if (v[1]! > 0) v[1] = 0;
         }
       }
-      const ground = w.groundAt(x, z, y, s.maxStepUp, s.radius);
+      let ground = w.groundAt(x, z, y, s.maxStepUp, s.radius);
+      if (ny <= ground && ground > y + RISE_EPS && !this.fitsUnder(x, z, ground, y)) {
+        // Landing on a top the body's height does not fit under: it was a side, so the move over it is taken back.
+        const vn = v[0]! * movedX + v[2]! * movedZ;
+        if (vn > 0 && moved > 0) {
+          v[0] = v[0]! - (vn * movedX) / (moved * moved);
+          v[2] = v[2]! - (vn * movedZ) / (moved * moved);
+        }
+        p[0] = x - movedX;
+        p[2] = z - movedZ;
+        this.travelled -= moved;
+        ground = w.groundAt(p[0]!, p[2]!, y, s.maxStepUp, s.radius);
+      }
       if (ny <= ground) {
         ny = ground;
         v[1] = 0;
@@ -576,6 +613,15 @@ export class Walker {
       if (this.yaw > PI) this.yaw -= TWO_PI;
       else if (this.yaw <= -PI) this.yaw += TWO_PI;
     }
+  }
+
+  /**
+   * Whether the body's height fits at (x, z) standing on `ground`: the lowest underside there above its head now (feet
+   * at `y`) is at least the body's height over that ground. Undersides lower than the head now are sides of the slide.
+   */
+  private fitsUnder(x: number, z: number, ground: number, y: number): boolean {
+    const s = this.setup;
+    return this.world.ceilingAt(x, z, y + s.height, s.radius - CEILING_INSET) >= ground + s.height;
   }
 
   /** Share of the way from the last step to the next one, 0–1. */

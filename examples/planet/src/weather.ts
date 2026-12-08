@@ -9,7 +9,7 @@
 
 import type { Vec3 } from 'wallhammer-web/base';
 import { cloudFieldCover } from 'wallhammer-web/env';
-import type { CloudCoverField, WeatherState } from 'wallhammer-web/env';
+import type { CloudCoverField, CloudCoverRegion, WeatherState } from 'wallhammer-web/env';
 import { hashInts } from 'wallhammer-web/gen-core';
 import { RADIUS_M } from './world.ts';
 
@@ -81,4 +81,18 @@ export function planetWeatherAt(seed: number, dir: Vec3, groundM: number, timeS:
     wetness: snow ? 0 : Math.max(precipitation, 0.5 * smooth(0.5, 0.75, c)),
     fog: 0.25 * smooth(0.55, 0.85, c),
   };
+}
+
+/**
+ * The low deck of `deck=1`: a region of the cover by place (`CloudCoverField.regions`) round `dir` (unit, the world's
+ * frame), a closed, flat deck with no rain in a layer of its own from 300 to 1300 m, under the heaped clouds of the
+ * planet's layer (1.5–4 km), 9 km across its full weight and fading out over 7 km beyond.
+ */
+export function planetDeck(dir: Vec3): CloudCoverRegion {
+  return { up: dir, radiusM: 9000, edgeM: 7000, cover: 1, deck: 1, rain: 0, baseM: 300, topM: 1300 };
+}
+
+/** The sea fog of `deck=fog`: as `planetDeck`, a sheet from the water up to 500 m, 6 km across and 3 km of edge. */
+export function planetSeaFog(dir: Vec3): CloudCoverRegion {
+  return { up: dir, radiusM: 6000, edgeM: 3000, cover: 1, deck: 1, rain: 0, baseM: 0, topM: 500 };
 }

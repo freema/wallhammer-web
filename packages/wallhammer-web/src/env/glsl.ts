@@ -6,6 +6,7 @@
 // shadows and fog follow `localUp` and `localHeight`, and the side turned away from the light gets neither sun nor sky.
 
 import { CLOUD_DECK_GLSL, CLOUD_TERMS_GLSL } from './environment.ts';
+import { CLOUD_REGION_MAX } from './cloud-field.ts';
 
 /**
  * Octaves of the cloud field over the world: weight, frequency, offset and noise seed. Cloud shadows on the ground
@@ -76,10 +77,61 @@ const CLOUD_LIGHT_GLOBAL = /* glsl */ `#ifdef WH_LOCAL_UP
   return cloudShareAt(worldPos.xz);
 #endif`;
 
+const regionArray = (name: string, part: string): string =>
+  `vec4 ${name}[${CLOUD_REGION_MAX}] = vec4[${CLOUD_REGION_MAX}](${Array.from({ length: CLOUD_REGION_MAX }, (_, i) => `u_cloudRegion${i}${part}`).join(', ')});`;
+const REGION_ARRAYS = `${regionArray('ra', 'A')}\n  ${regionArray('rb', 'B')}\n  ${regionArray('rc', 'C')}`;
+
+/**
+ * The regions of the cover by place (`CloudCoverField.regions`, members `u_cloudRegion<i>A`, `B`, `C` of the slot),
+ * for radial up: `cloudRegionWeight`, and over the regions in order `cloudRegionsCover`, `cloudRegionsKind` and
+ * `cloudRegionsLayer`, the shader's `cloudFieldCover`, `cloudFieldKind` and `cloudFieldLayer` of the CPU.
+ */
+export const CLOUD_REGIONS_GLSL = /* glsl */ `
+// The weight of a region (a: xyz unit up of its centre, w radius, −1 unused; edge: its soft edge) at unit up \`up\` on a
+// sphere of radius \`radiusM\`: 1 within the radius, 0 beyond the edge, along the chord.
+float cloudRegionWeight(vec3 up, float radiusM, vec4 a, float edge) {
+  if (a.w < 0.0) return 0.0;
+  return 1.0 - smoothstep(a.w, a.w + max(edge, 1.0), radiusM * length(up - a.xyz));
+}
+// The cover c of the field with each region's cover laid over it by its weight.
+float cloudRegionsCover(vec3 up, float radiusM, float c) {
+  ${REGION_ARRAYS}
+  for (int i = 0; i < ${CLOUD_REGION_MAX}; i++) c = mix(c, rb[i].y, cloudRegionWeight(up, radiusM, ra[i], rb[i].x));
+  return c;
+}
+// The deck share and precipitation by the rules (kind) with each region's own laid over it where it gives them.
+vec2 cloudRegionsKind(vec3 up, float radiusM, vec2 kind) {
+  ${REGION_ARRAYS}
+  for (int i = 0; i < ${CLOUD_REGION_MAX}; i++) {
+    float w = cloudRegionWeight(up, radiusM, ra[i], rb[i].x);
+    kind = mix(kind, rb[i].zw, w * step(0.0, rb[i].zw));
+  }
+  return kind;
+}
+// The cloud layer (base, top in metres above the ground): \`layer\` with each region's own laid over it where it gives one.
+vec2 cloudRegionsLayer(vec3 up, float radiusM, vec2 layer) {
+  ${REGION_ARRAYS}
+  for (int i = 0; i < ${CLOUD_REGION_MAX}; i++) {
+    float w = cloudRegionWeight(up, radiusM, ra[i], rb[i].x);
+    layer = mix(layer, rc[i].xy, w * step(0.0, rc[i].xy));
+  }
+  return layer;
+}
+`;
+
 /**
  * Functions of the cloud cover by place (the slot `CLOUD_FIELD_SLOT`), for radial up only. The cover is a profile by
- * the angle to an axis plus drifting patches; the shadow pattern over it is the engine's cloud field.
+ * the angle to an axis plus drifting patches; the shadow pattern over it is the engine's cloud field. With `regions`
+ * the cover has the regions laid over it (`CLOUD_REGIONS_GLSL`, which comes first).
  */
+function cloudFieldFunctions(regions: boolean): string {
+  const text = CLOUD_FIELD_FUNCTIONS;
+  if (!regions) return text;
+  const end = '  return clamp(c, 0.0, 1.0);\n}';
+  if (!text.includes(end)) throw new Error('cloudFieldFunctions: the cover\'s end was not found');
+  return text.replace('#ifdef WH_LOCAL_UP\n', `#ifdef WH_LOCAL_UP\n${CLOUD_REGIONS_GLSL}`).replace(end, '  return cloudRegionsCover(up, radiusM, clamp(c, 0.0, 1.0));\n}');
+}
+
 const CLOUD_FIELD_FUNCTIONS = /* glsl */ `
 #ifdef WH_LOCAL_UP
 ${CLOUD_TERMS_GLSL}
@@ -192,11 +244,12 @@ vec2 cloudShareRange(vec2 xz) {
  * there, 0–1 (y). The share is then that of the pattern blended toward the share the depth lets through, between
  * the share under a clear sky and under a cloud that lets no sun through (volumetric clouds, `CloudShadowSource`).
  */
-export function cloudShadowFillFs(o: { cloudField?: boolean; depth?: string } = {}): string {
+export function cloudShadowFillFs(o: { cloudField?: boolean; cloudRegions?: boolean; depth?: string } = {}): string {
   const field = o.cloudField === true;
+  const regions = field && o.cloudRegions === true;
   return /* glsl */ `#include <header>
 #include <noise>
-${field ? CLOUD_FIELD_FUNCTIONS : ''}${cloudShareFunctions(field)}
+${field ? cloudFieldFunctions(regions) : ''}${cloudShareFunctions(field)}
 ${o.depth ? `${o.depth}
 #define WH_CLOUD_SHADOW_DEPTH 1
 ${cloudShareRange(field)}` : ''}
@@ -266,13 +319,15 @@ void main() {
  * frame's cover); G: the deck share of the clouds (0 heaped, 1 a flat deck) and B: the precipitation, both from the
  * cover by `u_weatherRules` (x, y the cover over which the clouds flatten into a deck, z, w the cover over which they
  * start to rain up to the heaviest) and `u_weatherConvection` (the share of the rain that falls from tall clouds), as
- * `cloudWeatherKind` on the CPU; A: 1. `u_weatherTexels`: texels per edge.
+ * `cloudWeatherKind` on the CPU, with `cloudRegions` (radial up) the regions' own laid over them (`cloudFieldKind`);
+ * A: 1. `u_weatherTexels`: texels per edge.
  */
-export function cloudWeatherFillFs(o: { cloudField?: boolean } = {}): string {
+export function cloudWeatherFillFs(o: { cloudField?: boolean; cloudRegions?: boolean } = {}): string {
   const field = o.cloudField === true;
+  const regions = field && o.cloudRegions === true;
   return /* glsl */ `#include <header>
 #include <noise>
-${field ? CLOUD_FIELD_FUNCTIONS : ''}
+${field ? cloudFieldFunctions(regions) : ''}
 uniform float u_weatherTexels;
 uniform int u_weatherFace;
 uniform vec4 u_weatherTile;
@@ -297,7 +352,12 @@ void main() {
   float cover = u_snow.w;
 #endif
   float rain = smoothstep(u_weatherRules.z, u_weatherRules.w, cover);
-  float deck = smoothstep(u_weatherRules.x, u_weatherRules.y, cover) * (1.0 - clamp(u_weatherConvection, 0.0, 1.0) * rain);
+  float deck = smoothstep(u_weatherRules.x, u_weatherRules.y, cover) * (1.0 - clamp(u_weatherConvection, 0.0, 1.0) * rain);${regions ? `
+#ifdef WH_LOCAL_UP
+  vec2 kind = cloudRegionsKind(up, u_upCenter.w, vec2(deck, rain));
+  deck = kind.x;
+  rain = kind.y;
+#endif` : ''}
   o_color = vec4(cover, deck, rain, 1.0);
 }`;
 }
@@ -320,8 +380,9 @@ vec4 cloudWeatherTile(sampler2D map, vec4 tile, vec2 xz) { return textureLod(map
  * `WH_SHADOW_QUERY`, so a material may include `<shadow>`, `<lighting>` or both in any order. `cloudField` and
  * `cloudShadow` as for `lightingGlsl`.
  */
-export function shadowGlsl(o: { cloudField?: boolean; cloudShadow?: boolean } = {}): string {
+export function shadowGlsl(o: { cloudField?: boolean; cloudShadow?: boolean; cloudRegions?: boolean } = {}): string {
   const field = o.cloudField === true;
+  const regions = field && o.cloudRegions === true;
   const shadow = o.cloudShadow === true;
   return /* glsl */ `
 #ifndef WH_SHADOW_QUERY
@@ -333,7 +394,7 @@ uniform sampler2DShadow u_shadowMap;
 // it from their position, so lightOn, called after one of them, lights for the same place; lightOnAt states the place.
 vec3 whUpHere = vec3(0.0, 1.0, 0.0);
 #endif
-${field ? CLOUD_FIELD_FUNCTIONS : ''}${cloudShareFunctions(field)}${shadow ? 'uniform sampler2D u_cloudShadow;\n' : ''}
+${field ? cloudFieldFunctions(regions) : ''}${cloudShareFunctions(field)}${shadow ? 'uniform sampler2D u_cloudShadow;\n' : ''}
 // Cloud shadow: 1 = full sun, less under a cloud. The pattern is anchored in the world and drifts with the wind.
 // Three layers of smooth noise, the smallest is tens of metres, so there is nothing to fight with even from afar.
 float cloudLight(vec3 worldPos) {
@@ -420,10 +481,13 @@ export const SHADOW_QUERY = shadowGlsl();
  * The lighting include. Without options it is `LIGHTING`. With `cloudField` (the block holds the slot
  * `CLOUD_FIELD_SLOT`) radial up gains `cloudFieldCover` and `cloudFieldAt`, and `cloudLight` reads the cover by place.
  * With `cloudShadow` (the block holds the slot `CLOUD_SHADOW_SLOT`) `cloudLight` reads the cloud shadow texture
- * (`u_cloudShadow`) where it reaches. Both also bring `cloudShareAt`, the share at a point of the base surface. It
- * begins with the shadow query (`shadowGlsl`, guarded so `<shadow>` may be included as well).
+ * (`u_cloudShadow`) where it reaches. Both also bring `cloudShareAt`, the share at a point of the base surface. With
+ * `cloudRegions` as well (the slot was made with `CloudCoverField.regions`) the cover by place has the regions laid over
+ * it and the include brings `cloudRegionWeight`, `cloudRegionsCover`, `cloudRegionsKind` and `cloudRegionsLayer`
+ * (`CLOUD_REGIONS_GLSL`). It begins with the shadow query (`shadowGlsl`, guarded so `<shadow>` may be included as
+ * well).
  */
-export function lightingGlsl(o: { cloudField?: boolean; cloudShadow?: boolean } = {}): string {
+export function lightingGlsl(o: { cloudField?: boolean; cloudShadow?: boolean; cloudRegions?: boolean } = {}): string {
   return /* glsl */ `${shadowGlsl(o)}
 // Light as a multiple of the surface colour: warm sun, cool shadow.
 vec3 lightOn(vec3 n, float sun, float ao) {

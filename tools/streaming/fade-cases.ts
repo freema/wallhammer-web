@@ -28,7 +28,7 @@ import { DEFAULT_STREAMING } from '../../packages/wallhammer-web/src/world/index
 import type { CellProvider, StreamingConfig, Ticket } from '../../packages/wallhammer-web/src/world/index.ts';
 import { StreamedWorld, materialDrawOrder } from '../../packages/wallhammer-web/src/runtime/streaming.ts';
 import type { StreamedWorldOptions } from '../../packages/wallhammer-web/src/runtime/streaming.ts';
-import { FadeBook, formBands } from '../../packages/wallhammer-web/src/runtime/cell-fade.ts';
+import { FadeBook, formBands, inBands } from '../../packages/wallhammer-web/src/runtime/cell-fade.ts';
 import { DITHER_FADE_GLSL, ditherBandAt, ditherBandKept, ditherKept, ditherThreshold } from '../../packages/wallhammer-web/src/core/dither-fade.ts';
 import { passDrawState } from '../../packages/wallhammer-web/src/render/index.ts';
 import type { DrawContext, Material, Renderer } from '../../packages/wallhammer-web/src/render/index.ts';
@@ -275,7 +275,7 @@ interface FakeShadows {
   shadowMode?: string;
 }
 
-function recordingWorld(o: Partial<StreamedWorldOptions>, takes: Record<string, string[]>, World: typeof StreamedWorld = StreamedWorld, clock?: { t: number }, shadows: FakeShadows = {}, names: readonly string[] = ['ground', 'prop']): { w: StreamedWorld; rec: Rec; activity: () => number; frame: (pass: 'color' | 'shadow') => void; renderer: Record<string, unknown>; states: Record<string, Record<string, unknown>>; materials: Record<string, Material> } {
+function recordingWorld(o: Partial<StreamedWorldOptions>, takes: Record<string, string[]>, World: typeof StreamedWorld = StreamedWorld, clock?: { t: number }, shadows: FakeShadows = {}, names: readonly string[] = ['ground', 'prop'], split: Readonly<Record<string, string>> = {}): { w: StreamedWorld; rec: Rec; activity: () => number; frame: (pass: 'color' | 'shadow') => void; renderer: Record<string, unknown>; states: Record<string, Record<string, unknown>>; materials: Record<string, Material> } {
   const rec: Rec = { log: [], draws: [], deleted: 0, live: 0, peak: 0, invalidated: 0, invalidatedIn: [], state: { ...FAKE_BASE } };
   let tags = 0;
   const r = fakeRenderer() as unknown as Record<string, unknown>;
@@ -355,11 +355,15 @@ function recordingWorld(o: Partial<StreamedWorldOptions>, takes: Record<string, 
       },
     }) as unknown as DrawContext;
   let activity = 0;
+  // `split`: a material name and the name of its fading material (`fadingMaterials`); the fading ones are not the world's materials.
+  const seconds = new Set(Object.values(split));
+  const own = Object.fromEntries(Object.entries(materials).filter(([n]) => !seconds.has(n)));
   const w = new World({
     renderer: r as unknown as Renderer,
     provider: instant,
     config: CONFIG,
-    materials: { ...materials },
+    materials: own,
+    ...(seconds.size > 0 ? { fadingMaterials: Object.fromEntries(Object.entries(split).map(([n, f]) => [n, materials[f]!])) } : {}),
     archetypes: { thing: { material: 'prop', lods: LODS.map((d) => ({ mesh: { count: 3 } as never, maxDistance: d })) } },
     onActivity: () => void activity++,
     ...(clock ? { now: () => clock.t } : {}),
@@ -1366,6 +1370,194 @@ async function materialStateOnce(): Promise<Result> {
   return pass(`${out.join(', ')}: prop (own state), ground, xtra: 2 state calls, every later draw on the base`);
 }
 
+// --- A second material for what fades (`StreamedWorldOptions.fadingMaterials`) -----------------------------------------
+
+/** One frame of a pass in `fadeTrace`: its draws and, per drawn cell key (offset|level), whether the cell fades. */
+interface TraceFrame {
+  pass: 'color' | 'shadow';
+  draws: Rec['draws'];
+  /** Keys of cells coming in or going out, and of drawn cells with a batch across a band (seen from the pass's eye). */
+  fadingCells: Set<string>;
+  bandCells: Set<string>;
+  /** Keys held by two copies, one fading and one whole (the draws do not tell them apart). */
+  twoCopies: Set<string>;
+}
+
+/**
+ * A scripted run with the blend on (the path of `offTrace`, its eye climbing through the bands at 6,000 and 12,000 m,
+ * the cover swapping as it goes): every device call of 400 frames, colour and shadow, and per frame its draws.
+ */
+export async function fadeTrace(W: typeof StreamedWorld, takes: Record<string, string[]>, split: Readonly<Record<string, string>> = {}): Promise<{ log: string[]; frames: TraceFrame[] }> {
+  const clock = { t: 0 };
+  const names = ['ground', 'prop', ...Object.values(split)];
+  const { w, rec, frame } = recordingWorld({ fade: { durationMs: 200, bandShare: 0.1 } }, takes, W, clock, {}, names, split);
+  const path = [0, 0, 0, 2000, 4000, 8000, 8000, 8000, 30000, 30000, 31000];
+  const frames: TraceFrame[] = [];
+  const inner = w as unknown as { eye: number[]; shadowEye: number[]; bands: Map<string, ReturnType<typeof formBands>>; box(g: unknown): { min: number[]; max: number[] }; fades: Inside['fades']; drawList: FadedCell[] };
+  const look = (pass: 'color' | 'shadow'): TraceFrame => {
+    const book = inner.fades!;
+    const fading = new Set([...book.incoming(), ...book.outgoing()].map((g) => drawKeyOf(w, g)));
+    const whole = new Set(inner.drawList.filter((g) => ![...book.incoming()].includes(g)).map((g) => drawKeyOf(w, g)));
+    const twoCopies = new Set([...fading].filter((k) => whole.has(k)));
+    const bands = inner.bands.get('thing')!;
+    const eye = pass === 'shadow' ? inner.shadowEye : inner.eye;
+    const bandCells = new Set<string>();
+    for (const g of [...inner.drawList, ...book.outgoing()]) {
+      const b = inner.box(g);
+      let near = 0;
+      let far = 0;
+      for (let i = 0; i < 3; i++) {
+        const d = Math.max(b.min[i]! - eye[i]!, 0, eye[i]! - b.max[i]!);
+        near += d * d;
+        const e = Math.max(Math.abs(eye[i]! - b.min[i]!), Math.abs(eye[i]! - b.max[i]!));
+        far += e * e;
+      }
+      if (inBands(bands, Math.sqrt(near), Math.sqrt(far))) bandCells.add(drawKeyOf(w, g));
+    }
+    return { pass, draws: [], fadingCells: fading, bandCells, twoCopies };
+  };
+  for (let i = 0; i < 400; i++) {
+    const x = 32768 + path[Math.min(path.length - 1, Math.floor(i / 36))]!;
+    w.setTickets(camera(x, 32868, 50 + (i % 7)));
+    w.setEye([x, 50 + i * 20, 32868]);
+    w.step();
+    clock.t += 16;
+    await tick();
+    for (const pass of ['color', 'shadow'] as const) {
+      const f = look(pass);
+      rec.draws.length = 0;
+      frame(pass);
+      f.draws = [...rec.draws];
+      frames.push(f);
+    }
+    rec.log.push(JSON.stringify(w.stats()));
+  }
+  w.dispose();
+  rec.log.push(`deleted ${rec.deleted}`);
+  return { log: rec.log, frames };
+}
+
+/** The committed digests of `fadeTrace` by the world before `fadingMaterials` (`fade-on-trace.json`), per program kind. */
+const ON_TRACE = new URL('./fade-on-trace.json', import.meta.url);
+/** The runs of `fadeTrace` the digests hold: programs that take nothing, and programs that take the fade and the band. */
+export const ON_TRACE_RUNS: [string, Record<string, string[]>][] = [
+  ['plain programs', {}],
+  ['programs that take the fade', { ground: ['u_whFade'], prop: ['u_whFade', 'u_whFadeBand'] }],
+];
+
+/** With the blend on and no `fadingMaterials`, every device call equals the world before that option. */
+async function fadeOnIdentical(): Promise<Result> {
+  if (!existsSync(ON_TRACE)) return fail(`no digest of the world before the option at ${ON_TRACE.pathname}`);
+  const want = JSON.parse(readFileSync(ON_TRACE, 'utf8')) as Record<string, ReturnType<typeof traceDigest>>;
+  const problems: string[] = [];
+  const counts: string[] = [];
+  for (const [name, takes] of ON_TRACE_RUNS) {
+    const w = want[name];
+    if (!w || w.calls === 0 || w.draws === 0) {
+      problems.push(`${name}: no committed digest`);
+      continue;
+    }
+    const got = traceDigest((await fadeTrace(StreamedWorld, takes)).log);
+    counts.push(`${name} ${w.calls} calls (${w.draws} draws)`);
+    if (got.sha256 === w.sha256 && got.calls === w.calls) continue;
+    const chunk = got.chunks.findIndex((c, i) => c !== w.chunks[i]);
+    problems.push(`${name}: ${got.calls} calls (${got.draws} draws) against ${w.calls} (${w.draws}); first differing chunk ${chunk} (calls ${chunk * w.chunkCalls} …)`);
+  }
+  if (problems.length) return fail(problems.join('; '));
+  return pass(`400 scripted frames with the blend on, colour and shadow: ${counts.join(', ')}, equal to the committed traces of the world before fadingMaterials`);
+}
+
+/**
+ * With `fadingMaterials`: the fading material draws exactly what fades (the cells coming in or going out, the batches
+ * across a band) and the plain one everything else, in both passes; and the draws, with their fade and band uniforms,
+ * are the same as with one program that takes the fade (so every pixel is covered as before), frame by frame.
+ */
+async function fadingMaterialsSplit(): Promise<Result> {
+  const one = await fadeTrace(StreamedWorld, { ground: ['u_whFade'], prop: ['u_whFade', 'u_whFadeBand'] });
+  const two = await fadeTrace(StreamedWorld, { groundFading: ['u_whFade'], propFading: ['u_whFade', 'u_whFadeBand'] }, { ground: 'groundFading', prop: 'propFading' });
+  const problems: string[] = [];
+  let fadingDraws = 0;
+  let plainDraws = 0;
+  let bandDraws = 0;
+  let cellDraws = 0;
+  let shadowFading = 0;
+  let skipped = 0;
+  const zero = (v: number[] | null): boolean => !v || v.every((x) => x === 0);
+  // A band's ramps change pixels only where the batch's box meets the band (every fragment lies between its box's
+  // nearest and farthest distance): elsewhere the band uniform one program is given keeps every pixel, as none does.
+  const key = (d: Rec['draws'][number], f: TraceFrame): string => {
+    const cell = `${d.offset}|${d.level}`;
+    const band = zero(d.band) || !f.bandCells.has(cell) ? '-' : d.band!.join(',');
+    return `${d.material.replace(/Fading$/, '')} ${d.mesh} ${cell} ${zero(d.fade) ? '-' : d.fade!.join(',')} ${band}`;
+  };
+  if (one.frames.length !== two.frames.length) problems.push(`${one.frames.length} frames against ${two.frames.length}`);
+  for (let i = 0; i < Math.min(one.frames.length, two.frames.length); i++) {
+    const a = one.frames[i]!;
+    const b = two.frames[i]!;
+    const ka = a.draws.map((d) => key(d, b)).sort();
+    const kb = b.draws.map((d) => key(d, b)).sort();
+    if (ka.join('\n') !== kb.join('\n') && problems.length < 4) problems.push(`frame ${i >> 1} ${b.pass}: ${ka.length} draws with one program, ${kb.length} with two, not the same`);
+    for (const d of b.draws) {
+      const cell = `${d.offset}|${d.level}`;
+      if (b.twoCopies.has(cell)) {
+        skipped++;
+        continue;
+      }
+      const fadingMaterial = d.material.endsWith('Fading');
+      const fades = b.fadingCells.has(cell) || (d.material.startsWith('prop') && b.bandCells.has(cell));
+      if (fadingMaterial !== fades && problems.length < 8) problems.push(`frame ${i >> 1} ${b.pass}: ${d.material} drew ${cell}, which ${fades ? 'fades' : 'does not fade'}`);
+      if (fadingMaterial) {
+        fadingDraws++;
+        if (b.pass === 'shadow') shadowFading++;
+        if (b.fadingCells.has(cell)) cellDraws++;
+        else bandDraws++;
+      } else plainDraws++;
+    }
+  }
+  const detail = `400 frames, colour and shadow: ${fadingDraws} draws with the fading materials (${cellDraws} of cells coming in or going out, ${bandDraws} of batches across a band; ${shadowFading} in the shadow pass), ${plainDraws} with the plain ones, ${skipped} of places held by two copies not judged; the draws and their fade uniforms equal to one program's in every frame`;
+  if (fadingDraws === 0 || plainDraws === 0 || cellDraws === 0 || bandDraws === 0 || shadowFading === 0 || problems.length) return fail(`${detail}${problems.length ? `; ${problems.join('; ')}` : ''}`);
+  return pass(detail);
+}
+
+/** `fadingMaterials`: the colour pass's count in the stats, and a fading material with other attribute locations refused. */
+async function fadingMaterialsStats(): Promise<Result> {
+  const clock = { t: 0 };
+  // One form out to 1,000 km: no batch lies across a band, only the cells' coming in fades.
+  const archetypes = { thing: { material: 'prop', lods: [{ mesh: { count: 3 } as never, maxDistance: 1e6 }] } };
+  const { w, frame } = recordingWorld({ fade: { durationMs: 200 }, archetypes }, { propFading: ['u_whFade'] }, StreamedWorld, clock, {}, ['ground', 'prop', 'propFading'], { prop: 'propFading' });
+  w.setEye([32768 + 100, 50, 32768 + 100]);
+  w.setTickets(camera(32768 + 100, 32768 + 100, 50));
+  let most = 0;
+  let sum = 0;
+  let frames = 0;
+  for (let i = 0; i < 600 && (i < 2 || w.fading || !w.settled); i++, frames++) {
+    w.step();
+    clock.t += 16;
+    await tick();
+    frame('color');
+    const n = w.stats().fade?.fadingDraws ?? -1;
+    most = Math.max(most, n);
+    sum += n;
+  }
+  w.step();
+  frame('color');
+  const quiet = w.stats().fade?.fadingDraws;
+  w.dispose();
+  const plain = recordingWorld({ fade: { durationMs: 200 } }, {});
+  const without = 'fadingDraws' in (plain.w.stats().fade ?? {});
+  plain.w.dispose();
+  let refused = '';
+  try {
+    const m = { name: 'x', program: () => null, state: {}, attribs: { a_position: 3 } } as unknown as Material;
+    recordingWorld({ fade: {}, fadingMaterials: { prop: m } }, {}).w.dispose();
+  } catch (e) {
+    refused = (e as Error).message;
+  }
+  const detail = `a first fill: most fading draws in a frame ${most}, ${sum} over ${frames} frames, ${quiet} once quiet; without the option the stats have no count: ${!without}; other attribute locations: ${refused || 'accepted'}`;
+  if (most === 0 || quiet !== 0 || without || !refused) return fail(detail);
+  return pass(detail);
+}
+
 export const FADE_CASES: [string, () => Promise<Result>, number][] = [
   ['fade-dither-complementary', ditherComplementary, 30_000],
   ['fade-dither-glsl-twin', ditherGlslTwin, 5_000],
@@ -1388,6 +1580,9 @@ export const FADE_CASES: [string, () => Promise<Result>, number][] = [
   ['fade-held-clock', heldFadeClock, 30_000],
   ['morph-shadow-jump', morphShadowJump, 30_000],
   ['fade-off-identical', offIdentical, 60_000],
+  ['fade-on-identical', fadeOnIdentical, 60_000],
+  ['fading-materials-split', fadingMaterialsSplit, 60_000],
+  ['fading-materials-stats', fadingMaterialsStats, 30_000],
   ['material-order-pure', materialOrderPure, 10_000],
   ['material-order-world', materialOrderWorld, 60_000],
   ['material-order-state', materialOrderState, 60_000],

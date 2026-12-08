@@ -39,6 +39,9 @@
 // and cells that join or leave the drawn cover come in and go out over fadems=<ms> (default 400), both by a dither.
 // lodscale=<k> scales the props' form distances (default 1), to see the bands near the eye.
 // The panel and `__wh.stats().streaming.fade` count the batches in a band, the draws they add and the cells fading.
+// fadeprog=split (with fade=1) draws the props with two programs (StreamedWorldOptions.fadingMaterials): the dither
+// program only for what fades in the frame, the plain one (no discard) for the rest; the panel and
+// `__wh.stats().streaming.fade.fadingDraws` count the draws of the dither program.
 
 import { DEFAULT_WEATHER, PerspectiveOrbitRig, definePalette } from 'wallhammer-web';
 import type { WeatherState } from 'wallhammer-web';
@@ -170,7 +173,9 @@ let heldTime: number | null = null;
 /** The fade (fade=1): plain levels only. Without the key the world gets exactly the options it had. */
 const fadeOn = q.get('fade') === '1' && !smooth;
 const fadeOptions = fadeOn ? { durationMs: Math.max(0, num('fadems', 400)), ...(q.has('bandm') ? { bandM: Math.max(0, num('bandm', 0)) } : { bandShare: Math.max(0, num('band', 0.1)) }) } : null;
-const [terrain, prop] = (smooth ? [TERRAIN_MORPH_MATERIAL, PROP_MORPH_MATERIAL] : [TERRAIN_MATERIAL, fadeOn ? PROP_FADE_MATERIAL : PROP_MATERIAL]).map((m) => renderer.material(m)) as [Material, Material];
+/** fadeprog=split: the plain prop program for what does not fade, the dither program only for what does. */
+const fadeSplit = fadeOn && q.get('fadeprog') === 'split';
+const [terrain, prop] = (smooth ? [TERRAIN_MORPH_MATERIAL, PROP_MORPH_MATERIAL] : [TERRAIN_MATERIAL, fadeOn && !fadeSplit ? PROP_FADE_MATERIAL : PROP_MATERIAL]).map((m) => renderer.material(m)) as [Material, Material];
 /**
  * Smooth levels measure the error in CSS pixels of this view (both cameras have a 50° field of view). The view never
  * counts as smaller than the one that splits a cell at `SMOOTH_MIN_SPLIT_EDGES` edges: below that the blend between
@@ -193,6 +198,7 @@ const world = new StreamedWorld({
   morph: smooth,
   // Only the blend follows the held clock: the upload and generation budgets keep the real one.
   ...(fadeOptions ? { fade: fadeOptions, fadeNow: () => heldTime ?? performance.now() } : {}),
+  ...(fadeSplit ? { fadingMaterials: { prop: renderer.material(PROP_FADE_MATERIAL) } } : {}),
   materials: stripOn ? { terrain, prop, strip: renderer.material(STRIP_MATERIAL) } : dmgOn ? { terrain, prop, structure: renderer.material(STRUCTURE_MATERIAL) } : placements ? { terrain, prop, placement: renderer.material(PLACEMENT_MATERIAL) } : { terrain, prop },
   archetypes: {
     tree: { material: 'prop', lods: [{ mesh: treeMesh(true), maxDistance: 700 * lodScale }, { mesh: treeMesh(false), maxDistance: 2600 * lodScale }] },
@@ -472,7 +478,7 @@ function fadeLine(): string {
   const f = world.stats().fade;
   if (!f || !fadeOptions) return '';
   const band = 'bandM' in fadeOptions ? `${fmt(fadeOptions.bandM ?? 0)} m` : `${fmt((fadeOptions.bandShare ?? 0) * 100)} %`;
-  return `fade   band ${band}, ${fmt(fadeOptions.durationMs)} ms, shadows ${f.shadow}   in a band ${f.bandBatches} batches (+${f.bandDraws} draws)   coming in ${f.incoming}  going out ${f.outgoing} (${mb(f.outgoingBytes)}, ${f.outgoingDraws} draws)${world.fading ? '  fading' : ''}`;
+  return `fade   band ${band}, ${fmt(fadeOptions.durationMs)} ms, shadows ${f.shadow}   in a band ${f.bandBatches} batches (+${f.bandDraws} draws)   coming in ${f.incoming}  going out ${f.outgoing} (${mb(f.outgoingBytes)}, ${f.outgoingDraws} draws)${f.fadingDraws !== undefined ? `   fading program ${f.fadingDraws} draws` : ''}${world.fading ? '  fading' : ''}`;
 }
 function overlayText(): string {
   const s = world.stats();
@@ -504,7 +510,7 @@ function overlayText(): string {
 /** The URL hash of the current view; it keeps `marks=` of the address the page was opened with. */
 function viewHash(): string {
   const v = view.state();
-  return `seed=${seed}&${free ? freeHash(free) : `x=${pos.x.toFixed(1)}&z=${pos.z.toFixed(1)}&yaw=${v.yawDeg.toFixed(1)}&pitch=${v.pitchDeg.toFixed(1)}&dist=${v.distance.toFixed(0)}`}&hour=${env.day.time.toFixed(2)}&w=${weatherName}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${smooth ? `&lod=smooth${q.has('px') ? `&px=${q.get('px')}` : ''}${q.has('cells') ? `&cells=${q.get('cells')}` : ''}` : ''}${precision.hash}${shadowMode ? `&shadows=${shadowMode}` : ''}${reuseOn ? '&reuse=1' : ''}${stripOn ? '&strip=1' : ''}${dmgOn ? `&dmg=1${q.has('cap') ? `&cap=${dmgCap}` : ''}${store.structures > 0 ? `&d=${store.text()}` : ''}` : ''}${volOn ? '' : '&vol=0'}${planMode ? `&plans=${planMode}` : ''}${keepOn ? '&keep=1' : ''}${affineOn ? '&affine=1' : ''}${q.has('lodscale') ? `&lodscale=${lodScale}` : ''}${fadeOn ? `&fade=1${q.has('fadems') ? `&fadems=${q.get('fadems')}` : ''}${q.has('band') ? `&band=${q.get('band')}` : ''}${q.has('bandm') ? `&bandm=${q.get('bandm')}` : ''}` : ''}${q.has('marks') ? `&marks=${q.get('marks')}` : ''}`;
+  return `seed=${seed}&${free ? freeHash(free) : `x=${pos.x.toFixed(1)}&z=${pos.z.toFixed(1)}&yaw=${v.yawDeg.toFixed(1)}&pitch=${v.pitchDeg.toFixed(1)}&dist=${v.distance.toFixed(0)}`}&hour=${env.day.time.toFixed(2)}&w=${weatherName}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${smooth ? `&lod=smooth${q.has('px') ? `&px=${q.get('px')}` : ''}${q.has('cells') ? `&cells=${q.get('cells')}` : ''}` : ''}${precision.hash}${shadowMode ? `&shadows=${shadowMode}` : ''}${reuseOn ? '&reuse=1' : ''}${stripOn ? '&strip=1' : ''}${dmgOn ? `&dmg=1${q.has('cap') ? `&cap=${dmgCap}` : ''}${store.structures > 0 ? `&d=${store.text()}` : ''}` : ''}${volOn ? '' : '&vol=0'}${planMode ? `&plans=${planMode}` : ''}${keepOn ? '&keep=1' : ''}${affineOn ? '&affine=1' : ''}${q.has('lodscale') ? `&lodscale=${lodScale}` : ''}${fadeOn ? `&fade=1${q.has('fadems') ? `&fadems=${q.get('fadems')}` : ''}${q.has('band') ? `&band=${q.get('band')}` : ''}${q.has('bandm') ? `&bandm=${q.get('bandm')}` : ''}${fadeSplit ? '&fadeprog=split' : ''}` : ''}${q.has('marks') ? `&marks=${q.get('marks')}` : ''}`;
 }
 let lastHash = '';
 setInterval(() => {

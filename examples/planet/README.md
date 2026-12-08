@@ -28,7 +28,7 @@ Then open <http://127.0.0.1:5281/planet/>. Another port: `EXAMPLES_PORT=5291 doc
 - `B` measures a frame of the current view with the graphics work finished. `H` hides the panel.
 - `R` switches the air between its tables and the reference quality (every pixel integrates its own view ray), to
   compare the two pictures and their frame times.
-- `C` hides and shows the clouds (and with them the rain and their shadows).
+- `C` hides and shows the clouds (and with them the rain and their shadows). `K` takes the deck of `#deck=1` away and brings it back.
 - `M` plays the movie and stops it (see [Movie mode](#movie-mode)).
 - `G` drops to the ground under the camera and walks there, and back to the free camera (see
   [Walk mode](#walk-mode)). While walking, `E` greets the figure near the start and passes it the box, `T` waves,
@@ -66,6 +66,8 @@ URL hash (kept up to date while flying by hand):
 | `clouds` | 1 | `0` builds the page without clouds, rain and cloud shadows. |
 | `vol` | 1 | `0` keeps only the cloud shell: no volumetric clouds near the ground. |
 | `cover` | none | `0`–`1`: one cloud cover over the whole planet in place of the profile and its patches (rain from 0.6). |
+| `deck` | none | `1` lays a low deck (300–1300 m, under the heaped clouds) over the coast of the sea views, a region of the cover by place with its own cover, type and cloud layer; `fog` a sea fog from the water up to 500 m there instead. `K` and `__wh.setDeck(on)` take it away and bring it back; the views `deck-above`, `deck-edge`, `deck-below`, `deck-far` and `deck-fog` show it. |
+| `seaorder` | none | `after` draws the near sea after the clouds (`moveCloudsBefore`), an order once advised for water: from inside or above a cloud sheet the water then shows through it (compare `#deck=fog&view=deck-fog` with and without). |
 | `movie` | 0 | `1` plays the movie from the start as soon as the page has loaded. |
 | `bars` | 1 | `0` plays the movie without the letterbox bars. |
 | `walk` | 0 | `1` starts walking on the ground under the start place; `pitch` is then the following view's and `dist` its boom. Without `lat` and `lon` the place, the heading and the hour are the walk's own start (see [Walk mode](#walk-mode)). |

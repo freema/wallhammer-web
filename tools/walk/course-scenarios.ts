@@ -3,7 +3,7 @@
 // ability shows up here before anyone opens the page; and the figure's poses through a jump (examples/movement/src/pose.ts).
 
 import { Walker, newWalkIntent } from '../../packages/wallhammer-web/src/world/walker.ts';
-import { PIT, PILLAR_GAPS_M, PILLAR_RADIUS_M, PILLAR_Z, PLATFORMS, RAMP_HEIGHT_M, buildCourse, pillarGapX } from '../../examples/movement/src/course.ts';
+import { HEADROOM_LANES, HEADROOM_STEP_M, PIT, PILLAR_GAPS_M, PILLAR_RADIUS_M, PILLAR_Z, PLATFORMS, RAMP_HEIGHT_M, buildCourse, pillarGapX } from '../../examples/movement/src/course.ts';
 import type { Course } from '../../examples/movement/src/course.ts';
 import { driveTo } from '../../examples/movement/src/drive.ts';
 import type { DriveOptions, WalkState } from '../../examples/movement/src/drive.ts';
@@ -120,6 +120,24 @@ const platforms: Scenario = {
   },
 };
 
+const headroom: Scenario = {
+  name: 'course-step-headroom',
+  run() {
+    // Up the middle of each lane toward the step (face at z = 100) and on to z 103: under the slab at 1.8 m the body
+    // (1.7 m) meets the step as a wall and its head stays under the slab; under the one at 2 m it goes up the step.
+    const lane = (i: number): { end: WalkState; t: Track } => {
+      const x = HEADROOM_LANES[i]![0] + 1.2;
+      return go(standAt(x, 95), x, 103, 8);
+    };
+    const low = lane(0);
+    const high = lane(1);
+    const under = HEADROOM_LANES[0]![1];
+    const ok = low.t.maxY === 0 && low.end.z <= 100 - R + 1e-3 && low.end.z > 100 - R - 0.05 && low.t.maxY + 1.7 <= under
+      && Math.abs(high.end.y - HEADROOM_STEP_M) < 1e-9 && high.end.z > 102.5;
+    return verdict(ok, `slab at ${under} m: stopped at z ${f(low.end.z)} (face 100), highest feet ${f(low.t.maxY)}; slab at ${HEADROOM_LANES[1]![1]} m: up to y ${f(high.end.y)} at z ${f(high.end.z)}`);
+  },
+};
+
 const passages: Scenario = {
   name: 'course-passages',
   run() {
@@ -214,4 +232,4 @@ const jumpPose: Scenario = {
   },
 };
 
-export const COURSE_SCENARIOS: Scenario[] = [walls, pillars, steps, ramps, platforms, passages, thinWall, footbridge, jumpPose];
+export const COURSE_SCENARIOS: Scenario[] = [walls, pillars, steps, ramps, platforms, passages, headroom, thinWall, footbridge, jumpPose];

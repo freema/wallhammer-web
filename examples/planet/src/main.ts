@@ -38,6 +38,13 @@
 //   view=<name> starts in one of the views of `__wh.presets()` (the strip, cloud and sea views, `walk`, `split-crest`).
 //   clouds=0 builds the page without clouds, rain and their shadows; vol=0 keeps only the cloud shell (no volumetric
 //   clouds); cover=0..1 puts one cloud cover over the whole planet in place of the profile and its patches.
+//   deck=1 adds a low deck over the coast of the sea views (weather.ts `planetDeck`): a region of the cover by place
+//   with its own cover, deck share and cloud layer (300–1300 m, under the heaped clouds), drawn by the volume, the
+//   shell and the cloud shadows alike; key K and `__wh.setDeck(on)` take it away and bring it back; the views
+//   `deck-above`, `deck-edge`, `deck-below` and `deck-far` show it. deck=fog lays a sea fog from the water up to 500 m
+//   there instead (weather.ts `planetSeaFog`; view `deck-fog`, from 110 m inside it).
+//   seaorder=after draws the near sea after the clouds (`engine.moveCloudsBefore(seaNear)`), the order once advised
+//   for water: the water then covers a cloud sheet below the eye (see `deck=fog`). Kept to show the difference.
 //   movie=1 plays the movie (movie.ts) once the page has loaded; bars=0 leaves out its letterbox bars.
 //   time: the animation time in seconds, held there (it places the clouds).
 //   marks=0 hides the pins of the marks (dev server only, marks.ts); marks=1 turns the marks on in a page driven by a
@@ -57,7 +64,7 @@
 import { definePalette } from 'wallhammer-web';
 import type { DepthMode, Vec3, View } from 'wallhammer-web/base';
 import { FreeRig } from 'wallhammer-web/camera';
-import { DEFAULT_WEATHER, atmosphereFor, cloudFieldSlot, sphereSunDirection } from 'wallhammer-web/env';
+import { DEFAULT_WEATHER, atmosphereFor, cloudFieldSlot, cloudRegionWeight, sphereSunDirection } from 'wallhammer-web/env';
 import type { Material } from 'wallhammer-web/render';
 import { bindFreeInput, workersAvailable } from 'wallhammer-web/platform';
 import { GeneratorCellProvider, SolidIndex, pixelsPerRadian } from 'wallhammer-web/world';
@@ -74,7 +81,7 @@ import { STRIP_HALF_WIDTHS, planetStripCellGenerator, planetStrips, stripGroundH
 import { moveProfile, nextMoveProfile } from '../../shared/src/figures/profiles.ts';
 import { GroupLayer } from './group-layer.ts';
 import { PlanetWalk, drawnGroundRadius } from './walk.ts';
-import { NO_CLOUD_FIELD, PLANET_WIND, planetCloudField, planetWeatherAt } from './weather.ts';
+import { NO_CLOUD_FIELD, PLANET_WIND, planetCloudField, planetDeck, planetSeaFog, planetWeatherAt } from './weather.ts';
 import { AIR_HEIGHT_M, DEFAULT_SEED, HORIZON_RADIUS_M, MIN_SPLIT_EDGES, OBJECT_LEVEL, OBJECT_SOLIDS, RADIUS_M, SELECTION, SHAPE, directionAt, findSeaPlaces, findSplitCrest, findStart, findWalkStart, groundHeight, latLonOf, planetCellGenerator, planetCellOptions, planetCellQuery, surfaceHeight } from './world.ts';
 
 const q = new URLSearchParams(location.hash.slice(1));
@@ -111,6 +118,12 @@ const cloudsOn = q.get('clouds') !== '0';
 const volumeOn = cloudsOn && q.get('vol') !== '0';
 /** `cover=`: one cloud cover for the whole planet in place of the profile and its patches, null without it. */
 const forcedCover = q.has('cover') ? Math.min(1, Math.max(0, num('cover', 0))) : null;
+/** `deck=1`: the cover by place carries regions (made so when the slot is made), here one low deck over the coast. */
+const deckOn = cloudsOn && (q.get('deck') === '1' || q.get('deck') === 'fog');
+const deckPlace = deckOn ? findSeaPlaces(seed).shallow : null;
+const deck = deckPlace ? (q.get('deck') === 'fog' ? planetSeaFog : planetDeck)(directionAt(deckPlace.latDeg, deckPlace.lonDeg)) : null;
+/** Whether the deck is shown (key K, `__wh.setDeck`). */
+let showDeck = deck !== null;
 
 /** Height of the top of land or water at a point of the base sphere: with the strips the ground is cut and filled. */
 const groundAt = (x: number, y: number, z: number): number => (stripOn ? Math.max(0, stripGroundHeight(seed, x, y, z)) : surfaceHeight(seed, x, y, z));
@@ -270,7 +283,7 @@ const meter = {
  * The cover by place. The materials read its light share (`u_cloudFieldLight`), so the slot is there with `clouds=0`
  * too, holding no cloud anywhere.
  */
-const cloudSlot = cloudFieldSlot({ ...NO_CLOUD_FIELD });
+const cloudSlot = cloudFieldSlot({ ...NO_CLOUD_FIELD, ...(deckOn ? { regions: [] } : {}) });
 const engine = createEngine({
   slots: [cloudSlot],
   // With the clouds: their shadows from a texture, rain or snow under a closed deck and (unless `vol=0`) the
@@ -337,9 +350,9 @@ const world = new StreamedWorld({
   onActivity: () => engine.invalidate(),
 });
 engine.add(world);
-/** The near surface of the sea round the eye, moved by the waves; drawn after the cells (sea.ts). */
+/** The near surface of the sea round the eye, moved by the waves; drawn after the cells and below the clouds (sea.ts). */
 const seaNear = new SeaSurfaceLayer(renderer);
-engine.add(seaNear);
+engine.addBelowClouds(seaNear);
 /** The light shafts while the eye is under the water, over the cells and the near surface (sea.ts). */
 const seaShafts = new SeaShaftsLayer(renderer);
 engine.add(seaShafts);
@@ -394,6 +407,7 @@ if (cloudShell) {
   engine.add(cloudShell);
   if (engine.cloudVolume) engine.cloudVolume.shell = cloudShell;
 }
+if (q.get('seaorder') === 'after') engine.moveCloudsBefore(seaNear);
 renderer.add(seaLens);
 let showClouds = cloudsOn;
 let showLevels = num('levels', 0) === 1;
@@ -538,7 +552,7 @@ let groundCache: { dir: Vec3; groundM: number } | null = null;
 function syncWeather(eye: Vec3, sunDir: Vec3): void {
   const volume = engine.cloudVolume;
   if (!cloudShell || !showClouds) {
-    cloudSlot.params = { ...NO_CLOUD_FIELD };
+    cloudSlot.params = { ...NO_CLOUD_FIELD, ...(deckOn ? { regions: [] } : {}) };
     if (cloudShell) cloudShell.opacity = 0;
     if (volume) {
       volume.enabled = false;
@@ -549,11 +563,16 @@ function syncWeather(eye: Vec3, sunDir: Vec3): void {
     return;
   }
   const timeS = env.time.time;
-  cloudSlot.params = planetCloudField(seed, timeS, forcedCover);
+  cloudSlot.params = { ...planetCloudField(seed, timeS, forcedCover), ...(deckOn ? { regions: deck && showDeck ? [deck] : [] } : {}) };
   const dir = SHAPE.directionOf(eye);
   const gc = groundCache;
   if (!gc || gc.dir[0] !== dir[0] || gc.dir[1] !== dir[1] || gc.dir[2] !== dir[2]) groundCache = { dir, groundM: groundAt(dir[0] * RADIUS_M, dir[1] * RADIUS_M, dir[2] * RADIUS_M) };
-  const w = planetWeatherAt(seed, dir, groundCache!.groundM, timeS, forcedCover);
+  const w0 = planetWeatherAt(seed, dir, groundCache!.groundM, timeS, forcedCover);
+  // Over the deck's place the frame's weather is the deck's (`deck=1`): its cover under its top, fading out over the
+  // kilometre above it (it is all below then), and no rain or snow from it.
+  const rw = deck && showDeck ? cloudRegionWeight(deck, dir, RADIUS_M) : 0;
+  const underDeck = deck ? 1 - Math.min(1, Math.max(0, (SHAPE.altitude(eye) - (deck.topM ?? 0)) / 1000)) : 0;
+  const w = rw > 0 ? { ...w0, cloudCover: w0.cloudCover + ((deck?.cover ?? 0) * underDeck - w0.cloudCover) * rw, precipitation: w0.precipitation * (1 - rw) } : w0;
   weatherHere = { cover: w.cloudCover, rain: w.precipitationKind === 'rain' ? w.precipitation : 0, snow: w.precipitationKind === 'snow' ? w.precipitation : 0 };
   // Cover and fog fade out between the clouds' top (4 km) and twice that, the falling rain or snow between 1.5 and
   // 2 km, fresh snow and wet ground from 20 to 30 km: from high up the frame's light is that of a clear sky.
@@ -734,6 +753,7 @@ const KEYS: Record<string, () => void> = {
   KeyB: () => void (benchMs = measureFrame()),
   KeyR: () => setAirReference(!air?.reference),
   KeyC: () => void (showClouds = cloudsOn && !showClouds),
+  KeyK: () => void (showDeck = deck !== null && !showDeck),
   KeyH: () => panel.classList.toggle('hidden'),
   KeyM: () => (setWalk(false), moviePlayer.toggle()),
   KeyG: () => setWalk(!walk.active),
@@ -816,7 +836,8 @@ function cloudsText(): string {
   const w = weatherHere;
   const fall = w.rain > 0.005 ? `rain ${fmt(w.rain, 2)}` : w.snow > 0.005 ? `snow ${fmt(w.snow, 2)}` : 'dry';
   const shown = engine.cloudVolume ? `volume ${fmt(engine.cloudVolume.weight * 100)} %, shell beyond` : 'shell only (vol=0)';
-  return `cover here ${fmt(w.cover, 2)}  ${fall}${forcedCover !== null ? `  (cover=${forcedCover})` : ''}   ${shown}`;
+  const deckLine = deck ? `\n         deck ${showDeck ? 'shown' : 'away'} (K): cover ${fmt(deck.cover, 2)} in ${fmt(deck.radiusM / 1000, 0)}+${fmt(deck.edgeM / 1000, 0)} km, ${deck.baseM !== undefined && deck.topM !== undefined ? `${fmt(deck.baseM, 0)}–${fmt(deck.topM, 0)} m` : 'in the layer'}` : '';
+  return `cover here ${fmt(w.cover, 2)}  ${fall}${forcedCover !== null ? `  (cover=${forcedCover})` : ''}   ${shown}${deckLine}`;
 }
 
 function panelText(): string {
@@ -852,7 +873,7 @@ function viewHash(exact = false): string {
   const [lat, lon] = latLonOf(SHAPE.directionOf(feet ?? rig.position));
   const v = walk.active ? { yawDeg: walk.view.heading / DEG, pitchDeg: walk.rig.pitchDeg } : rig.state();
   const walking = walk.active ? `&walk=1&dist=${walk.rig.distance.toFixed(exact ? 3 : 1)}${walk.profile.name !== 'default' ? `&profile=${walk.profile.name}` : ''}` : '';
-  const keep = ['flyS', 'top', 'air', 'px', 'cells', 'gpu', 'clouds', 'vol', 'cover', 'split', 'extra', ...(exact ? [] : ['marks'])].filter((k) => q.has(k)).map((k) => `&${k}=${q.get(k)}`).join('');
+  const keep = ['flyS', 'top', 'air', 'px', 'cells', 'gpu', 'clouds', 'vol', 'cover', 'deck', 'seaorder', 'split', 'extra', ...(exact ? [] : ['marks'])].filter((k) => q.has(k)).map((k) => `&${k}=${q.get(k)}`).join('');
   const [dp, da, dv, dh] = exact ? [6, 2, 3, 4] : [4, 1, 1, 2];
   return `seed=${seed}&lat=${lat.toFixed(dp)}&lon=${lon.toFixed(dp)}&alt=${aboveSurface(feet ?? rig.position).toFixed(da)}&yaw=${v.yawDeg.toFixed(dv)}&pitch=${v.pitchDeg.toFixed(dv)}&hour=${env.day.time.toFixed(dh)}${exact ? `&time=${env.time.time.toFixed(2)}` : ''}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${q.has('depth') ? `&depth=${depth}` : ''}${horizonOn ? '' : '&horizon=0'}${atmOn ? (air?.reference ? '&atm=ref' : '') : '&atm=0'}${stripOn ? '' : '&strip=0'}${walking}${keep}`;
 }
@@ -975,6 +996,33 @@ function seaPresets(): ViewSpec[] {
     ...(deep ? [{ name: 'underwater-deep', ...at(deep), height: deep.groundM + 8, toward: deep.toward, pitchDeg: 15 }] : []),
   ];
 }
+/**
+ * The views of the low deck of `deck=1` (none without it), at the local late morning: from 4 km above its middle, from
+ * 2.5 km over its edge looking across it, from 150 m under it looking up at its base, from 20 km at a slant, and from
+ * 110 m over the middle (inside the sea fog of `deck=fog`).
+ */
+function deckPresets(): ViewSpec[] {
+  if (!deckPlace) return [];
+  const d = directionAt(deckPlace.latDeg, deckPlace.lonDeg);
+  const hour = (((11 - deckPlace.lonDeg / 15) % 24) + 24) % 24;
+  // The point `m` metres from the deck's middle toward the north.
+  const north = directionAt(deckPlace.latDeg + 90, deckPlace.lonDeg);
+  const off = (m: number): Vec3 => {
+    const a = m / RADIUS_M;
+    return [d[0] * Math.cos(a) + north[0] * Math.sin(a), d[1] * Math.cos(a) + north[1] * Math.sin(a), d[2] * Math.cos(a) + north[2] * Math.sin(a)];
+  };
+  const place = (m: number): { lat: number; lon: number } => {
+    const [lat, lon] = latLonOf(off(m));
+    return { lat, lon };
+  };
+  return [
+    { name: 'deck-above', ...place(-6000), hour, height: 4000, toward: d, pitchDeg: 40 },
+    { name: 'deck-edge', ...place(24000), hour, height: 2500, toward: d, pitchDeg: 8 },
+    { name: 'deck-below', ...place(-2000), hour, height: 150, toward: d, pitchDeg: -25 },
+    { name: 'deck-far', ...place(-40000), hour, height: 20000, toward: d, pitchDeg: 35 },
+    { name: 'deck-fog', ...place(-150), hour, height: 110, toward: d, pitchDeg: 35 },
+  ];
+}
 /** Puts the camera where a view says. */
 function applyView(v: ViewSpec): void {
   setWalk(false);
@@ -1056,6 +1104,7 @@ async function settle(limit = 6000): Promise<boolean> {
     ...stripPresets(),
     ...cloudPresets(),
     ...seaPresets(),
+    ...deckPresets(),
     walkPreset(),
     ...splitCrestPresets(),
   ],
@@ -1143,6 +1192,10 @@ async function settle(limit = 6000): Promise<boolean> {
   setAirReference: (on: boolean): void => (setAirReference(on), engine.renderNow()),
   /** The clouds shown (true) or hidden (false), as key C; nothing without them (`clouds=0`). */
   setClouds: (on: boolean): void => ((showClouds = cloudsOn && on), engine.renderNow()),
+  /** The low deck of `deck=1` (weather.ts `planetDeck`), null without it, and whether it is shown. */
+  deck: () => (deck ? { ...deck, shown: showDeck, lat: deckPlace!.latDeg, lon: deckPlace!.lonDeg } : null),
+  /** The deck shown (true) or taken away (false), as key K; nothing without `deck=1`. */
+  setDeck: (on: boolean): void => ((showDeck = deck !== null && on), engine.renderNow()),
   /** The frame's weather (faded with height) and the weather under the eye before the fades. */
   weather: () => ({ frame: { ...env.weather }, here: weatherHere ? { ...weatherHere } : null }),
   /** The movie (movie.ts): seconds of one pass, its shots, start and stop by the clock (key M). */
@@ -1164,7 +1217,7 @@ async function settle(limit = 6000): Promise<boolean> {
   },
 };
 // `view=<name>`: start in a view of the presets.
-const startView = q.has('view') ? (q.get('view') === 'walk' ? walkPreset() : [...stripPresets(), ...cloudPresets(), ...seaPresets(), ...(q.get('view') === 'split-crest' ? splitCrestPresets() : [])].find((v) => v.name === q.get('view'))) : undefined;
+const startView = q.has('view') ? (q.get('view') === 'walk' ? walkPreset() : [...stripPresets(), ...cloudPresets(), ...seaPresets(), ...deckPresets(), ...(q.get('view') === 'split-crest' ? splitCrestPresets() : [])].find((v) => v.name === q.get('view'))) : undefined;
 if (startView) applyView(startView);
 // `walk=1`: walking on the ground under the start place.
 // A bare `walk=1` (no lat and lon) starts at `walkStart` with its view unless pitch and dist are given.

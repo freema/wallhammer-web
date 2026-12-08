@@ -55,6 +55,10 @@ import {
   DEFAULT_CLOUD_VOLUME_SHAPE,
   cloudCoverTerms,
   cloudFieldCover,
+  cloudFieldHasRegions,
+  cloudFieldKind,
+  cloudFieldLayer,
+  cloudFieldLayerSpan,
   cloudVolumeBayer,
   cloudVolumeColumnDepth,
   cloudVolumeDepthMap,
@@ -350,6 +354,70 @@ vec3 cvSampleLight(float tau, float d, float h, vec3 weather, vec3 ph, float cos
 `;
 
 /**
+ * The cloud layer by place, for a cover by place with regions (`CloudCoverField.regions`; after `<lighting>`, which
+ * brings `cloudRegionsLayer`): `u_cvLayer` xy the volume's own base and top, which the regions replace over their
+ * weight; `u_cvSlab` xy then holds the span of every place's layer, and each ray is marched only over the stretch
+ * in which it lies in the layer of the places along it (`cvLayerAlong`, `cvLayerClip`).
+ */
+export const VOLUME_LAYER_GLSL = /* glsl */ `
+uniform vec4 u_cvLayer;
+// Base and top of the cloud layer over a point (relative to the reference point), metres above the ground.
+vec2 cvLayerAt(vec3 rel) {
+#ifdef WH_LOCAL_UP
+  return cloudRegionsLayer(normalize(rel), u_cvRef.w, u_cvLayer.xy);
+#else
+  return u_cvLayer.xy;
+#endif
+}
+// The heights the layer lies between anywhere along a ray from eye (relative) over [t0, t1]: the lowest base and the
+// highest top of five places on it.
+vec2 cvLayerAlong(vec3 eye, vec3 dir, float t0, float t1) {
+  vec2 o = vec2(1e9, -1e9);
+  for (int i = 0; i < 5; i++) {
+    vec2 l = cvLayerAt(eye + dir * mix(t0, t1, float(i) * 0.25));
+    o = vec2(min(o.x, l.x), max(o.y, l.y));
+  }
+  return o;
+}
+// The first stretch of [range.x, range.y] of the ray in which it lies between the heights in layer (above the ground of
+// radius u_cvRef.w; level heights without radial up); empty (y <= x) where it never does.
+vec2 cvLayerClip(vec3 eye, vec3 dir, vec2 layer, vec2 range) {
+#ifdef WH_LOCAL_UP
+  float ra = u_cvRef.w + layer.x;
+  float rb = u_cvRef.w + layer.y;
+  float b = dot(eye, dir);
+  float c = dot(eye, eye);
+  float db = b * b - (c - rb * rb);
+  if (db <= 0.0) return vec2(1.0, 0.0);
+  float sb = sqrt(db);
+  vec2 o = vec2(max(range.x, -b - sb), min(range.y, -b + sb));
+  float da = b * b - (c - ra * ra);
+  if (da > 0.0) {
+    float sa = sqrt(da);
+    if (-b - sa > o.x) o.y = min(o.y, -b - sa);
+    else if (-b + sa > o.x) o.x = max(o.x, -b + sa);
+  }
+  return o;
+#else
+  return range;
+#endif
+}
+`;
+
+/**
+ * The text of a program with the cloud layer by place: each pair's first part (which must be there) replaced by the
+ * second. Without regions the programs keep their text as it was.
+ */
+export function withLayerByPlace(text: string, pairs: readonly (readonly [string, string])[]): string {
+  let out = text;
+  for (const [from, to] of pairs) {
+    if (!out.includes(from)) throw new Error(`cloud layer by place: "${from.trim()}" not found`);
+    out = out.split(from).join(to);
+  }
+  return out;
+}
+
+/**
  * The clouds' depth along the light for the cloud shadow texture (`cloudShadowFillFs`'s `depth`): the shape's density
  * (without the erosion) at a few points where the light's line from the point crosses the layer. y: the layer's
  * weight, so the shadows follow the pattern again where the volume gives way to a far layer.
@@ -379,8 +447,47 @@ vec2 cloudShadowDepth(vec3 point, vec3 L) {
 }
 `;
 
-/** Fragment shader of the march (into the layer's target; `'other'`). Two outputs: colour and distances. */
-function marchFs(field: boolean): string {
+/** `SHADOW_DEPTH_GLSL` with the cloud layer by place (regions of the cover by place). */
+const SHADOW_DEPTH_REGIONS_GLSL = withLayerByPlace(SHADOW_DEPTH_GLSL, [
+  [`${VOLUME_DENSITY_GLSL}\n`, `${VOLUME_DENSITY_GLSL}\n${VOLUME_LAYER_GLSL}`],
+  [
+    '    float h = (cloudVolumeHeight(p) - u_cvSlab.x) / thick;\n',
+    '    vec2 lay = cvLayerAt(p);\n    float h = (cloudVolumeHeight(p) - lay.x) / max(lay.y - lay.x, 1.0);\n',
+  ],
+  [
+    '  float thick = u_cvSlab.y - u_cvSlab.x;\n  float n = u_cvShadow.x;\n',
+    '  float thick = u_cvSlab.y - u_cvSlab.x;\n  vec2 cl = cvLayerClip(rel, L, cvLayerAlong(rel, L, span.x, span.y), span.xy);\n  if (cl.y > cl.x) span.xy = cl;\n  float n = u_cvShadow.x;\n',
+  ],
+]);
+
+/**
+ * Fragment shader of the march (into the layer's target; `'other'`). Two outputs: colour and distances. With `regions`
+ * the cloud layer by place (`VOLUME_LAYER_GLSL`).
+ */
+function marchFs(field: boolean, regions = false): string {
+  const text = marchText(field);
+  if (!regions) return text;
+  return withLayerByPlace(text, [
+    [`${VOLUME_LIGHT_GLSL}\n`, `${VOLUME_LIGHT_GLSL}\n${VOLUME_LAYER_GLSL}`],
+    [
+      '      vec3 above = u_cvRef.w > 0.0 ? normalize(rel) * (u_cvRef.w + u_cvSlab.x + hr * thick) : vec3(rel.x, u_cvSlab.x + hr * thick, rel.z);\n',
+      '      vec2 layR = cvLayerAt(rel);\n      float upR = layR.x + hr * (layR.y - layR.x);\n      vec3 above = u_cvRef.w > 0.0 ? normalize(rel) * (u_cvRef.w + upR) : vec3(rel.x, upR, rel.z);\n',
+    ],
+    [
+      '    float h = (cloudVolumeHeight(rel) - u_cvSlab.x) / thick;\n',
+      '    vec2 lay = cvLayerAt(rel);\n    float thickL = max(lay.y - lay.x, 1.0);\n    float h = (cloudVolumeHeight(rel) - lay.x) / thickL;\n',
+    ],
+    ['      float hl = (cloudVolumeHeight(rl) - u_cvSlab.x) / thick;\n', '      float hl = (cloudVolumeHeight(rl) - lay.x) / thickL;\n'],
+    // The ray marched only where it lies in the layer of the places along it (no samples wasted on the rest of the
+    // span of every place's layer, a thin deck not falling between them), as dense as that layer's thickness asks.
+    [
+      '  float thick = u_cvSlab.y - u_cvSlab.x;\n  int lightSteps',
+      '  float thick = u_cvSlab.y - u_cvSlab.x;\n  if (clouds) {\n    vec2 along = cvLayerAlong(u_cvEye, dir, t0, stop);\n    vec2 cl = cvLayerClip(u_cvEye, dir, along, vec2(t0, stop));\n    if (cl.y > cl.x) {\n      t0 = cl.x;\n      len = cl.y - cl.x;\n      thick = max(along.y - along.x, 1.0);\n    }\n  }\n  int lightSteps',
+    ],
+  ]);
+}
+
+function marchText(field: boolean): string {
   return /* glsl */ `#include <header>
 #include <noise>
 #include <lighting>
@@ -1032,7 +1139,12 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
   /** Samples along the light per texel of the cloud shadow texture (`CloudShadowSource`). */
   shadowSamples = 12;
   /** GLSL of the clouds' depth along the light (`CloudShadowSource`). */
-  readonly shadowDepthGlsl: string = SHADOW_DEPTH_GLSL;
+  readonly shadowDepthGlsl: string;
+  /**
+   * True when the cover by place carries regions (`CloudCoverField.regions`) on a world with radial up: the cloud layer
+   * then lies by place, and its programs read the regions' own base and top (the cloud shell's too).
+   */
+  readonly layerByPlace: boolean;
   private readonly renderer: Renderer;
   private readonly link: EnvironmentLink;
   private readonly atmosphere: AtmosphereLayer | null;
@@ -1089,10 +1201,12 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     this.seed = seed ?? 0;
     this.noise = new NoiseVolumes(device, { seed: this.seed });
     this.weather = new CloudWeatherMap(renderer, link, weather ?? {});
-    const fieldSlot = link.block.slots.find((s) => s.name === CLOUD_FIELD_SLOT) as { params: CloudCoverField } | undefined;
+    const fieldSlot = link.block.slots.find((s) => s.name === CLOUD_FIELD_SLOT) as { params: CloudCoverField; fields: readonly { member: string }[] } | undefined;
     this.fieldParams = fieldSlot && renderer.radialUp ? () => fieldSlot.params : null;
     const field = fieldSlot !== undefined;
-    this.march = device.program('cloud volume march', FULLSCREEN_VS, renderer.resolve(marchFs(field), 'other'));
+    this.layerByPlace = fieldSlot !== undefined && renderer.radialUp !== null && cloudFieldHasRegions(fieldSlot);
+    this.shadowDepthGlsl = this.layerByPlace ? SHADOW_DEPTH_REGIONS_GLSL : SHADOW_DEPTH_GLSL;
+    this.march = device.program('cloud volume march', FULLSCREEN_VS, renderer.resolve(marchFs(field, this.layerByPlace), 'other'));
     this.accumulate = device.program('cloud volume accumulate', FULLSCREEN_VS, renderer.resolve(ACCUMULATE_FS, 'other'));
   }
 
@@ -1129,7 +1243,7 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     this.weather.bind(device, WEATHER_UNIT);
     return {
       u_cvRef: { vec4: c ? [c[0], c[1], c[2], r.radialUp ? r.radialUp.radiusM : 0] : [-wo[0], -wo[1], -wo[2], 0] },
-      u_cvSlab: { vec4: [s.baseM, s.topM, s.extinctionPerM, this.maxDistanceM] },
+      ...this.slabUniforms(this.maxDistanceM),
       u_cvShape: { int: SHAPE_UNIT },
       u_cvWeather: { int: WEATHER_UNIT },
       u_cvTile: { vec4: this.weather.tile },
@@ -1160,7 +1274,7 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     device.texture(SPARE_UNIT, null);
     return {
       u_cvRef: { vec4: this.ref },
-      u_cvSlab: { vec4: [s.baseM, s.topM, s.extinctionPerM, 1e9] },
+      ...this.slabUniforms(1e9),
       u_cvShape: { int: SHAPE_UNIT },
       u_cvWeather: { int: WEATHER_UNIT },
       u_cvTile: { vec4: this.weather.tile },
@@ -1191,6 +1305,31 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     device.texture(SPARE_UNIT, null);
   }
 
+  /**
+   * Heights above the ground the view rays are marched between: the layer's base and top, or with the cloud layer by
+   * place the span of every place's layer (`cloudFieldLayerSpan`).
+   */
+  slab(): [number, number] {
+    const s = this.shape;
+    if (!this.layerByPlace || !this.fieldParams) return [s.baseM, s.topM];
+    return cloudFieldLayerSpan(this.fieldParams(), [s.baseM, s.topM]);
+  }
+
+  /** The uniforms of the layer's heights: `u_cvSlab` (with the farthest distance `far`) and, by place, `u_cvLayer`. */
+  private slabUniforms(far: number): Uniforms {
+    const s = this.shape;
+    const [base, top] = this.slab();
+    const slab = { u_cvSlab: { vec4: [base, top, s.extinctionPerM, far] as [number, number, number, number] } };
+    return this.layerByPlace ? { ...slab, u_cvLayer: { vec4: [s.baseM, s.topM, 0, 0] } } : slab;
+  }
+
+  /** The cloud layer [base, top] over a unit up in render space (the regions' own where they lie). */
+  private layerAt(up: Vec3, radius: number): [number, number] {
+    const s = this.shape;
+    if (!this.layerByPlace || !this.fieldParams || radius <= 0) return [s.baseM, s.topM];
+    return cloudFieldLayer(this.fieldParams(), up, radius, [s.baseM, s.topM]);
+  }
+
   /** The clouds' optical depth straight above the eye (`rel`: the eye relative to the reference point). */
   private columnAbove(rel: Vec3, radius: number): number {
     const s = this.shape;
@@ -1199,18 +1338,20 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     const up: Vec3 = radius > 0 && r0 > 0 ? [rel[0] / r0, rel[1] / r0, rel[2] / r0] : [0, 1, 0];
     const cover = radius > 0 && this.fieldParams ? cloudFieldCover(this.fieldParams(), up, radius) : (E?.cloudCover ?? 0);
     if (cover <= 0) return 0;
+    const [baseM, topM] = this.layerAt(up, radius);
     const dx = E?.cloudX ?? 0;
     const dz = E?.cloudZ ?? 0;
     const wrap = (v: number): number => v - Math.floor(v);
     const at = (h: number): readonly [number, number] => {
-      const height = s.baseM + h * (s.topM - s.baseM);
+      const height = baseM + h * (topM - baseM);
       const p: Vec3 = radius > 0 ? [up[0] * (radius + height), up[1] * (radius + height), up[2] * (radius + height)] : [rel[0], height, rel[2]];
       const q: Vec3 = [p[0] - dx, p[1], p[2] - dz];
       const shape = shapeNoiseAt(wrap(q[0] / s.shapeSizeM), wrap(q[1] / s.shapeSizeM), wrap(q[2] / s.shapeSizeM), NOISE_VOLUME_SHAPE, this.seed);
       const wide = shapeNoiseAt(wrap(q[0] / s.wideSizeM + 0.37), wrap(q[1] / s.wideSizeM + 0.11), wrap(q[2] / s.wideSizeM + 0.73), NOISE_VOLUME_SHAPE, this.seed);
       return [shape, wide];
     };
-    return cloudVolumeColumnDepth(at, cover, cloudWeatherKind(cover, this.weather.rules), s);
+    if (!this.layerByPlace || !this.fieldParams) return cloudVolumeColumnDepth(at, cover, cloudWeatherKind(cover, this.weather.rules), s);
+    return cloudVolumeColumnDepth(at, cover, cloudFieldKind(this.fieldParams(), up, radius, this.weather.rules), { ...s, baseM, topM });
   }
 
   /** The clouds' picture (colour, distances) the composite reads, or null before the first frame that marched. */
@@ -1255,7 +1396,9 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
 
     const height = radius > 0 ? Math.hypot(rays.rel[0], rays.rel[1], rays.rel[2]) - radius : rays.rel[1];
     this.weight = this.enabled ? cloudVolumeFade(height, this.fadeFromM, this.fadeToM) : 0;
-    this.under = this.rainShafts > 0 && height < this.shape.baseM;
+    const r0 = Math.hypot(rays.rel[0], rays.rel[1], rays.rel[2]);
+    const eyeUp: Vec3 = radius > 0 && r0 > 0 ? [rays.rel[0] / r0, rays.rel[1] / r0, rays.rel[2] / r0] : [0, 1, 0];
+    this.under = this.rainShafts > 0 && height < this.layerAt(eyeUp, radius)[0];
     const cover = this.link.frame?.cloudCover ?? 0;
     this.gain = cloudVolumeGain(cover);
     // The weather map and the volumes are made (and kept) also while the layer is faded out, so it is ready.
@@ -1288,7 +1431,8 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     sc.rays = prev.rays;
     sc.moved = [now.rel[0] - prev.rel[0], now.rel[1] - prev.rel[1], now.rel[2] - prev.rel[2]];
     sc.cloudMoved = [sc.moved[0] - (now.driftX - prev.driftX), sc.moved[1], sc.moved[2] - (now.driftZ - prev.driftZ)];
-    const layerDistance = height < s.baseM ? s.baseM - height : height > s.topM ? height - s.topM : 0;
+    const [slabBase, slabTop] = this.slab();
+    const layerDistance = height < slabBase ? slabBase - height : height > slabTop ? height - slabTop : 0;
     const turn = now.forward[0] * prev.forward[0] + now.forward[1] * prev.forward[1] + now.forward[2] * prev.forward[2];
     const movedM = Math.hypot(sc.moved[0], sc.moved[1], sc.moved[2]);
     const keep = history && this.historyValid && sameScreen && cloudVolumeKeepHistory(movedM, layerDistance, turn);
@@ -1409,7 +1553,6 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
   /** Uniforms of every draw: the reference point, the layer, the rays and the target's encoding. */
   private viewUniforms(view: View): Record<string, { vec4: [number, number, number, number] } | { vec3: [number, number, number] } | { vec2: [number, number] }> {
     const rays = this.rays;
-    const s = this.shape;
     // The grid the passes map to the screen: the history target, or without one the march target (each axis rounded up
     // on its own, so the texels per pixel differ between the axes on a screen of an odd size).
     const grid = this.historyTargets ? this.historyTargets[0] : (this.picture ?? this.marchTarget);
@@ -1417,7 +1560,7 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     const gh = grid ? grid.height : view.height;
     return {
       u_cvRef: { vec4: this.ref },
-      u_cvSlab: { vec4: [s.baseM, s.topM, s.extinctionPerM, this.maxDistanceM] },
+      ...(this.slabUniforms(this.maxDistanceM) as Record<string, { vec4: [number, number, number, number] }>),
       u_cvView: { vec4: [view.width, view.height, 0, this.format === 'rgba8' ? 1 : 0] },
       u_cvGrid: { vec2: [gw / view.width, gh / view.height] },
       u_cvEye: { vec3: rays.rel },

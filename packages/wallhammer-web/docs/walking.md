@@ -138,14 +138,19 @@ while the machine was busy), a `slide` of one step 1–3 µs, `groundAt` under 1
 2. A jump (`intent.jump`) starts only from the ground, not from a slope too steep to stand on: the vertical speed
    becomes `jumpSpeed`.
 3. The body slides by its velocity with `slide`, against the sides of solids between `maxStepUp` above the feet and
-   the head, so a step up to `maxStepUp` is not a side. Velocity into the touched side is dropped: the body slides
-   along a wall and rests in a corner. A base surface steeper than `maxSlopeDeg` that rises ahead takes the uphill
+   the head, so a step up to `maxStepUp` is not a side. A rise of the ground at the new place (a step up, a top
+   stood on) is taken only when the body fits under what is over it: when the lowest underside there above the head
+   (`ceilingAt`) is lower than the new ground plus `height`, the move is slid again with every standable top above the
+   feet as a side, so the body meets the step as a wall and slides along it (a base surface rising under too low an
+   underside stops the move). Where nothing is over the body the test changes nothing. Velocity into the touched side
+   is dropped: the body slides along a wall and rests in a corner. A base surface steeper than `maxSlopeDeg` that rises ahead takes the uphill
    part of the move away. The slide runs even standing still, so a solid that appears over the body pushes it out.
 4. On the ground the feet follow `groundAt` (the highest base or standable top within `maxStepUp` above, the body
    standing on an edge while its circle touches the top). The ground may also drop by up to `maxStepUp` plus the drop
    of the base over the move, so the body walks down steps and slopes; a bigger drop starts a fall. In the air the
    height follows gravity exactly (the top of a jump is `jumpSpeed² / (2 gravity)` at any step rate), the head stops
-   at `ceilingAt`, and the body lands on the first ground it meets.
+   at `ceilingAt`, and the body lands on the first ground it meets (not on a top it does not fit on under what is
+   over it: the move over that top is taken back).
 5. On a base surface steeper than `maxSlopeDeg` (`steep`), the body slides downhill (the horizontal part of gravity
    along the incline); the intent steers it across and may speed it downhill but not brake or climb. The slope is
    steep only when the base rises steeply on both sides of the feet (over 5 cm each way along the gradient): at the
@@ -548,5 +553,4 @@ of 500 solids about 50 µs, a `within` of 2 m about 2 µs among 12,500 solids, a
   frames until `grounded`; a grace time after an edge would need the walker.
 - For the walker: sloped tops of solids (a ramp is the base surface), crouching, swimming, ledges to hang from,
   being pushed by other bodies (two walkers do not see each other), and a solid lower than `maxStepUp` that cannot be
-  stood on (`standable: false`) is neither a side nor ground, so the body walks through it. A step up is not checked
-  against a ceiling over the step.
+  stood on (`standable: false`) is neither a side nor ground, so the body walks through it.

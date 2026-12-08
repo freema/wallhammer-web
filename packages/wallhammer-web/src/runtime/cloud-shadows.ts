@@ -15,7 +15,7 @@ import type { EnvSlot } from '../base/env-slot.ts';
 import type { ColorTarget, CubeTarget, Device, Program, Texture } from '../gpu/index.ts';
 import type { Uniforms } from '../base/material.ts';
 import type { DrawContext, Layer, Renderer } from '../render/index.ts';
-import { CLOUD_FIELD_SLOT, CLOUD_SHADOW_UNIT, DEFAULT_CLOUD_WEATHER_RULES, cloudShadowFillFs, cloudWeatherFillFs } from '../env/index.ts';
+import { CLOUD_FIELD_SLOT, CLOUD_SHADOW_UNIT, DEFAULT_CLOUD_WEATHER_RULES, cloudFieldHasRegions, cloudShadowFillFs, cloudWeatherFillFs } from '../env/index.ts';
 import type { CloudFieldValues, CloudShadowParams, CloudShadowValues, CloudWeatherRules } from '../env/index.ts';
 import type { EnvironmentLink } from './environment-link.ts';
 
@@ -81,6 +81,8 @@ export class CloudShadowLayer implements Layer {
   private readonly target: ColorTarget | null;
   private readonly program: Program | null;
   private readonly byPlace: boolean;
+  /** The cover by place carries regions (`CloudCoverField.regions`). */
+  private readonly regions: boolean;
   /** The program with the source's depth, and the source it was made for. */
   private sourceProgram: { source: CloudShadowSource; program: Program } | null = null;
   private _enabled = true;
@@ -95,9 +97,11 @@ export class CloudShadowLayer implements Layer {
     if (o.extentM !== undefined) p.extentM = o.extentM;
     if (o.size !== undefined) p.size = o.size;
     this.target = renderer.device.colorTarget(p.size, p.size, 1, 'rgba8');
-    const byPlace = link.block.slots.some((s) => s.name === CLOUD_FIELD_SLOT);
+    const fieldSlot = link.block.slots.find((s) => s.name === CLOUD_FIELD_SLOT);
+    const byPlace = fieldSlot !== undefined;
     this.byPlace = byPlace;
-    this.program = this.target ? renderer.device.program('cloud shadow', FILL_VS, renderer.resolve(cloudShadowFillFs({ cloudField: byPlace }), 'other')) : null;
+    this.regions = fieldSlot !== undefined && cloudFieldHasRegions(fieldSlot);
+    this.program = this.target ? renderer.device.program('cloud shadow', FILL_VS, renderer.resolve(cloudShadowFillFs(this.fillOptions()), 'other')) : null;
     // A fresh context holds an empty texture.
     renderer.device.onRestored(() => (this.sinceDraw = Infinity));
     // Before the environment is packed, so this frame's eye and draw decision go into this frame's block.
@@ -111,6 +115,11 @@ export class CloudShadowLayer implements Layer {
       this.sinceDraw++;
       p.redraw = this.sinceDraw >= this.interval || this.eyeLeft(p);
     });
+  }
+
+  /** The options of the fill's program: the cover by place, and its regions only where the slot has them. */
+  private fillOptions(): { cloudField: boolean; cloudRegions?: boolean } {
+    return this.regions ? { cloudField: this.byPlace, cloudRegions: true } : { cloudField: this.byPlace };
   }
 
   /** True while `cloudLight` reads the texture. */
@@ -160,7 +169,7 @@ export class CloudShadowLayer implements Layer {
       const extra = source ? source.bindShadowDepth(device) : null;
       if (source && extra) {
         if (this.sourceProgram?.source !== source) {
-          const fs = this.renderer.resolve(cloudShadowFillFs({ cloudField: this.byPlace, depth: source.shadowDepthGlsl }), 'other');
+          const fs = this.renderer.resolve(cloudShadowFillFs({ ...this.fillOptions(), depth: source.shadowDepthGlsl }), 'other');
           this.sourceProgram = { source, program: device.program('cloud shadow (source)', FILL_VS, fs) };
         }
         device.fill(this.target, this.sourceProgram.program, { ...texels, ...extra });
@@ -232,7 +241,9 @@ export class CloudWeatherMap implements Layer {
     this.fieldSlot = (link.block.slots.find((s) => s.name === CLOUD_FIELD_SLOT) as EnvSlot<any, CloudFieldValues> | undefined) ?? null;
     this.cube = radial ? renderer.device.cubeTarget(this.size, 'rgba8') : null;
     this.flat = radial ? null : renderer.device.colorTarget(this.size, this.size, 1, 'rgba8');
-    this.program = this.cube || this.flat ? renderer.device.program('cloud weather', FILL_VS, renderer.resolve(cloudWeatherFillFs({ cloudField: radial && this.fieldSlot !== null }), 'other')) : null;
+    const byPlace = radial && this.fieldSlot !== null;
+    const regions = byPlace && cloudFieldHasRegions(this.fieldSlot!);
+    this.program = this.cube || this.flat ? renderer.device.program('cloud weather', FILL_VS, renderer.resolve(cloudWeatherFillFs(regions ? { cloudField: byPlace, cloudRegions: true } : { cloudField: byPlace }), 'other')) : null;
     renderer.device.onRestored(() => (this.madeFrom = ''));
   }
 
@@ -253,7 +264,7 @@ export class CloudWeatherMap implements Layer {
     const f = this.fieldSlot ? this.link.value(this.fieldSlot) : undefined;
     const r = this.renderer.radialUp?.radiusM ?? 0;
     if (!f) return `${cover}|${r}`;
-    return [f.axis.join(','), f.patchAmount, f.patchOffset.join(','), f.invPatchSize, f.zonal.join(','), f.patchWarp, r].join('|');
+    return [f.axis.join(','), f.patchAmount, f.patchOffset.join(','), f.invPatchSize, f.zonal.join(','), f.patchWarp, r, ...(f.regions.length ? [f.regions.join(',')] : [])].join('|');
   }
 
   prepare(device: Device, view: View): void {

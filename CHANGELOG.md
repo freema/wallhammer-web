@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.9.6
+
+### Added
+
+- **Local cloud patches** (in `env`, `runtime`): `CloudCoverField.regions` lays up to four regions (`CLOUD_REGION_MAX`) over the cover by place: a place, a radius with a soft edge, a cover of its own and, optionally, its own deck share, precipitation and cloud layer (base and top), so a low deck or a fog can lie over one place under the sky's own layer. The cloud shadows, the shell, the clouds' weather map and the volumetric clouds all read them; the volume, its far layer and the shadow texture march each ray only through the layer of the places along it. On the CPU: `cloudRegionWeight`, `cloudFieldKind`, `cloudFieldLayer`, `cloudFieldLayerSpan`, `cloudFieldHasRegions`, type `CloudCoverRegion`; in shaders `CLOUD_REGIONS_GLSL`; `CloudVolumeLayer.layerByPlace` and `slab()`. Opt-in when the slot is made: without it the Frame block and every program are unchanged. A first version: seen from close above, a deck is bright and flat, and a dry deck keeps soft holes. See [Regions](packages/wallhammer-web/docs/environment.md#regions).
+- **Surfaces below the clouds** (in `runtime`): `Engine.addBelowClouds(layer)` adds a layer that blends or writes no depth and lies under the clouds (a water surface) before the cloud volume and its far layer, so the clouds cover it when seen from above. Without a cloud volume it is `add`.
+- **A second material for what fades** (in `runtime`): `StreamedWorldOptions.fadingMaterials` names, per material name, a second material that draws only what fades in the frame (cells coming in or going out, archetype batches across a band), in every pass, so the material of that name draws everything else without a dither and keeps its early depth test. The pixels are those of one dithering program. `StreamFadeStats.fadingDraws` counts its draws. Without the option every draw call is as before.
+- **The planet example**: `#deck=1` (a low deck over a coast under the sky's layer) and `#deck=fog` (a sea fog), key `K`, `__wh.deck()` and `__wh.setDeck(on)`, the views `deck-above`, `deck-edge`, `deck-below`, `deck-far`, `deck-fog`.
+- **The endless example**: `#fade=1&fadeprog=split` draws what fades with a second program, with its draws in the panel and in `__wh.stats().streaming.fade.fadingDraws`.
+- **The movement example**: a headroom station beside the low passages: a 0.24 m step under a slab 1.8 m over the ground (met as a wall) and the same step under a slab at 2 m (taken).
+- **Checks** (repository): `check:render` covers the regions (the CPU against the shader's lines at 54 places, the programs with and without them); `check:streaming` the split draws, their coverage against one program, and the fade's device calls against a committed trace (`tools/streaming/fade-on-trace.json`); `check:motion` the eased haste, a pattern change in a swing, a chain at 120 calls a second and an older saved state; `check:walk` the headroom over a step, alone and on the course.
+
+### Changed
+
+- **The step cycle's saved state** (in `motion`): `StepCycle` saves a state 8 bytes larger (its eased haste, at the end). A state saved by an earlier version is still read by `restore`, with no haste.
+- **Results of `StepCycle` where it hastens or changes pattern** are no longer bit for bit those of 0.9.5 (see Fixed); a steady run of one pattern is unchanged.
+- **Docs**: how `WorkerPool`'s default size is chosen and why more workers can be slower for a generator that memoises per worker ([streaming.md](packages/wallhammer-web/docs/streaming.md)).
+
+### Fixed
+
+- **The step cycle's haste is eased** (in `motion`): when a planted end would be left farther than `reach` from its home, `StepCycle` multiplied its rate by up to three in one update and dropped it back in the next. The haste now rises and falls by at most 16 times the usual rate a second and is planned so that the eased rise still brings the leg's turn in time. At 120 updates a second the rate changes by under a fifth between two updates, and planted ends stay closer to their reach than before.
+- **A leg's phase never goes back when the pattern changes** (in `motion`): when the speed crossed between patterns whose offsets for a leg differ by a quarter of a pass or more, that leg's blended phase went backward and a swinging end was held in the air for as long as it was behind. Every leg now keeps its own phase: a swinging end runs at least with the pass, so a swing once begun lands in at most its time, and a planted end that finds itself ahead runs slower until the blended phase reaches it.
+- **A lagging chain moves in every frame when the caller runs faster than its step** (in `motion`): a `ChainLag` call with `dt` shorter than `1 / stepHz` drew the shape of the last step, so the chain moved in steps of two frames at 120 frames a second. It now carries each link's direction on by its turn in the last step. Calls that run a step are unchanged.
+- **A step up is tested against what is over it** (in `world`): `Walker` took a step up (and landed on a top) without checking that the body's height fits under the lowest underside over the new place, so its head went into a low overhang and the next step threw it back. Such a step is now met as a side that the body slides along. Where nothing is over the body nothing changes.
+- **Layer order advice for water** (docs): water was advised to go after the clouds through `moveCloudsBefore`, which draws it over any cloud sheet or fog seen from above. Surfaces below the clouds go before them (`addBelowClouds`); `moveCloudsBefore` is for what blends in front of the clouds from every view.
+
 ## 0.9.5
 
 ### Fixed

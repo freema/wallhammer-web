@@ -57,6 +57,14 @@ A `CellProvider` delivers content: `{ name, blocking, request(cell, signal) }`.
 | `WorkerCellProvider(url, seed, size?, edits?)` | `runtime` | Runs the generator in workers. The worker script calls `serveCellGenerator(gen)`. |
 | `FileCellProvider(baseUrl, fetch, { shapeHash? })` | `world` | Reads `<base>/<face>/<level>/<x>/<y>.whc` (`cellFilePath`). Pass `fetchBytes` from `platform` in the browser. |
 
+The pool's size (`WorkerPool(url, size?)`, `WorkerCellProvider`'s third argument) is by default the machine's threads
+less one, for the page, and at most 4: `max(1, min(4, hardwareThreads() − 1))`. More workers are not always faster. A
+generator that memoises per worker (a table, a plan or a cache of neighbouring results kept in the worker's own memory)
+warms that cache once in every worker: with more workers each one sees fewer cells of a region and builds more of the
+same data again, and the pool takes more memory. Measure the size for the generator in hand (the provider's
+`generateMsAvg`, the time to a settled cover, `WorkerPool.threads`) rather than raising it; data that every worker
+needs can be built once instead (`WorkerPool.broadcast` below, or [Shared values across workers](#shared-values-across-workers)).
+
 Workers that need the same data before they generate cells (a plan of the whole sphere, say) get it with `WorkerPool.broadcast(message)`: one structured copy goes to every worker, to a busy one right after its running job and in any case before the jobs still queued, and the promise resolves when every worker has answered. A cell job sent after the broadcast resolved therefore finds the data in whichever worker takes it. Broadcast replies do not count in `timing`.
 
 `encodeCell` and `decodeCell` convert content to and from the WHC1 binary format. A file provider and a generator provider must give the same bytes; the golden test of the examples checks it, and `examples/endless/scripts/verify.ts` checks baked files. The header and the layouts are written little endian; the payloads (vertex bytes, indices, instance floats, ids) are copied as they lie in memory, so the format requires a little-endian host (as every browser and Node platform in common use is): a file written on a big-endian host would differ.
@@ -437,6 +445,35 @@ const world = new StreamedWorld({
 const quiet = (): boolean => world.settled && !world.fading;
 ```
 
+**A second program for what fades.** With the option, a material whose program takes the fade draws every cell
+through the dither, also the cells that are whole, and a program that discards fragments loses early depth rejection.
+`fadingMaterials` (by material name, like `textures` and `materialOrder`) names a second material that draws only what
+fades in the frame: the cells coming in or going out and the archetype batches whose box meets a band. The material of
+that name then draws everything else and needs no dither at all; the pixels are the same as with one program that takes
+the fade. The shadow pass makes the same choice, and a batch draws its form by the bands (from the pass's eye) in both
+programs when the fading one takes the band, so the two never pick different forms. The second material gets the
+uniforms and textures of the name and must have the same attribute locations (the meshes are made for the first; the
+world throws otherwise); a pass it has no program for is drawn by the first alone, as without the entry. Without
+`fadingMaterials` every draw is as before (`tools/streaming`, `fade-on-identical`). `stats().fade.fadingDraws` counts
+the colour pass's draws by the second materials (only with the option).
+
+```ts
+import type { MaterialDesc } from 'wallhammer-web/base';
+import type { StreamedWorldOptions } from 'wallhammer-web/runtime';
+import { StreamedWorld } from 'wallhammer-web/runtime';
+declare const options: StreamedWorldOptions;
+declare const renderer: StreamedWorldOptions['renderer'];
+declare const propDesc: MaterialDesc;
+declare const fadingProp: MaterialDesc; // as above
+
+const split = new StreamedWorld({
+  ...options,
+  materials: { ...options.materials, prop: renderer.material(propDesc) }, // no dither: drawn whole
+  fadingMaterials: { prop: renderer.material(fadingProp) }, // only the cells and batches that fade
+  fade: { bandShare: 0.1, durationMs: 400 },
+});
+```
+
 `stats().fade` (only with the option) counts the cells coming in and going out, the bytes kept for going out, the
 batches in a band and the draws they add, the draws of cells going out, and the shadow mode in use. What it costs and
 what still changes at once:
@@ -451,7 +488,7 @@ what still changes at once:
   on its own at the distance (still per copy, not per cell).
 
 The endless example shows it with `#fade=1` (`band=`, `bandm=`, `fadems=`; `lodscale=0.1` brings the form distances of
-its props near the eye).
+its props near the eye), and the second program with `#fade=1&fadeprog=split`.
 
 ## A sphere world
 

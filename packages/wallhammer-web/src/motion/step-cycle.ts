@@ -16,7 +16,15 @@
 // than `tolerance` from where it would land; an end that is close enough is not lifted, so a still body stands still
 // and a stopped one shuffles its ends home one at a time (in the order of the pattern at speed 0). When a planted end
 // would be left farther than `reach` from its home before its stance ends (the body slows, turns or changes pattern),
-// the cycle hastens so that its turn comes in time.
+// the cycle hastens so that its turn comes in time. The haste is eased in and out (it changes by at most
+// `HASTE_SLOPE` times the usual rate a second, so the rate never jumps between two updates), and it is planned: it
+// rises early enough that the eased rise still brings the turn in time when that can be done.
+//
+// Every leg keeps its own phase, which follows the pass less the leg's blended offset. When the speed crosses between
+// patterns whose offsets differ, that phase can jump; a leg follows it so that it never goes back: a swinging leg
+// never runs slower than the pass (at most `SWING_CATCH_UP` faster while behind), so a swing once begun lands in at
+// most its time, and a planted leg that finds itself ahead runs slower (`PLANTED_SLOW`) until the blended phase comes
+// up to it; one behind takes it at once.
 //
 // Not in fixed steps: the pass advances by the mean of the rates at the two ends of a frame, and an end is put down
 // where it would land at the moment within the frame its phase came round (the body's path taken straight between two
@@ -68,18 +76,28 @@ export interface StepCycleDesc {
   teleport?: number;
 }
 
-const FORMAT = 0x53544350; // a tag that `restore` checks
+const FORMAT = 0x53544351; // a tag that `restore` checks
+/** The tag of the state before the eased haste (0.9.5 and earlier): the same layout without its last number. */
+const FORMAT_0 = 0x53544350;
 /** Longest part of a frame, in passes. */
 const PART = 0.125;
 /** Swings of two legs that overlap by less than this share of a pass do not lower the ends a pattern keeps down. */
 const OVERLAP = 0.02;
 /** Most a planted end that would be left beyond `reach` speeds the cycle up, times its usual rate. */
 const MAX_HASTE = 3;
+/** Fastest change of the haste, times the usual rate (`moving`) a second: from none to the most (twice it) in 1/8 s. */
+const HASTE_SLOPE = 16;
+/** A swinging leg behind the phase of its blended offset catches up running at most this share faster than the pass. */
+const SWING_CATCH_UP = 2;
+/** A planted leg ahead of the phase of its blended offset runs at most this share slower than the pass until level. */
+const PLANTED_SLOW = 0.5;
 /** Most parts of a frame; more (a long stall) reset the cycle. */
 const MAX_PARTS = 64;
 // Header of the state.
 const H_FORMAT = 0, H_LEGS = 1, H_PHASE = 2, H_RATE = 3, H_SUPPORT = 4, H_PITCH = 5, H_ROLL = 6, H_STARTED = 7, H_ORIGIN = 8, H_BASE = 11;
 const HEADER = 12;
+/** Numbers per leg in the state. */
+const PER_LEG = 19;
 
 function frac(v: number): number {
   return v - Math.floor(v);
@@ -160,6 +178,7 @@ export class StepCycle {
   private readonly offsets: Float64Array;
   private readonly homeNow: Float64Array;
   private readonly bytes: Uint8Array;
+  private readonly hasteAt: number;
   private stride = 1;
   private vx = 0;
   private vz = 0;
@@ -204,8 +223,9 @@ export class StepCycle {
       for (let i = 0; i < n; i++) halfStance = Math.max(halfStance, (d[i]! * p.stride) / 2);
     }
     this.reach = desc.reach ?? 1.5 * halfStance + this.tolerance;
-    // State: header, then per-leg blocks.
-    this.data = new Float64Array(HEADER + n * 19);
+    // State: header, then per-leg blocks, then the haste (last, so the state of 0.9.5 is the same without it).
+    this.data = new Float64Array(HEADER + n * PER_LEG + 1);
+    this.hasteAt = HEADER + n * PER_LEG;
     this.bytes = new Uint8Array(this.data.buffer);
     let at = HEADER;
     const block = (size: number): Float64Array => {
@@ -278,6 +298,7 @@ export class StepCycle {
     d[H_PHASE] = 0;
     d[H_RATE] = 0;
     d[H_BASE] = 0;
+    d[this.hasteAt] = 0;
     d[H_STARTED] = 1;
     d[H_ORIGIN] = root[9]!;
     d[H_ORIGIN + 1] = root[10]!;
@@ -346,11 +367,16 @@ export class StepCycle {
     }
     const base = busy ? moving : nominal;
     // The pass advances by the mean of the usual rates at the two ends of the frame (exact for a steady change of
-    // speed), or faster when a planted end would otherwise be left farther than `reach` from its home before its
-    // stance ends: at the rate at which its stance ends just as it gets there (at most `MAX_HASTE` times the usual).
-    let haste = 0;
-    if (this.reach < Infinity) {
-      // Aimed a tenth inside `reach`: the rate is judged once a frame, and an end may go a little past its aim.
+    // speed) and a haste over them when a planted end would otherwise be left farther than `reach` from its home
+    // before its stance ends. The haste is eased: it changes by at most `HASTE_SLOPE · moving` a second. Per end, the
+    // haste wanted is the least that, reached by an eased rise from the haste now and then held, ends its stance just
+    // as it gets there (aimed a tenth inside `reach`); the haste then moves toward the largest of those (at most
+    // `MAX_HASTE` times the usual rate in all).
+    const usual = 0.5 * (d[H_BASE]! + base);
+    const slope = HASTE_SLOPE * moving;
+    const held = d[this.hasteAt]!;
+    let want = 0;
+    if (this.reach < Infinity && dt > 0) {
       const R = 0.9 * this.reach;
       for (let i = 0; i < n; i++) {
         if (this.planted[i] !== 1) continue;
@@ -366,14 +392,35 @@ export class StepCycle {
         const disc = pu * pu - uu * (pp - R * R);
         // Seconds from now until it is `reach` away; the stance left is counted from the last update, `dt` before.
         const t = (pp >= R * R || disc <= 0 ? 0 : (pu + Math.sqrt(disc)) / uu) + dt;
-        const need = t > 0 ? left / t : Infinity;
-        if (need > haste) haste = need;
+        // Passes of the cycle its stance needs: a leg ahead of its blended phase runs slower until that comes up to it.
+        let gap = frac(d[H_PHASE]! - this.offsets[i]!) - this.phi[i]!;
+        gap -= Math.ceil(gap - 0.5);
+        const need = gap < 0 ? Math.min(left / (1 - PLANTED_SLOW), left - gap) : left;
+        // Short of it at the haste now, and the least rise y above it that covers that: ramped at `slope` to y, then
+        // held, the haste gains y · t − y² / (2 · slope) passes over holding it.
+        const short = need - (usual + held) * t;
+        let w: number;
+        if (!(short > 0)) w = Math.max(0, need / t - usual);
+        else {
+          const q = slope * slope * t * t - 2 * slope * short;
+          w = q >= 0 ? held + slope * t - Math.sqrt(q) : Infinity;
+        }
+        if (w > want) want = w;
       }
-      if (haste > MAX_HASTE * moving) haste = MAX_HASTE * moving;
+      const most = Math.max(0, MAX_HASTE * moving - usual);
+      if (want > most) want = most;
     }
-    let dP = 0.5 * (d[H_BASE]! + base) * dt;
+    // Eased toward what is wanted; from a standing cycle (no rate: no end was moving) it starts there at once.
+    let haste = want;
+    if (d[H_RATE] !== 0) {
+      if (haste > held + slope * dt) haste = held + slope * dt;
+      else if (haste < held - slope * dt) haste = held - slope * dt;
+    }
+    if (!(haste > 0)) haste = 0;
+    d[this.hasteAt] = haste;
+    let dP = usual * dt;
+    if (held > 0 || haste > 0) dP += 0.5 * (held + haste) * dt;
     d[H_BASE] = base;
-    if (haste * dt > dP) dP = haste * dt;
     d[H_RATE] = dt > 0 ? dP / dt : base;
     const parts = Math.max(1, Math.ceil(dP / PART));
     if (parts > MAX_PARTS) {
@@ -388,8 +435,23 @@ export class StepCycle {
       for (let i = 0; i < n; i++) {
         const duty = this.duty[i]!;
         const was = this.phi[i]!;
-        const now = frac(phase - this.offsets[i]!);
-        const wrapped = now - was < -0.5;
+        // The leg's phase follows the pass less its blended offset (`goal`) and never goes back: a swinging leg runs
+        // at least with the pass and at most `SWING_CATCH_UP` faster; a planted one ahead at most `PLANTED_SLOW` slower.
+        const goal = frac(phase - this.offsets[i]!);
+        let now = goal;
+        // Behind it (positive) or ahead, along the shorter way; half a pass counts as behind.
+        let gap = goal - frac(was + step);
+        gap -= Math.ceil(gap - 0.5);
+        if (this.planted[i] !== 1) {
+          const hi = SWING_CATCH_UP * step;
+          if (gap < -1e-12) now = frac(was + step);
+          else if (gap > hi) now = frac(was + step + hi);
+        } else if (gap < -1e-12) {
+          const lo = -PLANTED_SLOW * step;
+          if (gap < lo) now = frac(was + step + lo);
+        }
+        // Round past 1 (a swing never advances by half a pass in a part; a hair back at a frame of no time is no wrap).
+        const wrapped = was - now > 0.5;
         if (this.planted[i] === 1) {
           if (!wrapped && down - 1 >= this.minDown && now >= duty && now < duty + 0.5 * (1 - duty)) {
             // Its turn: lifted when it is farther than the tolerance from where it would land.
@@ -493,12 +555,22 @@ export class StepCycle {
     return out;
   }
 
-  /** Brings back a state saved by `save` of a cycle with the same number of legs. */
+  /**
+   * Brings back a state saved by `save` of a cycle with the same number of legs. A state saved by 0.9.5 or earlier
+   * (8 bytes shorter, without the eased haste) is read too, with no haste.
+   */
   restore(bytes: Uint8Array, offset = 0): void {
-    if (bytes.length - offset < this.bytes.length) throw new Error('StepCycle.restore: too few bytes');
+    if (bytes.length - offset < 16) throw new Error('StepCycle.restore: too few bytes');
     const v = new DataView(bytes.buffer, bytes.byteOffset + offset, 16);
-    if (v.getFloat64(0, true) !== FORMAT || v.getFloat64(8, true) !== this.legs) throw new Error('StepCycle.restore: not a step cycle state of this many legs');
-    this.bytes.set(bytes.subarray(offset, offset + this.bytes.length));
+    const tag = v.getFloat64(0, true);
+    if ((tag !== FORMAT && tag !== FORMAT_0) || v.getFloat64(8, true) !== this.legs) throw new Error('StepCycle.restore: not a step cycle state of this many legs');
+    const size = tag === FORMAT ? this.bytes.length : this.bytes.length - 8;
+    if (bytes.length - offset < size) throw new Error('StepCycle.restore: too few bytes');
+    this.bytes.set(bytes.subarray(offset, offset + size));
+    if (tag === FORMAT_0) {
+      this.data[H_FORMAT] = FORMAT;
+      this.data[this.hasteAt] = 0;
+    }
   }
 
   /** Bytes `save` writes. */

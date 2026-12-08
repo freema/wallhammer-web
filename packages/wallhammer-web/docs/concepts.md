@@ -61,7 +61,7 @@ Every program sees one uniform block, `Frame`. The renderer owns the view and li
 
 ## 5. Layers and passes
 
-The renderer draws a list of layers in the order they were added. A layer implements `draw(ctx)` and is called once per pass. The passes are `shadow`, `color`, `data` and `overlay`. `ctx.pass` says which one is running. `MeshLayer`, `PieceLayer`, `InstancedLayer` and `InstanceCellLayer` cover most needs. The engine's own layers keep their places round the app's: the sky or the atmosphere first (or where `engine.moveSkyBefore` puts the sky), then the layers added through `engine.add`, then the volumetric clouds (or where `engine.moveCloudsBefore` puts them, before the layers that blend over them), and the precipitation last. See [Rendering](rendering.md).
+The renderer draws a list of layers in the order they were added. A layer implements `draw(ctx)` and is called once per pass. The passes are `shadow`, `color`, `data` and `overlay`. `ctx.pass` says which one is running. `MeshLayer`, `PieceLayer`, `InstancedLayer` and `InstanceCellLayer` cover most needs. The engine's own layers keep their places round the app's: the sky or the atmosphere first (or where `engine.moveSkyBefore` puts the sky), then the layers added through `engine.add`, then the volumetric clouds (or where `engine.moveCloudsBefore` puts them, before the layers that blend in front of them), and the precipitation last. Water and other surfaces below the clouds go before them (`engine.addBelowClouds`). See [Rendering](rendering.md).
 
 ## 6. The frame order
 

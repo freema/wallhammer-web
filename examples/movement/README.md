@@ -18,7 +18,7 @@ Nine pads, each trying one ability of the walker; the HUD names the pad under th
 | Steps | 100, 20 | stairs of 0.2 m steps, one 0.3 m step (walks up), one 0.5 m step (stops) |
 | Ramps | 100, 60 | ramps of 20°, 35° (both climbable) and 55° (slides back) onto a 3 m plateau |
 | Platforms | 100, 100 | platforms at 0.6 and 1.0 m with gaps of 1, 1.5, 2 and 2.5 m to jump (running) |
-| Passages | 60, 100 | a passage with a 1.5 m ceiling (too low) and one with a 2 m ceiling |
+| Passages | 60, 100 | a passage with a 1.5 m ceiling (too low) and one with a 2 m ceiling; beside them a 0.24 m step under a slab 1.8 m over the ground (the body does not fit over the step: it meets it as a wall) and the same step under a slab at 2 m (taken); view `#x=70.6&z=94&yaw=180` |
 | Thin wall | 20, 100 | a wall 10 cm thick to run into |
 | Footbridge | 20, 60 | a plank over a 3 m pit, a ramp out of the pit |
 

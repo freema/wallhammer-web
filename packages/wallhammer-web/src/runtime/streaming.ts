@@ -17,7 +17,7 @@ import type { CullVolume, OriginAxes } from '../base/view.ts';
 import { boxInVolume, distanceToBox, snapRenderOrigin } from '../base/view.ts';
 import type { CellContent, CellId, WorldPos } from '../gen-core/cell.ts';
 import { cellContentBytes, cellKey, shapeHash } from '../gen-core/cell.ts';
-import type { InstanceBuffer, Mesh, Texture } from '../gpu/index.ts';
+import type { InstanceBuffer, Mesh, Program, Texture } from '../gpu/index.ts';
 import type { DrawContext, Layer, Material, Renderer } from '../render/index.ts';
 import { SHADOW_MAP_UNIT, passDrawState } from '../render/index.ts';
 import type { CellProvider, CellRequest, CellResult, StreamingConfig, StreamingCounters, Ticket } from '../world/index.ts';
@@ -142,6 +142,15 @@ export interface StreamedWorldOptions {
    * Default off: nothing of this is set or drawn.
    */
   fade?: StreamFadeOptions;
+  /**
+   * With `fade`: per material name, a second material whose programs draw only what fades in this frame (the cells
+   * coming in or going out, and the archetype batches that lie across a band); the material of that name then draws
+   * everything else, so its programs need no dither (`u_whFade`, `u_whFadeBand`). The second material takes the
+   * same uniforms and textures (those of the name) and must have the same attribute locations (the meshes are made
+   * for the first; other locations throw when the world is made). A pass it has no program for is drawn with the first
+   * material alone, as without this entry. Without an entry for a name (default: none), that material draws as before.
+   */
+  fadingMaterials?: Readonly<Record<string, Material>>;
 }
 
 /** Told when a cell of a `StreamedWorld` reaches the GPU or leaves it (`StreamedWorld.listen`); both parts optional. */
@@ -187,6 +196,8 @@ export interface StreamFadeStats {
   bandDraws: number;
   /** Colour pass: draws of cells going out. */
   outgoingDraws: number;
+  /** Colour pass: draws made with a material of `fadingMaterials` (only when that option names one). */
+  fadingDraws?: number;
   /** Shadow side: `'dither'` or `'step'` (the resolved `StreamFadeOptions.shadow`). */
   shadow: 'dither' | 'step';
 }
@@ -335,7 +346,9 @@ export class StreamedWorld implements Layer {
   private shadowEyeKey = '';
   private outView: GpuCell[] = [];
   private outShadow: GpuCell[] = [];
-  private fadeFrame = { bandBatches: 0, bandDraws: 0, outgoingDraws: 0 };
+  private fadeFrame = { bandBatches: 0, bandDraws: 0, outgoingDraws: 0, fadingDraws: 0 };
+  /** `fadingMaterials` (with `fade` only), or null. */
+  private readonly fadingMaterials: Readonly<Record<string, Material>> | null;
   /** With `fade`: the time of this step (read once per step), and the book's set of cells going out the bounds were made with. */
   private stepNow = 0;
   /** With `fade`: whether a material's shadow program takes the band (seen at its last shadow draw). */
@@ -372,6 +385,18 @@ export class StreamedWorld implements Layer {
     this.shape = shapeHash(o.config.shape);
     this.retry = new CellRetry(o.retry ?? {}, o.onCellError ?? null, this.now);
     this.fadeOptions = o.fade ? resolveFade(o.fade) : null;
+    const split = o.fade && o.fadingMaterials && Object.keys(o.fadingMaterials).length > 0 ? { ...o.fadingMaterials } : null;
+    if (split) {
+      for (const [name, m] of Object.entries(split)) {
+        const plain = o.materials[name];
+        if (!plain) throw new Error(`StreamedWorld: fadingMaterials names '${name}', which is not a material`);
+        const a = plain.attribs;
+        const b = m.attribs;
+        const same = Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => b[k] === a[k]);
+        if (!same) throw new Error(`StreamedWorld: the fading material of '${name}' has other attribute locations than '${name}'`);
+      }
+    }
+    this.fadingMaterials = split ? Object.freeze(split) : null;
     const shape = this.manager.config.shape;
     // Two cells are one place when one lies in the other: the closer the levels, the closer the relation (a parent
     // before a grandparent). A copy of the same cell comes last: the two hold the same surface, so where both draw a
@@ -543,7 +568,7 @@ export class StreamedWorld implements Layer {
       failures: this.retry.list(),
       retriesWaiting: this.retry.waiting(),
       stalled: this.stalled,
-      ...(this.fadeOptions ? { fade: { ...(this.fades?.counts() ?? { incoming: 0, outgoing: 0, outgoingBytes: 0 }), ...this.fadeFrame, shadow: this.shadowDither ? ('dither' as const) : ('step' as const) } } : {}),
+      ...(this.fadeOptions ? { fade: { ...(this.fades?.counts() ?? { incoming: 0, outgoing: 0, outgoingBytes: 0 }), ...this.fadeStats(), shadow: this.shadowDither ? ('dither' as const) : ('step' as const) } } : {}),
     };
   }
 
@@ -1366,7 +1391,7 @@ export class StreamedWorld implements Layer {
     const out = shadow ? this.outShadow : this.outView;
     const counting = ctx.pass === 'color' || ctx.pass === 'data';
     if (counting) this.frame = { ...this.frame, drawCalls: 0, triangles: 0, instances: 0 };
-    if (ctx.pass === 'color') this.fadeFrame = { bandBatches: 0, bandDraws: 0, outgoingDraws: 0 };
+    if (ctx.pass === 'color') this.fadeFrame = { bandBatches: 0, bandDraws: 0, outgoingDraws: 0, fadingDraws: 0 };
     if (list.length === 0 && out.length === 0) return;
     const names = materialDrawOrder(Object.keys(this.materials), this.materialOrder);
     const morph = this.morph ? this.morphFrame() : null;
@@ -1379,17 +1404,18 @@ export class StreamedWorld implements Layer {
     const book = this.fades;
     const none = [0, 0, 0, 0] as const;
     let stateSet = false;
-    for (const name of names) {
-      const material = this.materials[name]!;
-      const program = material.program(ctx.pass);
-      if (!program) continue;
+    // `pick`: 'all' draws everything of the material (as without `fadingMaterials`); 'plain' only what does not fade
+    // in this frame, 'fading' only what does, with the material `drawn` (a material of `fadingMaterials`). `bandForms`:
+    // the batches choose their forms by the bands (from this pass's eye), as a program that takes the band does; the
+    // plain program follows its fading program in this, so both draw a batch in the same form.
+    const drawMaterial = (name: string, material: Material, drawn: Material, program: Program, pick: 'all' | 'plain' | 'fading', bandForms: boolean): void => {
       const takes = this.takesOf(program);
-      if (shadow) this.shadowTakesBand.set(material, takes.band);
+      if (shadow && pick !== 'fading') this.shadowTakesBand.set(material, bandForms);
       let used = false;
       const begin = (): void => {
         if (used) return;
         used = true;
-        stateSet = materialState(ctx, material.state[ctx.pass], stateSet);
+        stateSet = materialState(ctx, drawn.state[ctx.pass], stateSet);
         ctx.device.use(program);
         if (ctx.pass === 'shadow') program.mat4('u_lightRender', ctx.lightRender);
         else program.int('u_shadowMap', SHADOW_MAP_UNIT);
@@ -1413,6 +1439,23 @@ export class StreamedWorld implements Layer {
       const drawCell = (g: GpuCell, leaving: boolean): void => {
         // A cell going out keeps only what can fade.
         if (leaving && !takes.fade) return;
+        // With two materials: whether the whole cell fades (coming in or going out), and whether a batch fades (the
+        // cell does, or the batch lies across a band of its archetype, seen from this pass's eye).
+        const cellFades = pick === 'all' ? false : leaving || (book !== null && book.fadeOf(g, now) !== null);
+        if (pick === 'plain' && leaving) return;
+        let pickNear = -1;
+        let pickFar = -1;
+        const batchFades = (archetype: string): boolean => {
+          if (cellFades) return true;
+          const bands = this.bands.get(archetype);
+          if (!bands) return false;
+          if (pickNear < 0) {
+            const box = this.box(g);
+            pickNear = distanceToBox(eye, box);
+            pickFar = farthest(eye, box);
+          }
+          return inBands(bands, pickNear, pickFar);
+        };
         const ox = g.origin[0] - this.origin[0];
         const oy = g.origin[1] - this.origin[1];
         const oz = g.origin[2] - this.origin[2];
@@ -1434,9 +1477,11 @@ export class StreamedWorld implements Layer {
             if (instanced) this.frame.instances += mesh.instances;
           }
           if (leaving && ctx.pass === 'color') this.fadeFrame.outgoingDraws++;
+          if (pick === 'fading' && ctx.pass === 'color') this.fadeFrame.fadingDraws++;
         };
         for (const m of g.meshes) {
           if (m.material !== material) continue;
+          if (pick !== 'all' && cellFades !== (pick === 'fading')) continue;
           begin();
           cellUniforms();
           if (takes.band) program.set('u_whFadeBand', { vec4: none });
@@ -1446,7 +1491,8 @@ export class StreamedWorld implements Layer {
         let far = -1;
         for (const b of g.batches) {
           if (b.material !== material) continue;
-          if (takes.band) {
+          if (pick !== 'all' && batchFades(b.archetype) !== (pick === 'fading')) continue;
+          if (bandForms) {
             if (near < 0) {
               const box = this.box(g);
               near = distanceToBox(eye, box);
@@ -1457,7 +1503,7 @@ export class StreamedWorld implements Layer {
             for (const k of formsBetween(bands, near, far)) {
               begin();
               cellUniforms();
-              program.set('u_whFadeBand', { vec4: bands[k]!.band });
+              if (takes.band) program.set('u_whFadeBand', { vec4: bands[k]!.band });
               drew(b.lods[k]!, true);
               n++;
             }
@@ -1485,7 +1531,28 @@ export class StreamedWorld implements Layer {
         if (takes.fade) program.set('u_whFade', { vec4: none });
         if (takes.band) program.set('u_whFadeBand', { vec4: none });
       }
+    };
+    for (const name of names) {
+      const material = this.materials[name]!;
+      const program = material.program(ctx.pass);
+      if (!program) continue;
+      const second = this.fadingMaterials?.[name];
+      const fadingProgram = second ? second.program(ctx.pass) : null;
+      if (!second || !fadingProgram) {
+        drawMaterial(name, material, material, program, 'all', this.takesOf(program).band);
+        continue;
+      }
+      const bandForms = this.takesOf(fadingProgram).band || this.takesOf(program).band;
+      drawMaterial(name, material, material, program, 'plain', bandForms);
+      drawMaterial(name, material, second, fadingProgram, 'fading', bandForms);
     }
+  }
+
+  /** The colour pass's fade numbers for `stats` (the count of the fading materials only when there are some). */
+  private fadeStats(): { bandBatches: number; bandDraws: number; outgoingDraws: number; fadingDraws?: number } {
+    const f = this.fadeFrame;
+    const base = { bandBatches: f.bandBatches, bandDraws: f.bandDraws, outgoingDraws: f.outgoingDraws };
+    return this.fadingMaterials ? { ...base, fadingDraws: f.fadingDraws } : base;
   }
 
   /** Releases every GPU resource, aborts jobs and detaches from the renderer. */

@@ -389,9 +389,30 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
   }
 
   /**
-   * Draws the cloud volume just before `layer` (the first layer that blends and should be seen through the clouds,
-   * such as far air shells) from now on; layers added afterwards through `add` are drawn after it. The layers before
-   * it should be the opaque ones: the clouds hide them by their depth. Does nothing without `cloudVolume`.
+   * Adds a layer that lies below the clouds and blends or writes no depth, such as a water surface: before the
+   * cloud volume and before its far layer (`cloudVolume.shell`, when it is a layer drawn here), wherever they stand.
+   * The clouds do not write depth, so a layer drawn after them is laid over them even where they hide it: from above,
+   * water drawn after them shows through a cloud sheet or a fog that covers it. Drawn before them it is covered by
+   * them from above as the ground beside it is; from under the clouds it lies in front of them and nothing changes.
+   * Without `cloudVolume` as `add`.
+   */
+  addBelowClouds(layer: Layer): void {
+    const v = this.cloudVolume;
+    const layers = this.renderer.layers;
+    if (!v || !layers.includes(v)) {
+      this.add(layer);
+      return;
+    }
+    const far = v.shell as unknown as Layer | null;
+    const first = far && layers.includes(far) && layers.indexOf(far) < layers.indexOf(v) ? far : v;
+    this.renderer.addBefore(layer, first);
+  }
+
+  /**
+   * Draws the cloud volume just before `layer` (the first layer that blends and should be seen through the clouds
+   * from every view, such as far air shells) from now on; layers added afterwards through `add` are drawn after it.
+   * The layers before it should be the opaque ones and those below the clouds (water: see `addBelowClouds`); a layer
+   * after it is drawn over the clouds wherever its depth passes. Does nothing without `cloudVolume`.
    */
   moveCloudsBefore(layer: Layer): void {
     const v = this.cloudVolume;

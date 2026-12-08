@@ -8,8 +8,10 @@
 // most `maxSteps` run per frame: a longer frame (a stall) puts the chain on the posed shape, moving with its joint, and
 // runs the last `maxSteps` steps. The joint the chain hangs from moves in a line from where it was at the last frame
 // that ran a step to where it is now over the steps of a frame. A frame shorter than a step runs none: the chain is
-// drawn carried along with its joint (each link's direction as at the last step, held within `maxAngle` of the pose
-// now), and the joint's motion in that frame is taken up by the next step. A joint that moved faster than
+// drawn carried along with its joint, each link's direction carried on from the last step by its turn in that step for
+// the share of a step that has passed since (held within `maxAngle` of the pose now), so a caller faster than `stepHz`
+// sees the swing move in every frame and not in steps of a few frames; the joint's motion in that frame is taken up by
+// the next step. A joint that moved faster than
 // `resetSpeedMs` (a teleport) puts the chain back on the posed shape. The bones are turned in the pose (their local
 // rotations) and re-solved with what lies below them, as the other post steps do. Nothing allocates per frame.
 
@@ -69,6 +71,8 @@ export class ChainLag {
   /** Posed directions of the bones (to their ends) in the frame of `motion`, and their lengths. */
   private readonly dir: Float64Array;
   private readonly len: Float64Array;
+  /** Every bone's direction (its end less its joint) at the start of the last step, in the frame of `motion`. */
+  private readonly before: Float64Array;
   /** The joint at the last frame that ran a step (or put the chain on the posed shape). */
   private readonly anchorPrev = new Float64Array(3);
   /** Seconds of frames since then that ran no step. */
@@ -103,6 +107,7 @@ export class ChainLag {
     this.q = new Float64Array(n * 3);
     this.dir = new Float64Array(n * 3);
     this.len = new Float64Array(n);
+    this.before = new Float64Array(n * 3);
   }
 
   /** The next `apply` puts the chain on the posed shape, at rest (after a teleport or a cut). */
@@ -216,6 +221,7 @@ export class ChainLag {
       p[i * 3 + 2] = z;
     }
     this.q.set(p);
+    this.before.set(dir);
     this.acc = 0;
     this.fresh = true;
   }
@@ -235,6 +241,9 @@ export class ChainLag {
       const o = i * 3;
       const px = p[o]!, py = p[o + 1]!, pz = p[o + 2]!;
       const ux0 = px - q[o]!, uy0 = py - q[o + 1]!, uz0 = pz - q[o + 2]!;
+      this.before[o] = px - jx0;
+      this.before[o + 1] = py - jy0;
+      this.before[o + 2] = pz - jz0;
       // Its own velocity, less a share of its speed against the joint; the spring toward the posed direction from the
       // joint (both where they were at the start of the step); gravity.
       const fx = k * (jx0 + dir[o]! - px) + gx, fy = k * (jy0 + dir[o + 1]! - py) + gy, fz = k * (jz0 + dir[o + 2]! - pz) + gz;
@@ -308,8 +317,9 @@ export class ChainLag {
 
   /**
    * Turns every bone of the chain from where it points in `world` to its simulated direction; returns the largest angle
-   * from the posed directions. `between` (a frame that ran no step): the first link hangs from the joint of the last
-   * step, so the chain is carried along with its joint, and every direction is held within `maxAngle` of the pose now.
+   * from the posed directions. `between` (a frame that ran no step): every direction is the last step's carried on by
+   * its change over that step for the share of a step since it (`acc`), so the chain is carried along with its joint
+   * and keeps swinging between steps, and it is held within `maxAngle` of the pose now.
    */
   private turn(skeleton: Skeleton, pose: Pose, root: ArrayLike<number>, world: Float32Array | Float64Array, motion: ArrayLike<number>, between: boolean): number {
     const bones = this.chain.bones;
@@ -317,12 +327,20 @@ export class ChainLag {
     const t = this.t3, u = this.u3;
     const A = between ? this.anchorPrev : this.anchorNow;
     const max = this.chain.maxAngle;
+    // The share of a step since the last one.
+    const share = between ? Math.min(1, Math.max(0, this.acc / this.h)) : 0;
     let most = 0;
     for (let i = 0; i < this.n; i++) {
       const o = i * 3;
       const jx = i === 0 ? A[0]! : p[o - 3]!, jy = i === 0 ? A[1]! : p[o - 2]!, jz = i === 0 ? A[2]! : p[o - 1]!;
       // The simulated direction in the frame of `motion`, its angle from the posed one, then into the frame of `world`.
       let ex = p[o]! - jx, ey = p[o + 1]! - jy, ez = p[o + 2]! - jz;
+      if (between) {
+        const b = this.before, f = share;
+        ex += (ex - b[o]!) * f;
+        ey += (ey - b[o + 1]!) * f;
+        ez += (ez - b[o + 2]!) * f;
+      }
       const el = Math.sqrt(ex * ex + ey * ey + ez * ez);
       const L = len[i]!;
       const cos = el > 0 && L > 0 ? (ex * dir[o]! + ey * dir[o + 1]! + ez * dir[o + 2]!) / (el * L) : 1;

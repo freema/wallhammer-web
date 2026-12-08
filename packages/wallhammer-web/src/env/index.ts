@@ -14,7 +14,7 @@ export {
   studioLightDirection,
   cloudCoverTerms,
 } from './environment.ts';
-export { CLOUD_NOISE, CLOUD_NOISE_RADIAL, CLOUD_OCTAVES, CLOUD_WEATHER_GLSL, LIGHTING, SHADOW_QUERY, cloudShadowFillFs, cloudWeatherFillFs, lightingGlsl, shadowGlsl } from './glsl.ts';
+export { CLOUD_NOISE, CLOUD_NOISE_RADIAL, CLOUD_OCTAVES, CLOUD_REGIONS_GLSL, CLOUD_WEATHER_GLSL, LIGHTING, SHADOW_QUERY, cloudShadowFillFs, cloudWeatherFillFs, lightingGlsl, shadowGlsl } from './glsl.ts';
 export {
   DEFAULT_WEATHER_GROUND,
   PRECIPITATION_GLSL,
@@ -40,8 +40,19 @@ export {
   weatherGround,
 } from './precipitation.ts';
 export type { PrecipitationDrop, PrecipitationFall, PrecipitationImpact, PrecipitationMark, PrecipitationShell, WeatherGroundRates } from './precipitation.ts';
-export { CLOUD_FIELD_SLOT, cloudFieldCover, cloudFieldSlot, cloudFieldSun } from './cloud-field.ts';
-export type { CloudCoverField, CloudFieldValues } from './cloud-field.ts';
+export {
+  CLOUD_FIELD_SLOT,
+  CLOUD_REGION_MAX,
+  cloudFieldCover,
+  cloudFieldHasRegions,
+  cloudFieldKind,
+  cloudFieldLayer,
+  cloudFieldLayerSpan,
+  cloudFieldSlot,
+  cloudFieldSun,
+  cloudRegionWeight,
+} from './cloud-field.ts';
+export type { CloudCoverField, CloudCoverRegion, CloudFieldValues } from './cloud-field.ts';
 export { CLOUD_SHADOW_EXTENT_CLOUDS, CLOUD_SHADOW_SIZE, CLOUD_SHADOW_SLOT, CLOUD_SHADOW_UNIT, cloudShadowProjection, cloudShadowSlot } from './cloud-shadow.ts';
 export type { CloudShadowParams, CloudShadowProjection, CloudShadowValues } from './cloud-shadow.ts';
 export {

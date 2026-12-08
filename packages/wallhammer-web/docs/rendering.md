@@ -47,7 +47,7 @@ Two more kinds of target are drawn one layer at a time, with `device.fillLayer(t
 
 Bind them with `device.volumeTexture(unit, target)` and `device.cubeTexture(unit, target)`. A unit holds a 2D, a 3D and a cube texture side by side, and a program must not read two kinds from one unit, so give each sampler a unit of its own (`device.fixSampler`). Both return null while the context is lost or past the device's limits (`MAX_3D_TEXTURE_SIZE`, `MAX_CUBE_MAP_TEXTURE_SIZE`). They count under `targets` in `memory()`, come back empty after a context loss, and `deleteLayeredTarget` deletes them.
 
-Layers draw in the order they were added (`renderer.add`, or `engine.add`, which keeps the volumetric clouds, until `moveCloudsBefore`, and then the precipitation layer last). The pass base state is set before each layer and restored after it.
+Layers draw in the order they were added (`renderer.add`, or `engine.add`, which keeps the volumetric clouds, until `moveCloudsBefore`, and then the precipitation layer last; `engine.addBelowClouds` puts water and other surfaces below the clouds before them and their far layer). The pass base state is set before each layer and restored after it.
 
 ### Texture units
 

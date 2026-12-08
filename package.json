@@ -27,7 +27,7 @@
     "check:pack": "sh tools/pack/check.sh"
   },
   "devDependencies": {
-    "vite": "^8.4.0"
+    "vite": "^8.4.1"
   },
   "packageManager": "pnpm@10.34.7",
   "engines": {

@@ -83,7 +83,6 @@ export class NearInstanceLayer extends MeshLayer {
   private readonly kinds: KindState[];
   private readonly arrivalFadeS: number;
   private readonly stride: number;
-  private readonly births = new Map<string, number>();
   private fadeUntil = 0;
   private readonly parts = new Map<string, NearPart>();
   private readonly stepM: number;
@@ -123,22 +122,30 @@ export class NearInstanceLayer extends MeshLayer {
   put(key: string, kind: number, part: NearPart | null): void {
     const id = NearInstanceLayer.id(key, kind);
     if (part) {
-      this.parts.set(id, part);
       if (this.arrivalFadeS > 0) {
         const born = performance.now() / 1000;
-        this.births.set(id, born);
+        // Interleave the arrival time once per incoming set. Moving the eye
+        // then copies a contiguous prefix just like the ordinary layout.
+        const count = part.data.length / NEAR_FLOATS;
+        const packed = new Float32Array(count * this.stride);
+        for (let i = 0; i < count; i++) {
+          const at = i * this.stride;
+          for (let j = 0; j < NEAR_FLOATS; j++) packed[at+j] = part.data[i*NEAR_FLOATS+j]!;
+          packed[at+NEAR_FLOATS] = born;
+        }
+        part = { ...part, data: packed };
         this.fadeUntil = born + this.arrivalFadeS;
       }
+      this.parts.set(id, part);
     } else {
       if (!this.parts.delete(id)) return;
-      this.births.delete(id);
     }
     this.dirty = true;
   }
 
   /** Whether another frame can still change an arriving part's visual scale. */
   get fading(): boolean {
-    return this.births.size > 0 && performance.now() / 1000 < this.fadeUntil;
+    return this.parts.size > 0 && performance.now() / 1000 < this.fadeUntil;
   }
 
   has(key: string, kind: number): boolean {
@@ -168,7 +175,7 @@ export class NearInstanceLayer extends MeshLayer {
       const ay = part.anchor[1] - eye[1];
       const az = part.anchor[2] - eye[2];
       list.push({ id, part, dist: Math.sqrt(ax * ax + ay * ay + az * az) });
-      held += part.data.length / NEAR_FLOATS;
+      held += part.data.length / this.stride;
     }
     let drawn = 0;
     let clipped = 0;
@@ -180,8 +187,8 @@ export class NearInstanceLayer extends MeshLayer {
       if (gain > 0) {
         const list = byKind[k]!.sort((a, b) => a.dist - b.dist || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         const cap = s.draw.maxInstances;
-        for (const { id, part, dist } of list) {
-          const n = nearCount(part.data, 0, part.data.length / NEAR_FLOATS, s.draw.fade, gain, Math.max(0, dist - part.radiusM - this.stepM));
+        for (const { part, dist } of list) {
+          const n = nearCount(part.data, 0, part.data.length / this.stride, s.draw.fade, gain, Math.max(0, dist - part.radiusM - this.stepM), this.stride);
           const take = Math.min(n, cap - count);
           clipped += n - take;
           if (take <= 0) continue;
@@ -189,14 +196,9 @@ export class NearInstanceLayer extends MeshLayer {
           const oy = part.anchor[1] - eye[1];
           const oz = part.anchor[2] - eye[2];
           const out = s.scratch;
-          if (this.stride === NEAR_FLOATS) out.set(part.data.subarray(0, take * NEAR_FLOATS), count * NEAR_FLOATS);
-          const birth = this.births.get(id);
+          out.set(part.data.subarray(0, take * this.stride), count * this.stride);
           for (let i = 0; i < take; i++) {
             const at = (count + i) * this.stride;
-            if (birth !== undefined) {
-              for (let j = 0; j < NEAR_FLOATS; j++) out[at + j] = part.data[i * NEAR_FLOATS + j]!;
-              out[at + NEAR_FLOATS] = birth;
-            }
             out[at] = out[at]! + ox;
             out[at + 1] = out[at + 1]! + oy;
             out[at + 2] = out[at + 2]! + oz;
@@ -252,7 +254,6 @@ export class NearInstanceLayer extends MeshLayer {
       s.count = 0;
     }
     this.parts.clear();
-    this.births.clear();
   }
 }
 

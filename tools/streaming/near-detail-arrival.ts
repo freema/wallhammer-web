@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
+import { nearCount, NEAR_FLOATS } from '../../packages/wallhammer-web/src/gen-core/near-scatter.ts';
 import type { InstanceData } from '../../packages/wallhammer-web/src/base/data.ts';
 import type { NearSquare } from '../../packages/wallhammer-web/src/gen-core/near-squares.ts';
 import { NearDetailStream, type NearDetailReply, type NearDetailStreamOptions } from '../../packages/wallhammer-web/src/runtime/near-details.ts';
 
 export async function nearDetailArrival(): Promise<{ok:boolean;detail:string}> {
   const requests: {id:number; finish: (r:NearDetailReply)=>void; fail:()=>void}[] = [];
+  const orders = [1, .9, .7, .3, .15, .02];
+  const standard = new Float32Array(orders.length * NEAR_FLOATS);
+  const extended = new Float32Array(orders.length * (NEAR_FLOATS+1));
+  orders.forEach((v,i) => {
+    standard[i*NEAR_FLOATS+3] = extended[i*(NEAR_FLOATS+1)+3] = v;
+    extended[i*(NEAR_FLOATS+1)+NEAR_FLOATS] = 123.5;
+  });
+  const fade = {reachM:64,band:0.6,softM:4};
+  for (let dist=0; dist<80; dist++) for (let from=0; from<orders.length; from++) {
+    assert.equal(nearCount(extended,from,orders.length,fade,.9,dist,NEAR_FLOATS+1),
+      nearCount(standard,from,orders.length,fade,.9,dist));
+  }
   let want = [0,1,2,3], upload = new Float32Array(0), stride = 0, allow = true;
   const renderer = {
     device: {

@@ -16,7 +16,7 @@
 // The look is the app's: `NEAR_INSTANCE_GLSL` is a vertex include that places a vertex of the unit shape; the app's
 // material lights and colours it.
 
-import type { MeshData } from '../base/data.ts';
+import type { MeshData, VertexLayout } from '../base/data.ts';
 import type { Vec3 } from '../base/math.ts';
 import { RAD_PER_TURN } from '../base/trig.ts';
 import { NEAR_FADE_GLSL, NEAR_FLOATS, NEAR_LAYOUT, nearCount } from '../gen-core/near-scatter.ts';
@@ -54,6 +54,9 @@ export interface NearInstanceLayerOptions extends Omit<MeshLayerOptions, 'mesh'>
   kinds: readonly NearKindDraw[];
   /** Metres the eye may move before the buffers are rebuilt. Default 2. */
   stepM?: number;
+  /** Grow each arriving part over these seconds. Define WH_NEAR_ARRIVAL in the material
+   * and assign its i_arrival attribute a location. Omitted or zero preserves NEAR_LAYOUT. */
+  arrivalFadeS?: number;
   /** World position of the render origin (doubles), asked at every draw. Default the world origin. */
   origin?: () => readonly [number, number, number];
 }
@@ -78,6 +81,10 @@ export class NearInstanceLayer extends MeshLayer {
   readonly stats = { parts: 0, held: 0, drawn: 0, clipped: 0, rebuilds: 0, bytes: 0 };
   private readonly device: Device;
   private readonly kinds: KindState[];
+  private readonly arrivalFadeS: number;
+  private readonly stride: number;
+  private readonly births = new Map<string, number>();
+  private fadeUntil = 0;
   private readonly parts = new Map<string, NearPart>();
   private readonly stepM: number;
   private readonly origin: () => readonly [number, number, number];
@@ -91,13 +98,19 @@ export class NearInstanceLayer extends MeshLayer {
     this.device = device;
     this.stepM = o.stepM ?? 2;
     this.origin = o.origin ?? ((): readonly [number, number, number] => [0, 0, 0]);
+    this.arrivalFadeS = Math.max(0, o.arrivalFadeS ?? 0);
+    this.stride = this.arrivalFadeS > 0 ? NEAR_FLOATS + 1 : NEAR_FLOATS;
+    const layout: VertexLayout = this.arrivalFadeS > 0 ? {
+      stride: this.stride * 4,
+      attribs: [...NEAR_LAYOUT.attribs, { name: 'i_arrival', size: 1, type: 'f32', offset: NEAR_LAYOUT.stride }],
+    } : NEAR_LAYOUT;
     let bytes = 0;
     this.kinds = o.kinds.map((draw) => {
-      const instances = device.createInstances({ layout: NEAR_LAYOUT, data: new Float32Array(draw.maxInstances * NEAR_FLOATS) });
+      const instances = device.createInstances({ layout, data: new Float32Array(draw.maxInstances * this.stride) });
       const mesh = device.createMesh(draw.mesh, this.material.attribs, instances);
       mesh.instances = 0;
-      bytes += draw.maxInstances * NEAR_LAYOUT.stride + mesh.bytes;
-      return { draw, instances, mesh, scratch: new Float32Array(draw.maxInstances * NEAR_FLOATS), count: 0, gain: -1 };
+      bytes += draw.maxInstances * layout.stride + mesh.bytes;
+      return { draw, instances, mesh, scratch: new Float32Array(draw.maxInstances * this.stride), count: 0, gain: -1 };
     });
     this.stats.bytes = bytes;
   }
@@ -109,9 +122,23 @@ export class NearInstanceLayer extends MeshLayer {
   /** Adds, replaces or (with null) removes one kind of one set. */
   put(key: string, kind: number, part: NearPart | null): void {
     const id = NearInstanceLayer.id(key, kind);
-    if (part) this.parts.set(id, part);
-    else if (!this.parts.delete(id)) return;
+    if (part) {
+      this.parts.set(id, part);
+      if (this.arrivalFadeS > 0) {
+        const born = performance.now() / 1000;
+        this.births.set(id, born);
+        this.fadeUntil = born + this.arrivalFadeS;
+      }
+    } else {
+      if (!this.parts.delete(id)) return;
+      this.births.delete(id);
+    }
     this.dirty = true;
+  }
+
+  /** Whether another frame can still change an arriving part's visual scale. */
+  get fading(): boolean {
+    return this.births.size > 0 && performance.now() / 1000 < this.fadeUntil;
   }
 
   has(key: string, kind: number): boolean {
@@ -153,7 +180,7 @@ export class NearInstanceLayer extends MeshLayer {
       if (gain > 0) {
         const list = byKind[k]!.sort((a, b) => a.dist - b.dist || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         const cap = s.draw.maxInstances;
-        for (const { part, dist } of list) {
+        for (const { id, part, dist } of list) {
           const n = nearCount(part.data, 0, part.data.length / NEAR_FLOATS, s.draw.fade, gain, Math.max(0, dist - part.radiusM - this.stepM));
           const take = Math.min(n, cap - count);
           clipped += n - take;
@@ -162,9 +189,14 @@ export class NearInstanceLayer extends MeshLayer {
           const oy = part.anchor[1] - eye[1];
           const oz = part.anchor[2] - eye[2];
           const out = s.scratch;
-          out.set(part.data.subarray(0, take * NEAR_FLOATS), count * NEAR_FLOATS);
+          if (this.stride === NEAR_FLOATS) out.set(part.data.subarray(0, take * NEAR_FLOATS), count * NEAR_FLOATS);
+          const birth = this.births.get(id);
           for (let i = 0; i < take; i++) {
-            const at = (count + i) * NEAR_FLOATS;
+            const at = (count + i) * this.stride;
+            if (birth !== undefined) {
+              for (let j = 0; j < NEAR_FLOATS; j++) out[at + j] = part.data[i * NEAR_FLOATS + j]!;
+              out[at + NEAR_FLOATS] = birth;
+            }
             out[at] = out[at]! + ox;
             out[at + 1] = out[at + 1]! + oy;
             out[at + 2] = out[at + 2]! + oz;
@@ -172,7 +204,7 @@ export class NearInstanceLayer extends MeshLayer {
           count += take;
         }
       }
-      if (count > 0) this.device.writeBuffer(s.instances.buffer, s.scratch, count * NEAR_FLOATS);
+      if (count > 0) this.device.writeBuffer(s.instances.buffer, s.scratch, count * this.stride);
       s.count = count;
       s.mesh.instances = count;
       drawn += count;
@@ -199,6 +231,7 @@ export class NearInstanceLayer extends MeshLayer {
       return (turns - Math.floor(turns)) * RAD_PER_TURN;
     };
     program.vec3('u_nearOffset', a[0] - o[0], a[1] - o[1], a[2] - o[2]);
+    if (this.arrivalFadeS > 0) program.vec2('u_nearArrival', performance.now() / 1000, this.arrivalFadeS);
     program.vec3('u_nearEye', this.eye[0] - o[0], this.eye[1] - o[1], this.eye[2] - o[2]);
     program.set('u_nearWave', { vec4: [phase(WAVE_M[0]), phase(WAVE_M[1]), waves, 0] });
     for (const s of this.kinds) {
@@ -219,6 +252,7 @@ export class NearInstanceLayer extends MeshLayer {
       s.count = 0;
     }
     this.parts.clear();
+    this.births.clear();
   }
 }
 
@@ -242,7 +276,17 @@ in vec4 i_base;   // xyz relative to the layer's anchor, w order
 in vec4 i_shape;  // width, height, turn about up, bend
 in vec4 i_color;  // rgb, variant
 vec3 nearBase() { return i_base.xyz + u_nearOffset; }
-float nearScale() { return nearKeep(u_nearFade, i_base.w, distance(nearBase(), u_nearEye)); }
+#ifdef WH_NEAR_ARRIVAL
+in float i_arrival;
+uniform vec2 u_nearArrival;
+#endif
+float nearScale() {
+  float scale = nearKeep(u_nearFade, i_base.w, distance(nearBase(), u_nearEye));
+#ifdef WH_NEAR_ARRIVAL
+  scale *= smoothstep(0.0, u_nearArrival.y, u_nearArrival.x - i_arrival);
+#endif
+  return scale;
+}
 mat3 nearAxes(vec3 base) {
   float c = cos(i_shape.z), s = sin(i_shape.z);
   return localFrame(base) * mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c);

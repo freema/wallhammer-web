@@ -57,6 +57,11 @@ export interface NearDetailStreamOptions {
   job?(square: NearSquare, mask: number): unknown;
   /** Start a job only on an idle worker with nothing waiting (default false: up to `inFlight` jobs at once). */
   idleWorkersOnly?: boolean;
+  /** On a dedicated pool, start the next wanted job when a worker finishes between frames.
+   * A predicate can pause that refill while the host is inactive. Ignored for idleWorkersOnly. */
+  refillBetweenFrames?: boolean | (() => boolean);
+  /** Grow arriving parts independently while keeping resident parts visible. See NearInstanceLayerOptions. */
+  arrivalFadeS?: number;
   /** Called when a job has placed its records, and with `invalidatePending` in every frame with work left. */
   invalidate?(): void;
   invalidatePending?: boolean;
@@ -130,6 +135,7 @@ export class NearDetailStream {
   private failed = 0;
   private rebuildMs = 0;
   private lastTime: number | null = null;
+  private refill: (() => void) | null = null;
   private disposed = false;
 
   constructor(o: NearDetailStreamOptions) {
@@ -138,6 +144,7 @@ export class NearDetailStream {
     this.layer = new NearInstanceLayer(renderer.device, {
       material: renderer.material(o.material),
       kinds: o.kinds,
+      arrivalFadeS: o.arrivalFadeS,
       origin: o.origin ?? ((): readonly [number, number, number] => renderer.worldOrigin),
     });
     renderer.addBefore(this.layer, o.before);
@@ -199,6 +206,7 @@ export class NearDetailStream {
         e.job = null;
         e.state = 'ready';
         this.place(g, s, r);
+        this.refill?.();
         o.invalidate?.();
       },
       () => {
@@ -208,6 +216,7 @@ export class NearDetailStream {
         e.job = null;
         e.state = 'ready';
         this.failed++;
+        this.refill?.();
       },
     );
   }
@@ -221,6 +230,7 @@ export class NearDetailStream {
   }
 
   private off(eye: Vec3): void {
+    this.refill = null;
     this.dropAll();
     for (let g = 0; g < this.o.groups.length; g++) this.gains[g] = this.targets[g] = 0;
     for (const w of this.wanted) w.length = 0;
@@ -244,6 +254,7 @@ export class NearDetailStream {
     const dir = f.dir;
     const grid = o.grid;
     const lift = f.lift ?? 1;
+    const localFade = (o.arrivalFadeS ?? 0) > 0;
     const wantM = o.wantM ?? 25;
     const dropM = o.dropM ?? 60;
     const nearM = o.nearM ?? 10;
@@ -269,9 +280,9 @@ export class NearDetailStream {
         least = Math.min(least, Math.min(1, Math.max(0, (dist - nearM) / group.reachM)));
         if (e.state === 'queued') missing.push({ g, e, dist });
       }
-      const target = lift * least;
+      const target = localFade ? lift : lift * least;
       this.targets[g] = target;
-      this.gains[g] = target < this.gains[g]! ? target : Math.min(target, this.gains[g]! + rise);
+      this.gains[g] = localFade || target < this.gains[g]! ? target : Math.min(target, this.gains[g]! + rise);
       if (this.gains[g] !== target) pending = true;
     }
     // Nearest first, ties by group, then as `near` orders them.
@@ -279,8 +290,24 @@ export class NearDetailStream {
     const pool = o.pool;
     const inFlight = o.inFlight ?? 2;
     const room = pool ? (o.idleWorkersOnly ? (pool.queued === 0 ? Math.min(inFlight - this.inFlight, pool.size - pool.busy) : 0) : inFlight - this.inFlight) : 1;
-    for (let n = 0; n < Math.min(room, missing.length); n++) this.start(missing[n]!.g, missing[n]!.e);
-    if (o.invalidatePending && (missing.length > 0 || this.inFlight > 0 || pending)) o.invalidate?.();
+    this.refill = null;
+    if (pool && o.refillBetweenFrames && !o.idleWorkersOnly) {
+      let next = 0;
+      const startWanted = (): void => {
+        while (next < missing.length && this.inFlight < inFlight) {
+          const { g, e } = missing[next++]!;
+          if (e.state === 'queued' && this.entries[g]!.get(grid.key(e.square)) === e) this.start(g, e);
+        }
+        if (next === missing.length) this.refill = null;
+      };
+      this.refill = () => {
+        if (typeof o.refillBetweenFrames !== 'function' || o.refillBetweenFrames()) startWanted();
+      };
+      startWanted();
+    } else {
+      for (let n = 0; n < Math.min(room, missing.length); n++) this.start(missing[n]!.g, missing[n]!.e);
+    }
+    if (o.invalidatePending && (missing.length > 0 || this.inFlight > 0 || pending || this.layer.fading)) o.invalidate?.();
     this.layer.wind = { dir: f.windDir, strength: f.windStrength, timeS: f.timeS, waves: jump ? 0 : 1 };
     this.view(f.eye);
   }
@@ -305,6 +332,7 @@ export class NearDetailStream {
   /** Drops every square, takes the layer out of the renderer and frees it. */
   dispose(): void {
     this.disposed = true;
+    this.refill = null;
     this.dropAll();
     this.o.renderer.remove(this.layer);
     this.layer.dispose();

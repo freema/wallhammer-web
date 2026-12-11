@@ -1437,7 +1437,7 @@ export async function fadeTrace(W: typeof StreamedWorld, takes: Record<string, s
   return { log: rec.log, frames };
 }
 
-/** The committed digests of `fadeTrace` by the world before `fadingMaterials` (`fade-on-trace.json`), per program kind. */
+/** The committed unsplit fade draw traces, including per-cell material bindings, per program kind. */
 const ON_TRACE = new URL('./fade-on-trace.json', import.meta.url);
 /** The runs of `fadeTrace` the digests hold: programs that take nothing, and programs that take the fade and the band. */
 export const ON_TRACE_RUNS: [string, Record<string, string[]>][] = [
@@ -1445,9 +1445,9 @@ export const ON_TRACE_RUNS: [string, Record<string, string[]>][] = [
   ['programs that take the fade', { ground: ['u_whFade'], prop: ['u_whFade', 'u_whFadeBand'] }],
 ];
 
-/** With the blend on and no `fadingMaterials`, every device call equals the world before that option. */
+/** With blending on and no split materials, preserve the draw sequence and its uniform updates. */
 async function fadeOnIdentical(): Promise<Result> {
-  if (!existsSync(ON_TRACE)) return fail(`no digest of the world before the option at ${ON_TRACE.pathname}`);
+  if (!existsSync(ON_TRACE)) return fail(`no digest of the unsplit fade trace at ${ON_TRACE.pathname}`);
   const want = JSON.parse(readFileSync(ON_TRACE, 'utf8')) as Record<string, ReturnType<typeof traceDigest>>;
   const problems: string[] = [];
   const counts: string[] = [];

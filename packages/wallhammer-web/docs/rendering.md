@@ -49,6 +49,23 @@ Bind them with `device.volumeTexture(unit, target)` and `device.cubeTexture(unit
 
 Layers draw in the order they were added (`renderer.add`, or `engine.add`, which keeps the volumetric clouds, until `moveCloudsBefore`, and then the precipitation layer last; `engine.addBelowClouds` puts water and other surfaces below the clouds before them and their far layer). The pass base state is set before each layer and restored after it.
 
+### Updating part of a 2D texture
+
+For an RGBA8 texture created with `nearest` or `linear` filtering, keep the original byte array and edit its pixels in place. Upload the changed rectangle in one call. Coordinates and dimensions are in pixels, and row zero starts at texture coordinate zero.
+
+```ts
+import type { Device } from 'wallhammer-web/gpu';
+
+declare const device: Device;
+const width = 64, height = 32, x = 14, y = 9;
+const pixels = new Uint8Array(width * height * 4);
+const texture = device.createTexture({ width, height, format: 'rgba8', filter: 'linear', data: pixels });
+pixels.set([255, 96, 0, 255], 4 * (y * width + x));
+device.updateRgba8Region(texture, pixels, width, x, y, 1, 1);
+```
+
+The third argument is the backing atlas width. The rectangle must fit both the original texture and the supplied array. Adjacent rows in a partial-width upload still use the full atlas stride. With `retainUploads`, the device uses the modified byte array when the WebGL context returns, including changes made while it was lost. Mipmapped textures require rebuilding their mip levels.
+
 ### Texture units
 
 Some texture units are held: the engine binds a texture on them once and every layer drawn after reads it from there without binding it again. `TEXTURE_UNITS` (base) names them: the shadow map on 0 (bound by the renderer at the start of the main passes), the cloud shadow texture on 12 (the cloud shadow layer's `prepare`, for the rest of the frame), the atmosphere's tables on 14 (the atmosphere layer, for the colour pass) and the light horizon on 15 (the renderer, with a shadow mode that has areas); `HELD_TEXTURE_UNITS` lists the four. Unit 13 (`TEXTURE_UNITS.spare`) is kept empty: the engine's layers select it after their binds, because a texture made or uploaded lands on the selected unit.
@@ -1002,10 +1019,27 @@ layer.view(eye, [gain]);
 `nearScale()`, `nearAxes(base)` (upright along `localFrame`, turned about up) and `nearPoint(unitPos)`, the vertex in
 render space. The unit shape stands on y = 0 and reaches y = 1; width scales x and z, height y.
 
+With `arrivalFadeS > 0`, each arriving part grows from zero to its full scale over that many seconds.
+Define `WH_NEAR_ARRIVAL` before including `NEAR_INSTANCE_GLSL` in the vertex shader and assign the
+extra scalar attribute `i_arrival` a free location in the material. The generator still supplies the
+12 floats of `NEAR_LAYOUT` per record. During upload the layer appends the part's arrival time at byte
+offset 48, making the instance stride 52 bytes. With the default `arrivalFadeS: 0`, the stride stays
+48 bytes and the shader uses the original three instance attributes.
+
 ### Details streamed round the eye
 
 `NearDetailStream` (`runtime/near-details.ts`) runs such a layer on a sphere: which squares of a `NearSquareGrid` are
 wanted, the jobs that make their records, the squares dropped behind the eye and the gain.
+
+On a dedicated worker pool, `refillBetweenFrames: true` starts the next wanted square as soon as
+a job finishes, respecting `inFlight` and the latest frame's distance order. Supply a predicate
+when the host should pause this refill, for example while its tab is hidden. Main-thread generation
+and pools shared through `idleWorkersOnly` keep their frame-driven scheduling.
+
+With `arrivalFadeS > 0`, group gain follows the frame's `lift`. A missing neighbouring square
+leaves established parts visible while each new part grows independently. For on-demand rendering,
+set `invalidatePending: true` and pass an `invalidate` callback to request frames during this fade.
+The group gain calculation below describes the default mode.
 
 - The kinds are made in groups (`NearDetailGroup`: a mask, its kinds, a reach), one job per square and group. Per
   frame a group wants the squares its reach + `wantM` (25 m) touches and drops those beyond its reach + `dropM`

@@ -47,12 +47,58 @@ export function rendererName(gl: GL): string {
   return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
 }
 
-function createShader(gl: GL, type: number, src: string): WebGLShader {
-  const sh = gl.createShader(type);
-  if (!sh) throw new Error('Cannot create a shader');
-  gl.shaderSource(sh, src);
-  gl.compileShader(sh);
-  return sh;
+interface ShaderStage {
+  handle: WebGLShader;
+  owners: number;
+}
+
+// Keep stages only while links that use them are pending. Uniform values
+// and bindings belong to each linked program and are never shared.
+const linkingStages = new WeakMap<GL, Map<number, Map<string, ShaderStage>>>();
+
+function acquireShader(gl: GL, type: number, src: string): WebGLShader {
+  let stages = linkingStages.get(gl);
+  if (!stages) linkingStages.set(gl, stages = new Map());
+  let sources = stages.get(type);
+  if (!sources) stages.set(type, sources = new Map());
+  const stage = sources.get(src);
+  if (stage) {
+    stage.owners++;
+    return stage.handle;
+  }
+  const handle = gl.createShader(type);
+  if (!handle) throw new Error('Cannot create a shader');
+  gl.shaderSource(handle, src);
+  gl.compileShader(handle);
+  sources.set(src, { handle, owners: 1 });
+  return handle;
+}
+
+function releaseShader(gl: GL, type: number, src: string, handle: WebGLShader): void {
+  const sources = linkingStages.get(gl)?.get(type);
+  const stage = sources?.get(src);
+  if (stage?.handle === handle && --stage.owners === 0) {
+    sources!.delete(src);
+    gl.deleteShader(stage.handle);
+  }
+}
+
+function linkStages(gl: GL, program: WebGLProgram, vs: string, fs: string, attribs: Record<string, number>) {
+  let v: WebGLShader | undefined, f: WebGLShader | undefined;
+  try {
+    v = acquireShader(gl, gl.VERTEX_SHADER, vs);
+    f = acquireShader(gl, gl.FRAGMENT_SHADER, fs);
+    gl.attachShader(program, v);
+    gl.attachShader(program, f);
+    for (const [name, location] of Object.entries(attribs)) gl.bindAttribLocation(program, location, name);
+    gl.linkProgram(program);
+    return { v, f };
+  } catch (error) {
+    if (v) releaseShader(gl, gl.VERTEX_SHADER, vs, v);
+    if (f) releaseShader(gl, gl.FRAGMENT_SHADER, fs, f);
+    gl.deleteProgram(program);
+    throw error;
+  }
 }
 
 function shaderError(gl: GL, sh: WebGLShader, src: string, label: string): Error {
@@ -81,6 +127,7 @@ function parallelExt(gl: GL): { COMPLETION_STATUS_KHR: number } | null {
 /** Forgets the extension objects looked up for a context: after a context loss they belong to the old context. */
 export function forgetContextExtensions(gl: GL): void {
   parallelCompile.delete(gl);
+  linkingStages.delete(gl);
 }
 
 /**
@@ -112,12 +159,7 @@ export class Program {
     }
     const p = gl.createProgram();
     if (!p) throw new Error('Cannot create a program');
-    const v = createShader(gl, gl.VERTEX_SHADER, vs);
-    const f = createShader(gl, gl.FRAGMENT_SHADER, fs);
-    gl.attachShader(p, v);
-    gl.attachShader(p, f);
-    for (const [name, loc] of Object.entries(attribs)) gl.bindAttribLocation(p, loc, name);
-    gl.linkProgram(p);
+    const { v, f } = linkStages(gl, p, vs, fs, attribs);
     this.handle = p;
     this.pending = { label, vs, fs, v, f };
   }
@@ -137,12 +179,7 @@ export class Program {
       this.pending = null;
       return;
     }
-    const v = createShader(gl, gl.VERTEX_SHADER, vs);
-    const f = createShader(gl, gl.FRAGMENT_SHADER, fs);
-    gl.attachShader(p, v);
-    gl.attachShader(p, f);
-    for (const [name, loc] of Object.entries(attribs)) gl.bindAttribLocation(p, loc, name);
-    gl.linkProgram(p);
+    const { v, f } = linkStages(gl, p, vs, fs, attribs);
     this.handle = p;
     this.pending = { label, vs, fs, v, f };
   }
@@ -161,13 +198,16 @@ export class Program {
     this.pending = null;
     const gl = this.gl;
     const p = this.handle;
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-      if (!gl.getShaderParameter(q.v, gl.COMPILE_STATUS)) throw shaderError(gl, q.v, q.vs, `${q.label} (vertex)`);
-      if (!gl.getShaderParameter(q.f, gl.COMPILE_STATUS)) throw shaderError(gl, q.f, q.fs, `${q.label} (fragment)`);
-      throw new Error(`Program ${q.label} failed to link: ${gl.getProgramInfoLog(p) ?? ''}`);
+    try {
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        if (!gl.getShaderParameter(q.v, gl.COMPILE_STATUS)) throw shaderError(gl, q.v, q.vs, `${q.label} (vertex)`);
+        if (!gl.getShaderParameter(q.f, gl.COMPILE_STATUS)) throw shaderError(gl, q.f, q.fs, `${q.label} (fragment)`);
+        throw new Error(`Program ${q.label} failed to link: ${gl.getProgramInfoLog(p) ?? ''}`);
+      }
+    } finally {
+      releaseShader(gl, gl.VERTEX_SHADER, q.vs, q.v);
+      releaseShader(gl, gl.FRAGMENT_SHADER, q.fs, q.f);
     }
-    gl.deleteShader(q.v);
-    gl.deleteShader(q.f);
     for (const [name, binding] of Object.entries(UBO_BINDING)) {
       const idx = gl.getUniformBlockIndex(p, name);
       if (idx !== gl.INVALID_INDEX) gl.uniformBlockBinding(p, idx, binding);
@@ -232,6 +272,7 @@ export class Program {
   set(name: string, v: UniformValue): void {
     const gl = this.gl;
     const l = this.loc(name);
+    if (l === null) return;
     if ('int' in v) gl.uniform1i(l, v.int);
     else if ('float' in v) gl.uniform1f(l, v.float);
     else if ('vec2' in v) gl.uniform2f(l, v.vec2[0], v.vec2[1]);

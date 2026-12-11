@@ -146,12 +146,12 @@ export function nearKeep(f: NearFade, gain: number, order: number, distM: number
  * How many leading records of `[from, to)` (indices of records in `data`, sorted by order, highest first) can have a
  * scale above 0 at `distM` or farther: a binary search over the order.
  */
-export function nearCount(data: Float32Array, from: number, to: number, f: NearFade, gain: number, distM: number): number {
+export function nearCount(data: Float32Array, from: number, to: number, f: NearFade, gain: number, distM: number, stride = NEAR_FLOATS): number {
   let lo = from;
   let hi = to;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (nearLeaveM(f, gain, data[mid * NEAR_FLOATS + 3]!) > distM) lo = mid + 1;
+    if (nearLeaveM(f, gain, data[mid * stride + 3]!) > distM) lo = mid + 1;
     else hi = mid;
   }
   return lo - from;

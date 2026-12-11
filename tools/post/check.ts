@@ -7,8 +7,7 @@
 // What it checks: the filter weights sum to 1; the level sizes and their count from the radius at several pixel
 // ratios; the resolution of options; the soft threshold; energy (a constant picture below the threshold gives no glow,
 // one above it a flat glow of the right height, strength 0 adds nothing in the processor twin); the shaders are written from
-// the same tables; with bloom off every WebGL call equals the engine before bloom (committed digest off-trace.json,
-// recorded by internal/release-0.9/make-bloom-off-trace.ts from a snapshot of the sources); with bloom on the context,
+// the same tables; with bloom off every WebGL call matches the committed digest off-trace.json; with bloom on the context,
 // the main target, the chain and its fills, strength 0 (no fill; still the half-float target and the emission), the
 // fallback without half floats, a resize and a context loss; frames are asked for only when a setting changes. Then the
 // failures and the other modes: main, resolve and chain targets that cannot be made (no failed frame, no leaked
@@ -182,10 +181,10 @@ function glslTables(): Result {
   return pass('the 13 + 9 taps and their weights are those of the tables; the composite carries the grade text of the device; gen-arch adds emission only when asked');
 }
 
-/** With bloom off, every WebGL call of the scripted runs equals the engine before bloom. */
+/** With bloom off, every WebGL call of the scripted runs matches the recorded baseline. */
 async function offTrace(): Promise<Result> {
   const file = new URL('./off-trace.json', import.meta.url);
-  if (!existsSync(file)) return fail(`no digest of the engine before bloom at ${file.pathname}`);
+  if (!existsSync(file)) return fail(`no bloom-off digest at ${file.pathname}`);
   const want = JSON.parse(readFileSync(file, 'utf8')) as ReturnType<typeof traceDigest>;
   if (want.calls === 0 || want.draws === 0) return fail('the committed digest is empty');
   const got = traceDigest(await traceRuns(SRC));
@@ -193,7 +192,7 @@ async function offTrace(): Promise<Result> {
     const chunk = got.chunks.findIndex((c, i) => c !== want.chunks[i]);
     return fail(`${got.calls} calls (${got.draws} draws) against ${want.calls} (${want.draws}); first differing chunk ${chunk} (calls ${chunk * want.chunkCalls} …)`);
   }
-  return pass(`11 scripted runs (depth modes, samples, readable depth, grade, data pass, resize, context loss, gen-arch materials): ${want.calls} calls (${want.draws} draw lines) equal to the engine before bloom`);
+  return pass(`11 scripted runs (depth modes, samples, readable depth, grade, data pass, resize, context loss, gen-arch materials): ${want.calls} calls (${want.draws} draw lines) match the bloom-off baseline`);
 }
 
 /** Lines of a trace between a frame marker and the next. */

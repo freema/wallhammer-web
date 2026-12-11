@@ -11,6 +11,7 @@
 
 import { installWorkerShim, terminateAllWorkers } from './node-worker.ts';
 import { REPAIR_CASES } from './repair-cases.ts';
+import { nearDetailArrival } from './near-detail-arrival.ts';
 import { FRAME_COST_CASES } from './frame-cost-cases.ts';
 import { SHADOW_REUSE_CASES } from './shadow-reuse-cases.ts';
 import { FADE_CASES } from './fade-cases.ts';
@@ -543,7 +544,7 @@ const KIT: Kit = {
 /** Deadline of a case without one of its own, ms. */
 const DEADLINE_MS = 30_000;
 type Case = [string, () => Promise<Result>, number];
-const ALL: Case[] = [...CASES.map(([name, run]): Case => [name, run, DEADLINE_MS]), ...REPAIR_CASES.map(([name, run, ms]): Case => [name, () => run(KIT), ms]), ...FRAME_COST_CASES, ...SHADOW_REUSE_CASES, ...FADE_CASES];
+const ALL: Case[] = [...CASES.map(([name, run]): Case => [name, run, DEADLINE_MS]), ...REPAIR_CASES.map(([name, run, ms]): Case => [name, () => run(KIT), ms]), ...FRAME_COST_CASES, ['near-detail-arrival', nearDetailArrival, 10_000], ...SHADOW_REUSE_CASES, ...FADE_CASES];
 
 /** Runs a case within its deadline; a case past it fails (its worker threads are ended after it). */
 async function runCase(run: () => Promise<Result>, ms: number): Promise<Result> {

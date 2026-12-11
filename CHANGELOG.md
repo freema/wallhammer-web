@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Added
+
+- `Device.updateRgba8Region` uploads a rectangular part of an RGBA8 texture.
+- Near-detail streams can fade a newly arrived square independently and refill pending requests between frames.
+
+### Changed
+
+- Streamed draws group meshes and instances by material. Identical shader stages share a compilation during program linking. Optional volume passes can wait for their programs while the existing cloud layer stays visible.
+- Repeated samples of the same 3D noise lattice cell reuse its corner values.
+
 ## 0.9.6
 
 ### Added

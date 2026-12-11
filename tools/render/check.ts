@@ -17,8 +17,9 @@ import { UNIT_CASES } from './unit-cases.ts';
 import { NOISE_CASES } from './noise-cases.ts';
 import { LIGHT_CASES } from './light-cases.ts';
 import { CLOUD_REGION_CASES } from './cloud-region-cases.ts';
+import { GPU_CASES } from './gpu-cases.ts';
 
-const CASES: [string, () => Result | Promise<Result>][] = [...CLOUD_GRID_CASES, ...UNIT_CASES, ...NOISE_CASES, ...LIGHT_CASES, ...CLOUD_REGION_CASES];
+const CASES: [string, () => Result | Promise<Result>][] = [...CLOUD_GRID_CASES, ...UNIT_CASES, ...NOISE_CASES, ...LIGHT_CASES, ...CLOUD_REGION_CASES, ...GPU_CASES];
 
 const filter = process.argv[2] ?? '';
 const chosen = CASES.filter(([n]) => n.includes(filter));

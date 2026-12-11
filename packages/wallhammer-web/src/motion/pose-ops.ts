@@ -150,10 +150,35 @@ export type EulerOrder = 'xyz' | 'xzy' | 'yxz' | 'yzx' | 'zxy' | 'zyx';
  * from left to right: `'xyz'` (default) is Rx · Ry · Rz, so z is applied to a point first.
  */
 export function setBoneEuler(pose: Pose, bone: number, rx: number, ry: number, rz: number, order: EulerOrder = 'xyz'): void {
+  const r = pose.rot;
+  const q = bone * 4;
+  // Most animated joints hinge on one axis. Their rotation is independent of
+  // multiplication order. Non-finite inputs keep the general arithmetic below.
+  let hinge = -1;
+  let angle = 0;
+  if (ry === 0 && rz === 0) { hinge = 0; angle = rx; }
+  else if (rx === 0 && rz === 0) { hinge = 1; angle = ry; }
+  else if (rx === 0 && ry === 0) { hinge = 2; angle = rz; }
+  if (hinge >= 0 && Number.isFinite(angle)) {
+    r[q] = r[q + 1] = r[q + 2] = 0;
+    r[q + hinge] = Math.sin(angle / 2) + 0;
+    r[q + 3] = Math.cos(angle / 2);
+    return;
+  }
   const hx = rx / 2, hy = ry / 2, hz = rz / 2;
   const sx = Math.sin(hx), cx = Math.cos(hx);
   const sy = Math.sin(hy), cy = Math.cos(hy);
   const sz = Math.sin(hz), cz = Math.cos(hz);
+  if (order === 'xyz') {
+    // Components after Rx · Ry. Multiply that quaternion by Rz in the same
+    // grouping as the general product. Adding zero preserves its zero signs.
+    const x = sx * cy, y = cx * sy, z = sx * sy, w = cx * cy;
+    r[q] = (x * cz + y * sz) + 0;
+    r[q + 1] = (y * cz - x * sz) + 0;
+    r[q + 2] = (w * sz + z * cz) + 0;
+    r[q + 3] = (w * cz - z * sz) + 0;
+    return;
+  }
   // Start with the first factor, multiply the next two on the right.
   let x = 0, y = 0, z = 0, w = 1;
   for (let k = 0; k < 3; k++) {
@@ -170,8 +195,6 @@ export function setBoneEuler(pose: Pose, bone: number, rx: number, ry: number, r
     z = nz;
     w = nw;
   }
-  const r = pose.rot;
-  const q = bone * 4;
   r[q] = x;
   r[q + 1] = y;
   r[q + 2] = z;

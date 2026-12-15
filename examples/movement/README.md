@@ -6,6 +6,12 @@ driving a car and flying. It exercises the engine's collision world (`CollisionW
 `WheeledGroup`) and its flying body (`FlyingBody`). The figure walks the course on foot ([Walking](#walking) below), gets on a long-legged runner
 ([Riding](#riding)) or into one of two compact cars ([Driving](#driving)) or onto a large flying animal ([Gliding](#gliding)) with `E`.
 
+## Water crossing
+
+Run `node examples/movement/water-crossing.ts` from the repository root to step a walker from
+dry ground into deep water and back. The trace includes speed limits, flotation and an arm blend.
+The example uses a scripted depth profile and runs without a browser.
+
 ## Walking
 
 Nine pads, each trying one ability of the walker; the HUD names the pad under the feet:

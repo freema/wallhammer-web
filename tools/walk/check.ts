@@ -19,6 +19,7 @@ import { SOLID_SCENARIOS } from './solid-scenarios.ts';
 import { SPHERE_SCENARIOS } from './sphere-scenarios.ts';
 import { STREAMING_SCENARIOS } from './streaming-scenarios.ts';
 import { TRACE_SCENARIOS } from './trace-scenarios.ts';
+import { WATER_SCENARIOS } from './water-scenarios.ts';
 import { WALKER_SCENARIOS } from './walker-scenarios.ts';
 import { WHEELED_LOAD_SCENARIOS } from './wheeled-load-scenarios.ts';
 import { WHEELED_SCENARIOS } from './wheeled-scenarios.ts';
@@ -26,6 +27,7 @@ import { WHEELED_SCENARIOS } from './wheeled-scenarios.ts';
 const PACKAGES: { label: string; scenarios: Scenario[] }[] = [
   { label: 'collision world', scenarios: COLLIDE_SCENARIOS },
   { label: 'walker', scenarios: WALKER_SCENARIOS },
+  { label: 'water movement', scenarios: WATER_SCENARIOS },
   { label: 'test course (examples/movement)', scenarios: COURSE_SCENARIOS },
   { label: 'streaming preload along a path', scenarios: STREAMING_SCENARIOS },
   { label: 'walking on a sphere (moving chart)', scenarios: SPHERE_SCENARIOS },

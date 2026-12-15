@@ -12,6 +12,8 @@ export { CollisionWorld, newRayHit, newSlideResult, newSphereContacts } from './
 export type { CollisionWorldOptions, RayHit, SlideResult, SolidInfo, SolidOptions, SphereContacts, StandSpotOptions } from './collide.ts';
 export { addMeshSolid, convexHullXZ, meshCylinderFootprint, meshPrismFootprint } from './mesh-solids.ts';
 export type { MeshCylinderFootprint, MeshFootprintOptions, MeshPrismFootprint } from './mesh-solids.ts';
+export { WaterMovement } from './water-movement.ts';
+export type { WaterSpeed } from './water-movement.ts';
 export { DEFAULT_WALKER, WALKER_STATE_BYTES, WALKER_TUNING_KEYS, Walker, newWalkIntent } from './walker.ts';
 export type { ByteSink, ByteSource, WalkIntent, WalkerSetup, WalkerSimState, WalkerTuning } from './walker.ts';
 export { DEFAULT_WHEELED_BODY, WHEELED_OBSTACLE_TAG, WHEELED_TUNING_KEYS, WheelState, WheeledBody, WheeledGroup, collideWheeledBodies, fourWheels, newWheeledIntent } from './wheeled.ts';

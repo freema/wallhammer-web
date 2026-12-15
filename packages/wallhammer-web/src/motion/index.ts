@@ -17,6 +17,8 @@ export type { MotionCondition, MotionEase, MotionEventKind, MotionGraphDesc, Mot
 export { fitToGround, reachTwoBone } from './reach.ts';
 export type { GroundFitOptions, TwoBoneChain } from './reach.ts';
 export { WeightFade } from './fade.ts';
+export { stepDampedWeight } from './damped-weight.ts';
+export type { DampedWeight } from './damped-weight.ts';
 export { TwoBoneReach } from './reach-target.ts';
 export type { TwoBoneReachOptions } from './reach-target.ts';
 export { ChainAim, aimAngles, aimChain } from './aim.ts';

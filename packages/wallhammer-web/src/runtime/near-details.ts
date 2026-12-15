@@ -10,6 +10,7 @@
 import type { MaterialDesc, Vec3 } from '../base/index.ts';
 import { NEAR_FLOATS } from '../gen-core/index.ts';
 import type { NearSquare, NearSquareGrid } from '../gen-core/index.ts';
+import { pageHidden } from '../platform/index.ts';
 import type { WorkerJob, WorkerPool } from '../platform/index.ts';
 import { NearInstanceLayer } from '../render/index.ts';
 import type { Layer, NearKindDraw, Renderer } from '../render/index.ts';
@@ -57,6 +58,8 @@ export interface NearDetailStreamOptions {
   job?(square: NearSquare, mask: number): unknown;
   /** Start a job only on an idle worker with nothing waiting (default false: up to `inFlight` jobs at once). */
   idleWorkersOnly?: boolean;
+  /** Refill a dedicated pool from the latest frame while visible. A predicate can pause it. Ignored with idleWorkersOnly. */
+  refillBetweenFrames?: boolean | (() => boolean);
   /** Grow arriving parts independently while keeping resident parts visible. See NearInstanceLayerOptions. */
   arrivalFadeS?: number;
   /** Called when a job has placed its records, and with `invalidatePending` in every frame with work left. */
@@ -128,6 +131,7 @@ export class NearDetailStream {
   private readonly scratch: NearSquare[] = [];
   private readonly now: () => number;
   private inFlight = 0;
+  private refill: (() => void) | null = null;
   private jobs = 0;
   private failed = 0;
   private rebuildMs = 0;
@@ -167,7 +171,9 @@ export class NearDetailStream {
   private drop(g: number, key: string): void {
     const e = this.entries[g]!.get(key);
     if (!e) return;
-    if (e.job) {
+    // Cancelling a posted job rejects immediately but leaves its worker busy. Keep the slot
+    // charged until the reply, and let the entry identity check discard it even after a return.
+    if (e.job && !e.job.posted) {
       e.job.cancel();
       e.job = null;
       if (e.state === 'running') this.inFlight--;
@@ -196,24 +202,20 @@ export class NearDetailStream {
     e.state = 'running';
     e.job = job;
     this.inFlight++;
-    job.promise.then(
-      (r) => {
-        if (this.disposed || this.entries[g]!.get(key) !== e) return;
-        this.inFlight--;
-        e.job = null;
+    const finish = (reply?: NearDetailReply): void => {
+      if (e.job !== job) return; // Removed from the queue before posting and already accounted for.
+      e.job = null;
+      this.inFlight--;
+      if (this.disposed) return;
+      if (this.entries[g]!.get(key) === e) {
         e.state = 'ready';
-        this.place(g, s, r);
-        o.invalidate?.();
-      },
-      () => {
-        if (this.disposed || this.entries[g]!.get(key) !== e) return;
-        // Not cancelled by `drop`: the job failed.
-        this.inFlight--;
-        e.job = null;
-        e.state = 'ready';
-        this.failed++;
-      },
-    );
+        if (reply) this.place(g, s, reply);
+        else this.failed++;
+      }
+      this.refill?.();
+      o.invalidate?.();
+    };
+    job.promise.then(finish, () => finish());
   }
 
   private view(eye: Vec3): void {
@@ -235,6 +237,7 @@ export class NearDetailStream {
   frame(f: NearDetailFrame): void {
     if (this.disposed) return;
     const o = this.o;
+    this.refill = null;
     const jump = this.lastTime === null || Math.abs(f.timeS - this.lastTime) > 1;
     this.lastTime = f.timeS;
     if (!f.eye) {
@@ -282,9 +285,26 @@ export class NearDetailStream {
     // Nearest first, ties by group, then as `near` orders them.
     missing.sort((a, b) => a.dist - b.dist || a.g - b.g);
     const pool = o.pool;
-    const inFlight = o.inFlight ?? 2;
-    const room = pool ? (o.idleWorkersOnly ? (pool.queued === 0 ? Math.min(inFlight - this.inFlight, pool.size - pool.busy) : 0) : inFlight - this.inFlight) : 1;
-    for (let n = 0; n < Math.min(room, missing.length); n++) this.start(missing[n]!.g, missing[n]!.e);
+    const inFlight = Math.max(0, Math.floor(o.inFlight ?? 2));
+    const refill = pool && !o.idleWorkersOnly && o.refillBetweenFrames;
+    let next = 0;
+    const startWanted = (): void => {
+      if (refill && (pageHidden() || (typeof refill === 'function' && !refill()))) return;
+      let room = pool ? inFlight - this.inFlight : 1;
+      // Keep the backlog here, where a new frame can replace it. A hidden tab cannot stop
+      // the pool itself from posting already queued work when another worker finishes.
+      if (pool && (o.idleWorkersOnly || refill)) {
+        // Let a fully retired pool reject submissions instead of waiting for a slot forever.
+        if (pool.alive > 0) room = pool.queued ? 0 : Math.min(room, pool.alive - pool.busy);
+      }
+      while (room-- > 0 && next < missing.length) {
+        const { g, e } = missing[next++]!;
+        this.start(g, e);
+      }
+      if (next === missing.length) this.refill = null;
+    };
+    if (refill) this.refill = startWanted;
+    startWanted();
     if (this.layer.fading || (o.invalidatePending && (missing.length > 0 || this.inFlight > 0 || pending))) o.invalidate?.();
     this.layer.wind = { dir: f.windDir, strength: f.windStrength, timeS: f.timeS, waves: jump ? 0 : 1 };
     this.view(f.eye);
@@ -310,6 +330,7 @@ export class NearDetailStream {
   /** Drops every square, takes the layer out of the renderer and frees it. */
   dispose(): void {
     this.disposed = true;
+    this.refill = null;
     this.dropAll();
     this.o.renderer.remove(this.layer);
     this.layer.dispose();

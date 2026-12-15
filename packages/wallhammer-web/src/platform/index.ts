@@ -6,7 +6,7 @@ export { canvasPixelRatio, observeCanvasSize, resizeCanvas, syncCanvasSize } fro
 export type { Canvas, CanvasSizeTarget } from './canvas.ts';
 export { bindCameraInput, bindOrbitInput } from './input.ts';
 export type { CameraInputOptions, OrbitControl, OrbitInputOptions, ViewChangeKind, ViewControl } from './input.ts';
-export { FrameLoop } from './loop.ts';
+export { FrameLoop, pageHidden } from './loop.ts';
 export type { FrameLoopOptions, LoopClock } from './loop.ts';
 export { WorkerPool, fetchBytes, hardwareThreads, serveWorker, workersAvailable } from './worker.ts';
 export type { WorkerAnswer, WorkerJob, WorkerPoolShare, WorkerThreadStats } from './worker.ts';

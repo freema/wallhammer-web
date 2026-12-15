@@ -17,6 +17,8 @@ import { awaitShared, beginShareReport, endShareReport, isShareMessage, receiveS
 /** A job handed to the pool. */
 export interface WorkerJob<R> {
   readonly promise: Promise<R>;
+  /** Once posted, cancelling rejects the promise but cannot interrupt the worker's computation. */
+  readonly posted?: boolean;
   /** Removes the job from the queue if it has not started; a running job finishes and its promise rejects. */
   cancel(): void;
   /**
@@ -33,6 +35,7 @@ interface Pending {
   resolve: (v: unknown) => void;
   reject: (e: unknown) => void;
   cancelled: boolean;
+  posted?: boolean;
   /** Part of a `broadcast`: its reply does not count in `timing`. */
   broadcast?: boolean;
   /** Time the worker spent in the job, set from its reply. */
@@ -167,6 +170,7 @@ export class WorkerPool {
     }
     return {
       promise,
+      get posted() { return p.posted === true; },
       get ms() {
         return p.ms;
       },
@@ -271,6 +275,7 @@ export class WorkerPool {
       // A share's callback that throws, or a message that cannot be copied: this job fails, the worker stays free.
       try {
         w.postMessage(this.envelope(w, p), p.transfer);
+        p.posted = true;
       } catch (e) {
         this.notPosted(w, p, e);
       }

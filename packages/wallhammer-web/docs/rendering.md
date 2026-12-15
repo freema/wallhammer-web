@@ -1026,6 +1026,12 @@ wanted, the jobs that make their records, the squares dropped behind the eye and
   frame a group wants the squares its reach + `wantM` (25 m) touches and drops those beyond its reach + `dropM`
   (60 m); the missing ones start nearest first, up to `inFlight` (2) jobs on the `pool` (or one square a frame on the
   main thread through `generate`). `idleWorkersOnly` starts a job only on an idle worker with nothing waiting.
+- On a dedicated pool, opt into `refillBetweenFrames: true` to fill free slots in nearest-first order
+  from the latest frame. A predicate can pause this work as well. A hidden document stops new starts.
+  Call `frame` with the current view on return. The next frame replaces any remaining backlog.
+  A dropped square waiting in the pool is cancelled. A posted job still occupies its slot until
+  completion and its stale reply is discarded, even on return to the same square. This option is
+  ignored with `idleWorkersOnly` or without workers. A synchronous square still runs to completion.
 - With independent arrivals disabled, a group's gain is `lift` × the least, over its wanted squares not there yet, of clamp((distance − `nearM`) / reach,
   0, 1). It falls at once and rises by at most `rise` (0.04) a frame, so no square appears inside the visible reach.
 - From `offM` above the ground, or with no eye, every square is dropped. The content (shapes, material, the function

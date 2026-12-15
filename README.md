@@ -12,6 +12,7 @@ A 3D engine for the browser where the whole world is written in code: no model f
 
 **[Live demos](https://freema.github.io/wallhammer-web/)**: every example runs in the browser, nothing to install (WebGL2 needed).
 
+- [Island towers](examples/minimal-3d/src/towers.ts) shows group LOD. Open [the local example](http://localhost:5281/minimal-3d/#hlod=1&seed=7&tick=0&dist=35&hour=16), release **Hold last tower**, then evict detail. One mesh casts the shadow throughout.
 - [Tree detail in Endless](https://freema.github.io/wallhammer-web/endless/#seed=7&x=10000000&dist=110&fade=1) compares Auto, LOD 0 and LOD 1 at the same camera position.
 - [Meadow in System](https://freema.github.io/wallhammer-web/system/?arrival=1) replays arriving vegetation with a half-second fade or a hard cut.
 

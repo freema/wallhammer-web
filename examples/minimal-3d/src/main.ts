@@ -17,6 +17,7 @@ import { InstancedLayer, MeshLayer, RigLayer } from 'wallhammer-web/render';
 import type { InstanceBatch, Material } from 'wallhammer-web/render';
 import type { Uniforms } from 'wallhammer-web/base';
 import { createEngine, heightPick, installEngineMarking } from 'wallhammer-web/runtime';
+import { towerGroup } from './towers.ts';
 import { FigureLayer } from './figures.ts';
 import { glowSlot } from './glow.ts';
 import { TAG, createLife } from './life.ts';
@@ -78,6 +79,7 @@ view.target = [c, 6, c];
 env.fogLayer = { bottomY: field.minY, topY: field.maxY + 10 };
 renderer.bounds = { min: [-SEA_REACH_M, field.minY - 6, -SEA_REACH_M], max: [ISLAND_SIZE_M + SEA_REACH_M, field.maxY + 24, ISLAND_SIZE_M + SEA_REACH_M] };
 const [ground, solid, stoneMat] = [GROUND_MATERIAL, SOLID_MATERIAL, STONE_MATERIAL].map((m) => renderer.material(m)) as [Material, Material, Material];
+if (q.get('hlod') === '1') towerGroup(engine, solid, field, seed);
 const meshLayer = (material: Material, data: MeshData, albedo: [number, number, number], extra: Uniforms = {}): MeshLayer =>
   new MeshLayer({ material, mesh: renderer.createMesh(data, material), uniforms: { u_albedo: { vec3: albedo }, ...extra } });
 const stones = (shape: MeshData, data: InstanceData, albedo: [number, number, number], glowBand: number): InstanceBatch => {

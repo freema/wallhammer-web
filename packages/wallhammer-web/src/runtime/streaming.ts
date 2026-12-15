@@ -29,6 +29,10 @@ import { ditherFadeUniform } from '../core/index.ts';
 import type { FormBand, ResolvedFade, StreamFadeOptions } from './cell-fade.ts';
 import { FadeBook, formBands, formsBetween, inBands, resolveFade } from './cell-fade.ts';
 
+function meshBytes(data: MeshData): number {
+  return data.vertices.byteLength + (data.indices?.byteLength ?? 0);
+}
+
 /** A shape drawn many times: one material and a level-of-detail chain, finest first. */
 export interface StreamArchetype {
   /** Author the interior ranges at this projection. The last range remains the visibility limit. */
@@ -67,10 +71,12 @@ export interface StreamedWorldOptions {
    * Uploads the cells fetched ahead of need as well (the children a ticket will split next, the cells of `preload`
    * tickets), in what the wanted uploads leave of `uploadMsPerFrame`. They wait on the GPU without being drawn and
    * are on the screen in the very step a ticket wants them: a cut to a preloaded place shows it complete in its
-   * first frame. Their GPU bytes are outside the manager's budgets until then. Default off: such cells wait on the
+   * first frame if they fit. Without uploadAheadBudgetBytes their GPU bytes are outside the manager's budgets. By default they wait on the
    * CPU and are uploaded when wanted.
    */
   uploadAhead?: boolean;
+  /** Optional byte cap for GPU copies held only for uploadAhead. Also respect free GPU headroom. */
+  uploadAheadBudgetBytes?: number;
   /** Main-thread generation time per frame in ms, for blocking providers (at least one job per frame). Default 6. */
   blockingMsPerFrame?: number;
   /** Called when streaming work wants another frame (a job finished, or more is waiting). */
@@ -211,6 +217,9 @@ export interface StreamFadeStats {
 }
 
 export interface StreamedWorldStats extends StreamingCounters {
+  /** With uploadAheadBudgetBytes, speculative GPU buffers and CPU-ready cells held back by byte limits. */
+  aheadGpuBytes?: number;
+  aheadDeferred?: number;
   /** Cells kept by the last view culling, and draw calls and triangles this layer issued in the last colour pass. */
   cellsVisible: number;
   drawCalls: number;
@@ -286,6 +295,9 @@ export class StreamedWorld implements Layer {
   private readonly uploadAhead: boolean;
   /** Cells on the GPU ahead of need (`uploadAhead`): uploaded, not yet RESIDENT for the manager, with their bytes. */
   private readonly aheadGpu = new Map<string, number>();
+  private readonly aheadBudget: number | undefined;
+  private readonly aheadBases = new Map<string, { bytes: number; refs: number }>();
+  private aheadDeferred = 0;
   private aheadBytes = 0;
   private aheadWaiting = 0;
   /** Replaced, never changed in place, so a listener that stops itself (or another) during a notification skips no one. */
@@ -374,6 +386,9 @@ export class StreamedWorld implements Layer {
     this.manager = new StreamingManager(o.gpuCeilingBytes === undefined ? o.config : { ...o.config, gpuBudgetBytes: o.gpuCeilingBytes });
     this.gpuCeiling = o.gpuCeilingBytes;
     this.uploadAhead = o.uploadAhead ?? false;
+    this.aheadBudget = o.uploadAheadBudgetBytes;
+    if (this.aheadBudget !== undefined && (!Number.isSafeInteger(this.aheadBudget) || this.aheadBudget < 0))
+      throw new RangeError('uploadAheadBudgetBytes must be a non-negative safe integer');
     this.textures = o.textures ?? {};
     this.materialUniforms = o.materialUniforms ?? {};
     // The entries are read once: the checked values are the ones kept (a getter cannot answer differently later), and
@@ -474,6 +489,8 @@ export class StreamedWorld implements Layer {
       if (!this.aheadGpu.has(key)) this.emitReleased(g.cell);
     }
     this.aheadGpu.clear();
+    this.aheadBases.clear();
+    this.aheadDeferred = this.aheadWaiting = 0;
     this.aheadBytes = 0;
     // Cells going out died with the context too: forgotten, not deleted.
     this.fades?.finish();
@@ -554,7 +571,7 @@ export class StreamedWorld implements Layer {
    * True when the image is settled (`settled`) and everything the tickets fetch ahead of need is loaded as well
    * (`StreamingManager.prefetched`): with `preload` tickets along a coming path (`preloadTickets`), the cells they
    * ask for are on the CPU and only wait for their upload, which happens within `uploadMsPerFrame` once the viewer
-   * wants them on the screen.
+   * wants them on the screen. With uploadAhead, waits for uploads that fit. Check aheadDeferred for CPU-only cells.
    */
   get preloaded(): boolean {
     return this.settled && this.manager.prefetched && this.aheadWaiting === 0;
@@ -569,6 +586,7 @@ export class StreamedWorld implements Layer {
   stats(): StreamedWorldStats {
     return {
       ...this.manager.counters(),
+      ...(this.aheadBudget === undefined ? {} : { aheadGpuBytes: this.aheadBytes, aheadDeferred: this.aheadDeferred }),
       cellsVisible: this.viewList.length,
       ...this.frame,
       generateMsAvg: this.totals.genJobs ? this.totals.genMs / this.totals.genJobs : 0,
@@ -701,6 +719,7 @@ export class StreamedWorld implements Layer {
         if (bytes === undefined || !this.gpu.has(k) || !this.cpu.has(k)) continue;
         this.aheadGpu.delete(k);
         this.aheadBytes -= bytes;
+        if (this.aheadBases.size) for (const b of this.gpu.get(k)!.batches) this.adoptBase(b.archetype);
         there.push({ cell: c, gpuBytes: bytes });
       }
       m.residentAll(there);
@@ -728,12 +747,27 @@ export class StreamedWorld implements Layer {
       const ahead = m.ahead();
       const asked = new Set(ahead.map(cellKey));
       for (const k of [...this.aheadGpu.keys()]) if (!asked.has(k)) this.release(k);
+      this.aheadDeferred = 0;
+      if (this.aheadBudget !== undefined) this.trimAhead();
+      let room = this.aheadBudget === undefined ? Infinity : Math.min(this.aheadBudget - this.aheadBytes, this.aheadRoom());
       const waiting = ahead.filter((c) => this.cpu.has(cellKey(c)) && !this.gpu.has(cellKey(c)));
-      while (waiting.length > 0 && this.pendingUploads.length === 0 && this.now() - u0 < this.uploadMs) {
-        const c = waiting.shift()!;
+      this.aheadWaiting = waiting.length;
+      for (const c of waiting) {
         const k = cellKey(c);
+        const content = this.cpu.get(k)!;
+        if (this.aheadBudget !== undefined) {
+          const bytes = this.uploadCost(content);
+          if (bytes > room) {
+            this.aheadDeferred++;
+            this.aheadWaiting--;
+            continue;
+          }
+          room -= bytes;
+        }
+        if (this.pendingUploads.length || this.now() - u0 >= this.uploadMs) break;
+        this.aheadWaiting--;
         const tu = this.now();
-        const g = this.upload(this.cpu.get(k)!);
+        const g = this.upload(content, true);
         this.gpu.set(k, g);
         this.gpuChanges++;
         this.aheadGpu.set(k, g.bytes);
@@ -742,8 +776,7 @@ export class StreamedWorld implements Layer {
         this.totals.upCells++;
         ups++;
       }
-      this.aheadWaiting = waiting.length;
-      if (waiting.length > 0) this.onActivity();
+      if (this.aheadWaiting > 0) this.onActivity();
     }
     this.frame.uploadMs = this.now() - u0;
     this.frame.uploads = ups;
@@ -998,7 +1031,55 @@ export class StreamedWorld implements Layer {
     );
   }
 
-  private upload(c: CellContent): GpuCell {
+  /** Headroom for speculative buffers. Never feed them back as pressure on the live plan. */
+  private aheadRoom(): number {
+    const limit = this.manager.config.gpuBudgetBytes;
+    if (limit === undefined) return Infinity;
+    if (this.gpuCeiling !== undefined) return limit - this.renderer.device.memory().total;
+    return limit - this.manager.gpuReserveBytes - this.manager.counters().gpuBytes - this.aheadBytes;
+  }
+
+  /** GPU buffers only. IDs and grid reconstruction data stay on the CPU. Count a cold archetype once. */
+  private uploadCost(c: CellContent): number {
+    let bytes = 0;
+    for (const m of c.meshes) bytes += meshBytes(m.mesh);
+    if (!c.instances.length) return bytes;
+    const cold = new Set<string>();
+    for (const b of c.instances) {
+      bytes += b.data.data.byteLength;
+      if (!b.data.data.length || this.archetypeMeshes.has(b.archetype) || cold.has(b.archetype)) continue;
+      cold.add(b.archetype);
+      for (const l of this.archetypes[b.archetype]!.lods) bytes += meshBytes(l.mesh);
+    }
+    return bytes;
+  }
+
+  /** A shared base first used by a wanted cell now belongs to the ordinary archetype cache. */
+  private adoptBase(name: string): void {
+    const base = this.aheadBases.get(name);
+    if (base) {
+      this.aheadBytes -= base.bytes;
+      this.aheadBases.delete(name);
+    }
+  }
+
+  /** Drop speculative copies before a live allocation or when other device users grow. */
+  private trimAhead(needed = 0): void {
+    if (!this.aheadGpu.size) return;
+    const room = this.aheadRoom();
+    if (room >= needed) return;
+    const before = this.aheadBytes;
+    for (const k of [...this.aheadGpu.keys()].reverse()) {
+      this.release(k);
+      if (room + (before - this.aheadBytes) >= needed) break;
+    }
+  }
+
+  private upload(c: CellContent, speculative = false): GpuCell {
+    if (!speculative && this.aheadBudget !== undefined && this.aheadGpu.size) {
+      for (const b of c.instances) if (b.data.data.length) this.adoptBase(b.archetype);
+      if (this.manager.config.gpuBudgetBytes !== undefined) this.trimAhead(this.uploadCost(c));
+    }
     const r = this.renderer;
     const key = cellKey(c.cell);
     const g: GpuCell = { byMaterial: new Map(), cell: c.cell, key, origin: this.manager.config.shape.origin(c.cell), bounds: c.bounds, meshes: [], batches: [], bytes: 0, maxRadius: 0, lodLo: NaN, lodHi: NaN, morphing: 'near', fadeShadow: '', bandShadow: '' };
@@ -1021,7 +1102,7 @@ export class StreamedWorld implements Layer {
       const entry = { material, mesh: r.createMesh(cm.mesh, material) };
       g.meshes.push(entry);
       groupFor(material).meshes.push(entry);
-      g.bytes += cm.mesh.vertices.byteLength + (cm.mesh.indices?.byteLength ?? 0);
+      g.bytes += meshBytes(cm.mesh);
     }
     for (const b of c.instances) {
       const arch = this.archetypes[b.archetype];
@@ -1036,6 +1117,15 @@ export class StreamedWorld implements Layer {
       if (!base) {
         base = arch.lods.map((l) => r.createMesh(l.mesh, material));
         this.archetypeMeshes.set(b.archetype, base);
+        if (speculative && this.aheadBudget !== undefined) {
+          const bytes = arch.lods.reduce((n, level) => n + meshBytes(level.mesh), 0);
+          this.aheadBases.set(b.archetype, { bytes, refs: 0 });
+          this.aheadBytes += bytes;
+        }
+      }
+      if (speculative && this.aheadBudget !== undefined) {
+        const shared = this.aheadBases.get(b.archetype);
+        if (shared) shared.refs++;
       }
       const lods = base.map((m) => r.device.shareMesh(m, material.attribs, instances));
       const entry = { archetype: b.archetype, material, instances, lods, count };
@@ -1059,6 +1149,15 @@ export class StreamedWorld implements Layer {
     if (ahead !== undefined) {
       this.aheadGpu.delete(key);
       this.aheadBytes -= ahead;
+      if (this.aheadBases.size) for (const b of g.batches) {
+        const base = this.aheadBases.get(b.archetype);
+        if (base && --base.refs === 0) {
+          for (const mesh of this.archetypeMeshes.get(b.archetype)!) this.renderer.device.deleteMesh(mesh);
+          this.archetypeMeshes.delete(b.archetype);
+          this.aheadBases.delete(b.archetype);
+          this.aheadBytes -= base.bytes;
+        }
+      }
       return;
     }
     this.emitReleased(g.cell);

@@ -11,6 +11,7 @@
 
 import { installWorkerShim, terminateAllWorkers } from './node-worker.ts';
 import { REPAIR_CASES } from './repair-cases.ts';
+import { aheadBudget, aheadShared } from './ahead-budget.ts';
 import { FRAME_COST_CASES } from './frame-cost-cases.ts';
 import { SHADOW_REUSE_CASES } from './shadow-reuse-cases.ts';
 import { lateSquare } from './late-square.ts';
@@ -545,6 +546,9 @@ const CASES: [string, () => Promise<Result>][] = [
   ['keeping-provider-identical', cacheIdentical],
   ['keeping-provider-edits', cacheEdits],
   ['keeping-provider-abort', cacheAbort],
+  ['ahead-budget-shared', aheadShared],
+  ['ahead-budget-screen', () => aheadBudget(true)],
+  ['ahead-budget-fixed', () => aheadBudget(false)],
   ['failures-back-off', failuresBackOff],
   ['failures-warn-once', failuresWarnOnce],
   ['failures-worker-stack', workerErrorStack],

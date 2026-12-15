@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Added
+
+- Register a two-level procedural archetype with `engine.world.register`. The caller supplies both shapes and their common bounds. The projected size selects detail while the cell is drawn.
+- Dedicated near-detail pools can refill between visible frames. Posted jobs still occupy their slots after leaving the view, and late results cannot replace a newer square.
+- `CachedCellProvider` can take the worker's edit callback to bypass base data for modified cells, including edits during a storage read.
+- `Device.updateRgba8Region` uploads a rectangle from an RGBA8 atlas. `shareShaderStages` opts into sharing pending shader stages on one device.
+
+### Changed
+
+- Group streamed draws by material, skip empty passes and allow prioritizing eligible first refinements under existing cover.
+- Reuse exact noise corners and specialize joint rotations. Poll cloud program readiness before first use where parallel compilation is available.
+
 ## 0.10.0
 
 ### Added

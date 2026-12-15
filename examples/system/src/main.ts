@@ -77,7 +77,8 @@ import { DEFAULT_SEED, MIN_SPLIT_EDGES, ROOT_LEVEL, SELECTION, bodyShape, direct
 
 /** The hash the page was opened with (the page rewrites it while the camera moves). */
 const startHash = location.hash.slice(1);
-const q = new URLSearchParams(startHash);
+const arrivalDemo = new URLSearchParams(location.search).get('arrival') === '1';
+const q = new URLSearchParams(arrivalDemo ? 'world=2&life=0&rate=0&clouds=0' : startHash);
 const num = (k: string, d: number): number => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
 const seed = Math.round(num('seed', DEFAULT_SEED));
 /** Stage of the plan of Hearth; 0: no plan at all. */
@@ -1284,7 +1285,22 @@ renderer.beforeFrame.unshift(() => {
   updateFrames();
   syncView();
   // The details near the camera: only while Hearth's own surface is streamed, where the picture is in its turning frame.
-  if (inh) inh.frame(world && worldOf === planned ? rig.position : null, tick / CLOCK_HZ);
+  if (inh) {
+    const eye = world && worldOf === planned ? rig.position : null;
+    // After a camera jump the coarse globe can still be the only surface below the eye.
+    // Start the local detail stream when its supporting terrain is part of the drawn cover.
+    let groundReady = false;
+    if (eye && world && inh.details()) {
+      const level = objectLevel(planned.index);
+      const foot = planned.shape.cellAt(eye, level);
+      groundReady = world.manager.drawn().some(cell => {
+        if (cell.face !== foot.face || cell.level < level) return false;
+        const scale = 2 ** (cell.level - level);
+        return Math.floor(cell.x / scale) === foot.x && Math.floor(cell.y / scale) === foot.y;
+      });
+    }
+    inh.frame(eye, tick / CLOCK_HZ, groundReady);
+  }
   lightsLayer?.update(world && worldOf === planned ? rig.position : null);
   if (flight || (river && !river.held) || touring || rootsLeft > 0 || (rate > 0 && !scripted) || !(inh?.details()?.settled() ?? true)) engine.invalidate();
 });
@@ -1539,7 +1555,7 @@ setInterval(() => {
   if (!panel.classList.contains('hidden')) panel.textContent = panelText();
   // Once after a finished flight, when the view has loaded again: a frame with the graphics work finished.
   if (report && report.finished && report.endFrameMs === 0 && !flight && !scripted && loaded()) report.endFrameMs = measureFrame();
-  if (flight || scripted) return;
+  if (flight || scripted || arrivalDemo) return;
   const h = viewHash();
   if (h !== lastHash) {
     lastHash = h;
@@ -1797,5 +1813,35 @@ if (import.meta.env.DEV) {
     });
     Object.assign((window as unknown as { __wh: object }).__wh, { marks });
   });
+}
+// The catalog links directly to a fixed daylight view. Only the details restart on replay.
+if (arrivalDemo && inh) {
+  const controls = document.querySelector<HTMLElement>('#arrival')!;
+  const mode = document.querySelector<HTMLSelectElement>('#arrival-mode')!;
+  const button = document.querySelector<HTMLButtonElement>('#arrival-replay')!;
+  const status = document.querySelector<HTMLOutputElement>('#arrival-status')!;
+  void inh.whenReady.then(() => {
+    const plan = inh.plan();
+    if (!plan) return;
+    const meadow = detailViews(plan).find(v => v.name === 'world-detail-meadow');
+    if (!meadow) return;
+    const dir = directionAt(meadow.lat, meadow.lon);
+    tick = Math.round(daylightTime(system, planned.body, dir) * CLOCK_HZ);
+    system.setTick(tick, CLOCK_HZ);
+    placeAt(planned, dir, meadow.height, meadow.yawDeg, meadow.pitchDeg);
+    if (meadow.toward) rig.lookAt(meadow.toward);
+    panel.classList.add('hidden');
+    controls.hidden = false;
+    const replay = (): void => inh.replayDetails(mode.value === 'cut');
+    mode.addEventListener('change', replay);
+    button.addEventListener('click', replay);
+    setInterval(() => {
+      const layer = inh.details();
+      const n = layer?.stats().squares ?? 0;
+      const text = n ? (layer!.settled() ? 'Ready' : 'Arriving') + ' · ' + n + ' squares' : 'Waiting for terrain';
+      if (status.value !== text) status.value = text;
+    }, 125);
+    engine.invalidate();
+  }, () => { /* The existing plan loader reports errors. */ });
 }
 engine.start();

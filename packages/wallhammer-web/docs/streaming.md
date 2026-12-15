@@ -168,6 +168,23 @@ const tickets = viewerTickets({ eye: [0, 300, 0], altitude: 300, forward: [0, 0,
 const actions = manager.update(tickets);
 ```
 
+## Projected instance levels
+
+In Endless, **Tree detail** opens in Auto. Select LOD 0 or LOD 1 to inspect one tree mesh across
+the same view. The readout lists the levels submitted in the colour pass. A view can contain both.
+
+Existing archetypes can keep their authored distances. To adapt the interior splits to the camera,
+set `referencePixelsPerRadian` on each participating archetype to the projection those distances were
+designed for. Supply `instanceProjection` on the world as a function returning the current
+`pixelsPerRadian(viewportHeightPx, fovYRad)`. Use the same pixel units at both ends. At twice the
+projection scale an interior split reaches twice as far, up to half the gap between the last split
+and the visibility limit. The last mesh keeps its original reach. Colour, fade bands and shadows use
+the same ranges. A change of projection refreshes the ranges even at a fixed eye.
+
+Call `world.setInstanceLod(name, index)` to inspect a zero-based level, then pass `null` to resume
+Auto. An archetype's optional `onDrawLevel` reports each submitted colour batch. Keep this callback
+small, since it runs in the draw loop.
+
 ## Blending between levels
 
 Off by default. Without it a level-of-detail change is a visible jump and only the skirt hides the cracks. The blend has three parts:

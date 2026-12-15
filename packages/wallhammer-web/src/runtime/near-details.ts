@@ -57,6 +57,8 @@ export interface NearDetailStreamOptions {
   job?(square: NearSquare, mask: number): unknown;
   /** Start a job only on an idle worker with nothing waiting (default false: up to `inFlight` jobs at once). */
   idleWorkersOnly?: boolean;
+  /** Grow arriving parts independently while keeping resident parts visible. See NearInstanceLayerOptions. */
+  arrivalFadeS?: number;
   /** Called when a job has placed its records, and with `invalidatePending` in every frame with work left. */
   invalidate?(): void;
   invalidatePending?: boolean;
@@ -69,7 +71,7 @@ export interface NearDetailStreamOptions {
   rise?: number;
   /** A square nearer than this counts as at the eye in the gain (default 10 m). */
   nearM?: number;
-  /** Wall clock of `rebuildMs` (ms). Default `performance.now`. */
+  /** Monotonic clock for rebuildMs and independent arrivals (ms). Default performance.now. */
   now?: () => number;
 }
 
@@ -138,6 +140,8 @@ export class NearDetailStream {
     this.layer = new NearInstanceLayer(renderer.device, {
       material: renderer.material(o.material),
       kinds: o.kinds,
+      arrivalFadeS: o.arrivalFadeS,
+      now: o.now,
       origin: o.origin ?? ((): readonly [number, number, number] => renderer.worldOrigin),
     });
     renderer.addBefore(this.layer, o.before);
@@ -244,6 +248,7 @@ export class NearDetailStream {
     const dir = f.dir;
     const grid = o.grid;
     const lift = f.lift ?? 1;
+    const localFade = (o.arrivalFadeS ?? 0) > 0;
     const wantM = o.wantM ?? 25;
     const dropM = o.dropM ?? 60;
     const nearM = o.nearM ?? 10;
@@ -269,9 +274,9 @@ export class NearDetailStream {
         least = Math.min(least, Math.min(1, Math.max(0, (dist - nearM) / group.reachM)));
         if (e.state === 'queued') missing.push({ g, e, dist });
       }
-      const target = lift * least;
+      const target = localFade ? lift : lift * least;
       this.targets[g] = target;
-      this.gains[g] = target < this.gains[g]! ? target : Math.min(target, this.gains[g]! + rise);
+      this.gains[g] = localFade || target < this.gains[g]! ? target : Math.min(target, this.gains[g]! + rise);
       if (this.gains[g] !== target) pending = true;
     }
     // Nearest first, ties by group, then as `near` orders them.
@@ -280,14 +285,14 @@ export class NearDetailStream {
     const inFlight = o.inFlight ?? 2;
     const room = pool ? (o.idleWorkersOnly ? (pool.queued === 0 ? Math.min(inFlight - this.inFlight, pool.size - pool.busy) : 0) : inFlight - this.inFlight) : 1;
     for (let n = 0; n < Math.min(room, missing.length); n++) this.start(missing[n]!.g, missing[n]!.e);
-    if (o.invalidatePending && (missing.length > 0 || this.inFlight > 0 || pending)) o.invalidate?.();
+    if (this.layer.fading || (o.invalidatePending && (missing.length > 0 || this.inFlight > 0 || pending))) o.invalidate?.();
     this.layer.wind = { dir: f.windDir, strength: f.windStrength, timeS: f.timeS, waves: jump ? 0 : 1 };
     this.view(f.eye);
   }
 
-  /** Every wanted square there, no job in flight and every gain at its target. */
+  /** Every wanted square there, no job in flight, all gains at target and arrival fades complete. */
   settled(): boolean {
-    if (this.inFlight > 0) return false;
+    if (this.inFlight > 0 || this.layer.fading) return false;
     for (let g = 0; g < this.o.groups.length; g++) {
       if (Math.abs(this.gains[g]! - this.targets[g]!) > 1e-9) return false;
       for (const s of this.wanted[g]!) if (this.entries[g]!.get(this.o.grid.key(s))?.state !== 'ready') return false;

@@ -67,7 +67,8 @@ import { placementView } from './placement-view.ts';
 import type { PlanMode } from './plans-and-keeping.ts';
 import { DOMAIN_VERSION, FACE, SMOOTH_DOMAIN_VERSION, LEAF_LEVEL, ROOT_LEVEL, SHAPE, SMOOTH_MIN_SPLIT_EDGES, SMOOTH_SELECTION, SMOOTH_STREAMING, generateCell, generateSmoothCell, surfaceHeight as plainSurfaceHeight } from './terrain.ts';
 
-const q = new URLSearchParams(location.hash.slice(1));
+// Start the interactive example in a wooded valley. Explicit views keep their own defaults.
+const q = new URLSearchParams(location.hash.slice(1) || 'seed=7&x=10000000&dist=110&fade=1');
 const num = (k: string, d: number): number => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
 const seed = Math.round(num('seed', 7));
 /** The strips (strip=1): smooth levels from the generator with the strips. */
@@ -170,7 +171,7 @@ const config: StreamingConfig = smooth
 const lodScale = q.has('lodscale') ? Math.max(0.01, num('lodscale', 1)) : 1;
 /** With fade=1, a script may hold the clock of the fades (`__wh.holdTime`) to take pictures in the middle of a fade. */
 let heldTime: number | null = null;
-/** The fade (fade=1): plain levels only. Without the key the world gets exactly the options it had. */
+/** The fade (fade=1) applies to plain levels. */
 const fadeOn = q.get('fade') === '1' && !smooth;
 const fadeOptions = fadeOn ? { durationMs: Math.max(0, num('fadems', 400)), ...(q.has('bandm') ? { bandM: Math.max(0, num('bandm', 0)) } : { bandShare: Math.max(0, num('band', 0.1)) }) } : null;
 /** fadeprog=split: the plain prop program for what does not fade, the dither program only for what does. */
@@ -190,7 +191,9 @@ const screenTickets = (t: Ticket[]): Ticket[] => {
 };
 // The placements count the uploads of their mesh by the renderer, before the world uploads anything.
 placements?.countUploads(renderer);
+const treeLevels = new Set<number>();
 const world = new StreamedWorld({
+  instanceProjection: () => pixelsPerRadian(engine.canvas.height, (free ?? orbit).setup.fovYDeg * Math.PI / 180),
   renderer,
   config,
   provider,
@@ -201,7 +204,8 @@ const world = new StreamedWorld({
   ...(fadeSplit ? { fadingMaterials: { prop: renderer.material(PROP_FADE_MATERIAL) } } : {}),
   materials: stripOn ? { terrain, prop, strip: renderer.material(STRIP_MATERIAL) } : dmgOn ? { terrain, prop, structure: renderer.material(STRUCTURE_MATERIAL) } : placements ? { terrain, prop, placement: renderer.material(PLACEMENT_MATERIAL) } : { terrain, prop },
   archetypes: {
-    tree: { material: 'prop', lods: [{ mesh: treeMesh(true), maxDistance: 700 * lodScale }, { mesh: treeMesh(false), maxDistance: 2600 * lodScale }] },
+    tree: { material: 'prop', referencePixelsPerRadian: pixelsPerRadian(900, 50 * Math.PI / 180),
+      onDrawLevel: level => treeLevels.add(level), lods: [{ mesh: treeMesh(true), maxDistance: 700 * lodScale }, { mesh: treeMesh(false), maxDistance: 2600 * lodScale }] },
     rock: { material: 'prop', lods: [{ mesh: rockMesh(true), maxDistance: 400 * lodScale }, { mesh: rockMesh(false), maxDistance: 1500 * lodScale }] },
     pillar: { material: 'prop', lods: [{ mesh: pillarMesh(true), maxDistance: 3500 * lodScale }, { mesh: pillarMesh(false), maxDistance: 20000 * lodScale }] },
     ...placements?.archetypes,
@@ -215,6 +219,14 @@ const world = new StreamedWorld({
   ...(dmgOn ? { onResident: (cell: CellId, _m: unknown, content: CellContent) => noteResident(cell, content) } : {}),
 });
 engine.add(world);
+const treeLevel = document.querySelector<HTMLSelectElement>('#tree-level')!;
+const treeDrawn = document.querySelector<HTMLOutputElement>('#tree-drawn')!;
+document.querySelector<HTMLElement>('#tree-lod')!.hidden = false;
+renderer.beforeFrame.push(() => treeLevels.clear());
+treeLevel.addEventListener('change', () => {
+  world.setInstanceLod('tree', treeLevel.value === 'auto' ? null : Number(treeLevel.value));
+  engine.invalidate();
+});
 placements?.listen(world);
 // The precision test scene (scene=precision): two objects fixed to the world, drawn after the streamed cells.
 const precisionScene = precision.scene && free ? new PrecisionScene({ renderer, rig: free, origin: () => world.origin }) : null;
@@ -514,7 +526,12 @@ function viewHash(): string {
 }
 let lastHash = '';
 setInterval(() => {
-  if (!overlay.classList.contains('hidden')) overlay.textContent = overlayText();
+  if (!overlay.classList.contains('hidden')) {
+    overlay.textContent = overlayText();
+    const levels = [...treeLevels].sort().map(level => 'LOD ' + level);
+    const status = levels.length ? 'Drawing ' + levels.join(' + ') : 'No trees in view';
+    if (treeDrawn.value !== status) treeDrawn.value = status;
+  }
   const h = viewHash();
   if (h !== lastHash && !scripted) {
     lastHash = h;

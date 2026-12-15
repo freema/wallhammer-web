@@ -1472,10 +1472,11 @@ export const CLIMATE_WATER_MATERIAL: MaterialDesc = { ...WATER_MATERIAL, name: '
 // round it. The integer part of the variant is the kind (0 tuft, 1 stone, 2 flower).
 
 /** Attributes of the details: the shape layout of the example and the records of `nearScatter`. */
-export const DETAIL_ATTRIBS = { a_pos: 0, a_normal: 1, i_base: 2, i_shape: 3, i_color: 4 } as const;
+export const DETAIL_ATTRIBS = { a_pos: 0, a_normal: 1, i_base: 2, i_shape: 3, i_color: 4, i_arrival: 5 } as const;
 
 const DETAIL_VS = /* glsl */ `#include <header>
 #include <atmosphere>
+#define WH_NEAR_ARRIVAL
 ${NEAR_INSTANCE_GLSL}
 in vec3 a_pos;
 in vec3 a_normal;

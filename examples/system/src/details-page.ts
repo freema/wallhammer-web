@@ -71,13 +71,15 @@ const smooth = (a: number, b: number, x: number): number => {
 };
 
 /** The details of the body `packed` names, drawn before `before`. Only for a plan of stage `STAGE.climate` or more. */
-export function createDetails(o: { engine: Engine; pool: WorkerPool | null; packed: number; plan: WorldPlan; stage: number; before: Layer }): Details {
+export function createDetails(o: { engine: Engine; pool: WorkerPool | null; packed: number; plan: WorldPlan; stage: number; before: Layer; hardCut?: boolean }): Details {
   const { engine, pool, packed, plan, stage } = o;
   const shapes = detailShapes();
   const scope = planScope(plan, detailStage(stage), null);
   const stream = new NearDetailStream({
     renderer: engine.renderer,
     material: DETAIL_MATERIAL,
+    // Hard cut shows each completed square at full reach without the legacy group ramp.
+    ...(o.hardCut ? { arrivalFadeS: 0, rise: 1, nearM: -Math.max(...GROUPS.map(g => g.reachM)) } : { arrivalFadeS: 0.5 }),
     kinds: DETAIL_KINDS.map((k, i) => ({ mesh: shapes[i]!, fade: k.fade, maxInstances: k.maxInstances, bendM: k.bendM })),
     before: o.before,
     grid: DETAIL_GRID,

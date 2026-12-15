@@ -1004,6 +1004,21 @@ render space. The unit shape stands on y = 0 and reaches y = 1; width scales x a
 
 ### Details streamed round the eye
 
+To grow new squares independently, set `arrivalFadeS` on `NearDetailStream` or `NearInstanceLayer`
+to a positive duration in seconds. Reserve a unique `i_arrival` attribute and define
+`WH_NEAR_ARRIVAL` before the `NEAR_INSTANCE_GLSL` include in every drawing pass. In the System
+example, Hearth uses slot 5 and half a second. Each new part receives its own timestamp.
+The shader multiplies its distance scale by a smooth ramp. A delayed neighbour leaves the other
+parts at their current scale. The optional `now` clock returns monotonic milliseconds.
+
+Generated records always have 12 floats. The layer appends one float at upload preparation when
+enabled, for a 52-byte stride. Zero or omitted duration keeps the original 48-byte layout and
+group gain. The stream requests redraws through `invalidate` until the fade finishes and
+`settled()` includes the transition.
+
+Open **System → Meadow** in the examples index. Choose Fade or Hard cut to replay the same area.
+The comparison restarts the near layer alone. The camera, terrain and seed stay in place.
+
 `NearDetailStream` (`runtime/near-details.ts`) runs such a layer on a sphere: which squares of a `NearSquareGrid` are
 wanted, the jobs that make their records, the squares dropped behind the eye and the gain.
 
@@ -1011,7 +1026,7 @@ wanted, the jobs that make their records, the squares dropped behind the eye and
   frame a group wants the squares its reach + `wantM` (25 m) touches and drops those beyond its reach + `dropM`
   (60 m); the missing ones start nearest first, up to `inFlight` (2) jobs on the `pool` (or one square a frame on the
   main thread through `generate`). `idleWorkersOnly` starts a job only on an idle worker with nothing waiting.
-- A group's gain is `lift` × the least, over its wanted squares not there yet, of clamp((distance − `nearM`) / reach,
+- With independent arrivals disabled, a group's gain is `lift` × the least, over its wanted squares not there yet, of clamp((distance − `nearM`) / reach,
   0, 1). It falls at once and rises by at most `rise` (0.04) a frame, so no square appears inside the visible reach.
 - From `offM` above the ground, or with no eye, every square is dropped. The content (shapes, material, the function
   that makes a square's records, the wind) stays with the caller.

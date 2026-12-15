@@ -13,6 +13,8 @@ import { installWorkerShim, terminateAllWorkers } from './node-worker.ts';
 import { REPAIR_CASES } from './repair-cases.ts';
 import { FRAME_COST_CASES } from './frame-cost-cases.ts';
 import { SHADOW_REUSE_CASES } from './shadow-reuse-cases.ts';
+import { lateSquare } from './late-square.ts';
+import { nearDetailArrival } from './near-detail-arrival.ts';
 import { FADE_CASES } from './fade-cases.ts';
 import type { Kit } from './repair-cases.ts';
 import { WorkerPool } from '../../packages/wallhammer-web/src/platform/worker.ts';
@@ -501,6 +503,8 @@ async function numbers(): Promise<string> {
 }
 
 const CASES: [string, () => Promise<Result>][] = [
+  ['near-arrival-stable', lateSquare],
+  ['near-arrival-workers', nearDetailArrival],
   ['store-round-trip', storeRoundTrip],
   ['store-version', storeVersion],
   ['store-cap-lru', storeCap],

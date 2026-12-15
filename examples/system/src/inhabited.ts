@@ -60,9 +60,11 @@ export interface Inhabited {
   /** Resolves when the plan is there and every worker holds it; rejects when it failed. */
   whenReady: Promise<void>;
   /** Once per frame with the eye in the body's frame, or null when the body is not the one drawn near: the details. */
-  frame(eye: Vec3 | null, timeS: number): void;
+  frame(eye: Vec3 | null, timeS: number, groundReady: boolean): void;
   /** The details near the camera (from stage `STAGE.climate`, once the plan is there), or null. */
   details(): Details | null;
+  /** Replay the near layer without rebuilding the planet or moving the camera. */
+  replayDetails(hardCut: boolean): void;
   /** The creatures near the camera (from stage `STAGE.sites`, once the plan is there), or null. */
   life(): Life | null;
   /** The plan is there (or failed) and the details, if any, are settled. */
@@ -159,11 +161,17 @@ export function createInhabited(o: { engine: Engine; pool: WorkerPool | null; pa
     plan: () => plan,
     stage,
     whenReady,
-    frame: (eye, timeS) => {
-      details?.frame(eye, timeS);
+    frame: (eye, timeS, groundReady) => {
+      details?.frame(groundReady ? eye : null, timeS);
       life?.frame(eye, timeS);
     },
     details: () => details,
+    replayDetails(hardCut) {
+      if (!details || !plan || !o.before || disposed) return;
+      details.dispose();
+      details = createDetails({ engine, pool, packed, plan, stage, before: o.before, hardCut });
+      engine.invalidate();
+    },
     life: () => life,
     settled: () => (plan !== null || failure !== null) && (details?.settled() ?? true),
     dispose: () => {

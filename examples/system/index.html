@@ -20,6 +20,12 @@
       #labels.hidden { display: none; }
       #labels span { position: absolute; left: 0; top: 0; padding-left: 10px; font: 11px/1 ui-monospace, Menlo, monospace;
         color: #dfe6ee; text-shadow: 0 0 3px #000, 0 0 6px #000; white-space: nowrap; will-change: transform; }
+      #arrival { position: fixed; right: 12px; bottom: 52px; border-radius: 8px; padding: 12px 14px;
+        background: rgba(12, 24, 31, .92); color: white; font: 14px/1.4 system-ui, sans-serif; }
+      #arrival select, #arrival button { margin-left: 6px; padding: 5px 8px; font: inherit; color: white;
+        border: 1px solid #7e9d9d; border-radius: 4px; background: #19333c; cursor: pointer; }
+      #arrival output { display: block; margin-top: 6px; color: #b8e6dd; font-size: 13px; }
+      #arrival button:hover { background: #325765; }
     </style>
   </head>
   <body>
@@ -27,6 +33,14 @@
     <div id="labels"></div>
     <pre id="panel"></pre>
     <div id="hud"></div>
+    <div id="arrival" hidden>
+      <label>Meadow <select id="arrival-mode">
+        <option value="fade">Fade · 0.5 s</option>
+        <option value="cut">Hard cut</option>
+      </select></label>
+      <button id="arrival-replay" type="button">Replay</button>
+      <output id="arrival-status">Preparing terrain</output>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

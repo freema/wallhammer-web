@@ -24,18 +24,25 @@ import type { CellProvider, CellRequest, CellResult, StreamingConfig, StreamingC
 import { StreamingManager, boxMaxRadius, horizonHidden } from '../world/index.ts';
 import type { CellErrorListener, CellRetryOptions, FailingCell } from './cell-retry.ts';
 import { CellRetry } from './cell-retry.ts';
+import { instanceDistances } from './instance-lod.ts';
 import { ditherFadeUniform } from '../core/index.ts';
 import type { FormBand, ResolvedFade, StreamFadeOptions } from './cell-fade.ts';
 import { FadeBook, formBands, formsBetween, inBands, resolveFade } from './cell-fade.ts';
 
 /** A shape drawn many times: one material and a level-of-detail chain, finest first. */
 export interface StreamArchetype {
+  /** Author the interior ranges at this projection. The last range remains the visibility limit. */
+  referencePixelsPerRadian?: number;
+  /** Optional inspection of levels actually submitted in the colour pass. */
+  onDrawLevel?(level: number): void;
   material: string;
   /** Each mesh is used while the cell is at most `maxDistance` metres from the eye; beyond the last, nothing is drawn. */
   lods: readonly { mesh: MeshData; maxDistance: number }[];
 }
 
 export interface StreamedWorldOptions {
+  /** Live perspective scale for archetypes with referencePixelsPerRadian, sampled once per step. */
+  instanceProjection?(): number;
   renderer: Renderer;
   config: StreamingConfig;
   provider: CellProvider;
@@ -338,6 +345,10 @@ export class StreamedWorld implements Layer {
   /** With `fade`: its options, the book of cells coming and going, the bands per archetype. Null without it. */
   private readonly fadeOptions: ResolvedFade | null;
   private readonly fades: FadeBook<GpuCell> | null;
+  private readonly instanceProjection: (() => number) | undefined;
+  private lastProjection = 0;
+  private readonly distances = new Map<string, number[]>();
+  private readonly overrides = new Map<string, number>();
   private readonly bands = new Map<string, FormBand[]>();
   private readonly shadowDither: boolean;
   /** Grid of the eye the shadow pass measures the bands from (world, so the origin's moves change nothing), in metres. */
@@ -373,6 +384,7 @@ export class StreamedWorld implements Layer {
     this.provider = o.provider;
     this.materials = o.materials;
     this.archetypes = o.archetypes ?? {};
+    this.instanceProjection = o.instanceProjection;
     this.grid = o.originGridM ?? 1024;
     this.originAxes = o.originAxes ?? 'horizontal';
     this.uploadMs = o.uploadMsPerFrame ?? 3;
@@ -416,10 +428,10 @@ export class StreamedWorld implements Layer {
     this.fades = this.fadeOptions && this.fadeOptions.durationMs > 0 ? new FadeBook<GpuCell>(this.fadeOptions.durationMs, this.fadeOptions.maxLeavingBytes, relation) : null;
     const fo = this.fadeOptions;
     let narrowest = Infinity;
-    if (fo) {
-      for (const [name, arch] of Object.entries(this.archetypes)) {
-        const b = formBands(arch.lods.map((l) => l.maxDistance), fo);
-        this.bands.set(name, b);
+    for (const [name, arch] of Object.entries(this.archetypes)) {
+      this.updateInstanceRanges(name, arch);
+      if (fo) {
+        const b = this.bands.get(name)!;
         for (const f of b) {
           if (f.band[1] > 0) narrowest = Math.min(narrowest, 1 / f.band[1]);
           if (f.band[3] > 0) narrowest = Math.min(narrowest, 1 / f.band[3]);
@@ -581,8 +593,49 @@ export class StreamedWorld implements Layer {
     this.totals.genJobs += jobs;
   }
 
+  /** Inspect a single resident mesh level at the same camera pose. Null restores automatic selection. */
+  setInstanceLod(name: string, level: number | null): void {
+    const arch = this.archetypes[name];
+    if (!arch) throw new Error('Unknown archetype: ' + name);
+    if ((this.overrides.get(name) ?? null) === level) return;
+    this.updateInstanceRanges(name, arch, level);
+    if (level === null) this.overrides.delete(name);
+    else this.overrides.set(name, level);
+    this.invalidateInstanceShadows();
+    this.onActivity();
+  }
+
+  private updateInstanceRanges(name: string, arch: StreamArchetype, level: number | null = null): void {
+    const projection = this.lastProjection || arch.referencePixelsPerRadian || 1;
+    const ranges = instanceDistances(arch.lods, projection, arch.referencePixelsPerRadian, level ?? undefined);
+    this.distances.set(name, ranges);
+    if (this.fadeOptions) this.bands.set(name, formBands(ranges, this.fadeOptions));
+  }
+
+  private invalidateInstanceShadows(): void {
+    for (const g of this.gpu.values()) {
+      g.lodLo = NaN;
+      g.bandShadow = '';
+    }
+    this.renderer.invalidateShadows();
+  }
+
+  private instanceLevel(name: string, index: number, pass: string): number {
+    const level = this.overrides.get(name) ?? index;
+    if (pass === 'color') this.archetypes[name]!.onDrawLevel?.(level);
+    return level;
+  }
+
   /** One streaming step. Runs at the start of every rendered frame (renderer.beforeFrame). */
   step(): void {
+    const projection = this.instanceProjection?.();
+    if (projection && projection > 0 && Number.isFinite(projection) && projection !== this.lastProjection) {
+      this.lastProjection = projection;
+      for (const [name, arch] of Object.entries(this.archetypes)) {
+        if (arch.referencePixelsPerRadian !== undefined && !this.overrides.has(name)) this.updateInstanceRanges(name, arch);
+      }
+      this.invalidateInstanceShadows();
+    }
     const m = this.manager;
     // The blend reads the clock once per step: every fade that starts, turns or ends in it shares that time.
     if (this.fades) this.stepNow = this.fadeNow();
@@ -1102,7 +1155,7 @@ export class StreamedWorld implements Layer {
     for (const batch of g.batches) {
       if (this.shadowTakesBand.get(batch.material) === false) {
         const d = distanceToBox(this.eye, b);
-        sig += `l${this.archetypes[batch.archetype]!.lods.findIndex((l) => d <= l.maxDistance)},`;
+        sig += `l${this.distances.get(batch.archetype)!.findIndex(limit => d <= limit)},`;
       } else sig += `${formsBetween(this.bands.get(batch.archetype)!, near, far).join(' ')},`;
     }
     return sig;
@@ -1138,7 +1191,7 @@ export class StreamedWorld implements Layer {
         if (this.shadowTakesBand.get(batch.material) === false) {
           // A shadow program without the band draws the form of the actual eye's distance, as without the option.
           const d = distanceToBox(this.eye, b);
-          sig += `l${this.archetypes[batch.archetype]!.lods.findIndex((l) => d <= l.maxDistance)},`;
+          sig += `l${this.distances.get(batch.archetype)!.findIndex(limit => d <= limit)},`;
           continue;
         }
         sig += `${formsBetween(bands, near, far).join(' ')},`;
@@ -1226,9 +1279,9 @@ export class StreamedWorld implements Layer {
       let lo = -Infinity;
       let hi = Infinity;
       for (const b of g.batches) {
-        for (const l of this.archetypes[b.archetype]!.lods) {
-          if (l.maxDistance < d) lo = Math.max(lo, l.maxDistance);
-          else hi = Math.min(hi, l.maxDistance);
+        for (const limit of this.distances.get(b.archetype)!) {
+          if (limit < d) lo = Math.max(lo, limit);
+          else hi = Math.min(hi, limit);
         }
       }
       // The first look after the upload: its place is drawn as it joins the list.
@@ -1349,14 +1402,13 @@ export class StreamedWorld implements Layer {
         for (const b of g.batches) {
           if (b.material !== material) continue;
           if (dist < 0) dist = distanceToBox(this.eye, this.box(g));
-          const arch = this.archetypes[b.archetype]!;
-          const lod = arch.lods.findIndex((l) => dist <= l.maxDistance);
+          const lod = this.distances.get(b.archetype)!.findIndex(limit => dist <= limit);
           if (lod < 0) continue;
           begin();
           program.vec3('u_cellOffset', ox, oy, oz);
           program.float('u_cellLevel', g.cell.level);
           if (blend) program.vec2('u_cellMorph', blend[0], blend[1]);
-          const mesh = b.lods[lod]!;
+          const mesh = b.lods[this.instanceLevel(b.archetype, lod, ctx.pass)]!;
           ctx.device.draw(mesh);
           ctx.count(mesh.triangles * mesh.instances);
           if (counting) {
@@ -1504,7 +1556,7 @@ export class StreamedWorld implements Layer {
               begin();
               cellUniforms();
               if (takes.band) program.set('u_whFadeBand', { vec4: bands[k]!.band });
-              drew(b.lods[k]!, true);
+              drew(b.lods[this.instanceLevel(b.archetype, k, ctx.pass)]!, true);
               n++;
             }
             if (ctx.pass === 'color' && inBands(bands, near, far)) {
@@ -1515,13 +1567,12 @@ export class StreamedWorld implements Layer {
           }
           // Without the band the form is chosen as without the option: from the actual eye, in every pass.
           const dist = distanceToBox(this.eye, this.box(g));
-          const arch = this.archetypes[b.archetype]!;
-          const lod = arch.lods.findIndex((l) => dist <= l.maxDistance);
+          const lod = this.distances.get(b.archetype)!.findIndex(limit => dist <= limit);
           if (lod < 0) continue;
           begin();
           cellUniforms();
           if (takes.band) program.set('u_whFadeBand', { vec4: none });
-          drew(b.lods[lod]!, true);
+          drew(b.lods[this.instanceLevel(b.archetype, lod, ctx.pass)]!, true);
         }
       };
       for (const g of list) drawCell(g, false);

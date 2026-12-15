@@ -83,6 +83,8 @@ export interface EngineOptions<V extends EngineView> extends HeadlessEngineOptio
    * depth mode it makes the main target an offscreen one, as `RendererOptions.readableDepth` does. Default: none.
    */
   grade?: DisplayGrade;
+  /** Reuse shader stages across pending program links on this device. Default off. */
+  shareShaderStages?: boolean;
   /**
    * Cloud shadows from a texture (default off): the slot `cloudShadowSlot` in the Frame block and the layer that draws
    * the texture (`Engine.cloudShadows`). `cloudLight` then reads one texel where the texture reaches (a square of 24
@@ -234,7 +236,7 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
     // Bloom draws offscreen too (`RendererOptions.bloom`): the canvas is then made without antialiasing and depth.
     const plainCanvas = readableDepth || (o.renderer?.bloom !== undefined && o.renderer.bloom !== false);
     this.device = new Device(createContext(o.canvas, o.renderer?.depth ?? 'standard', o.renderer?.samples, plainCanvas));
-    if (o.grade) this.device.grade = o.grade;
+    this.device.shareShaderStages = o.shareShaderStages ?? false;
     this.maxPixelRatio = o.maxPixelRatio;
     if (o.contextRecovery) {
       // Before the first upload: the device keeps only what is uploaded from now on.
@@ -254,6 +256,8 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
     const engineSlots = [...(sky ? [sky] : []), ...(air ? [air] : []), ...(shade ? [shade] : [])];
     this.block = assembleFrameBlock(engineSlots.length > 0 ? [...(o.slots ?? []), ...engineSlots] : (o.slots ?? []));
     this.renderer = new Renderer(this.device, { ...o.renderer, ...(readableDepth ? { readableDepth } : {}), palette: o.palette.data(), frameSlots: this.block });
+    // With stage sharing, queue graded presentation alongside the other offscreen programs.
+    if (o.grade) this.device.grade = o.grade;
     this.link = new EnvironmentLink(this.renderer, this.env, { background: o.background, block: this.block });
     this.sky = sky ? new SkyLayer(this.renderer, sky, { clouds: !o.cloudVolume }) : null;
     if (this.sky) this.renderer.add(this.sky);

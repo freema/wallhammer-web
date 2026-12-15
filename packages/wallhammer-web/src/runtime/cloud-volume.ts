@@ -1407,7 +1407,7 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
       this.noise.prepare(device, view);
       this.rainShare = cloudVolumeRainShare(this.columnAbove(rays.rel, radius));
     } else this.rainShare = 1;
-    if (this.weight <= 0 || !this.noise.ready || !this.ensureTargets(device, view)) {
+    if (this.weight <= 0 || !this.noise.ready || !this.preparePrograms(device, view)) {
       this.weight = 0;
       this.handOver();
       this.endFrame(false);
@@ -1438,9 +1438,6 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     const keep = history && this.historyValid && sameScreen && cloudVolumeKeepHistory(movedM, layerDistance, turn);
     // The eye did not move: the history averages more samples and holds them less tightly.
     const still = movedM < 0.01 && turn > 0.9999999;
-    // Under the base with the rain drawn, a ray that misses the layer (toward the ground) may hold rain in front of the
-    // scene: every pixel then writes its depth (the quads at the layer's start would hide it behind the scene).
-    this.tileDepth = this.format === 'rgba16f' && device.depthMode !== 'standard' && !this.under;
 
     // The march.
     const gain = this.gain;
@@ -1588,6 +1585,15 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
       u_cvSceneMoved: { vec3: sc.moved },
       u_cvSceneMap: { vec4: this.sceneTexture ? sc.map : [0, 0, 0, 0] },
     };
+  }
+
+  /** Defer a frame instead of blocking on parallel linking. Keep the shell until all passes can draw. */
+  private preparePrograms(device: Device, view: View): boolean {
+    if (this.march.isComplete?.() === false || !this.ensureTargets(device, view)) return false;
+    // Under the base with the rain drawn, a ray that misses the layer (toward the ground) may hold rain in front of the
+    // scene: every pixel then writes its depth (the quads at the layer's start would hide it behind the scene).
+    this.tileDepth = this.format === 'rgba16f' && device.depthMode !== 'standard' && !this.under;
+    return (!this.historyTargets || this.accumulate.isComplete?.() !== false) && this.composite().isComplete?.() !== false;
   }
 
   /**

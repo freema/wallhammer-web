@@ -181,6 +181,7 @@ export interface TraceRun {
   samples?: 0 | 2 | 4;
   readableDepth?: boolean;
   grade?: boolean;
+  shareShaderStages?: boolean;
   /** The data pass in the last frame. */
   data?: boolean;
   /** A context loss and restore between frames. */
@@ -268,6 +269,7 @@ export async function traceRun(root: URL, run: TraceRun, lib?: Lib): Promise<str
   const view = new L.camera.PerspectiveOrbitRig({ fovYDeg: 45, minDistance: 5, maxDistance: 400 }, { yawDeg: 30, pitchDeg: 25, distance: 40 });
   view.target = [0, 1, 0];
   const engine = L.runtime.createEngine({
+    shareShaderStages: run.shareShaderStages ?? false,
     canvas,
     view,
     palette: L.core.definePalette({ a: '#808080' }),

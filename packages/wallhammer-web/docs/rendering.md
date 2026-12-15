@@ -49,6 +49,25 @@ Bind them with `device.volumeTexture(unit, target)` and `device.cubeTexture(unit
 
 Layers draw in the order they were added (`renderer.add`, or `engine.add`, which keeps the volumetric clouds, until `moveCloudsBefore`, and then the precipitation layer last; `engine.addBelowClouds` puts water and other surfaces below the clouds before them and their far layer). The pass base state is set before each layer and restored after it.
 
+### Updating part of a 2D texture
+
+Keep the original byte array of a non-mipmapped RGBA8 texture. Edit its pixels in place and upload
+the changed rectangle. Coordinates and dimensions are in pixels, starting at texture coordinate zero.
+
+```ts
+import type { Device } from 'wallhammer-web/gpu';
+
+declare const device: Device;
+const width = 64, height = 32, x = 14, y = 9;
+const pixels = new Uint8Array(width * height * 4);
+const texture = device.createTexture({ width, height, format: 'rgba8', filter: 'linear', data: pixels });
+pixels.set([255, 96, 0, 255], 4 * (y * width + x));
+device.updateRgba8Region(texture, pixels, width, x, y, 1, 1);
+```
+
+Use the full atlas width for the third argument even when only part of each row changed.
+With `retainUploads`, restoration reads the same array, including edits made during context loss.
+
 ### Texture units
 
 Some texture units are held: the engine binds a texture on them once and every layer drawn after reads it from there without binding it again. `TEXTURE_UNITS` (base) names them: the shadow map on 0 (bound by the renderer at the start of the main passes), the cloud shadow texture on 12 (the cloud shadow layer's `prepare`, for the rest of the frame), the atmosphere's tables on 14 (the atmosphere layer, for the colour pass) and the light horizon on 15 (the renderer, with a shadow mode that has areas); `HELD_TEXTURE_UNITS` lists the four. Unit 13 (`TEXTURE_UNITS.spare`) is kept empty: the engine's layers select it after their binds, because a texture made or uploaded lands on the selected unit.
@@ -199,6 +218,12 @@ raster.dispose();
 A shader of your own can read the same words: `VALUE_GLSL` (put it right after `#include <header>`) has `valueWord`, `tableCell`, `valueOf`, `blendSteps`, `rampPosition` and `rampCoord`.
 
 ## Materials
+
+Pass `shareShaderStages: true` to `createEngine` to reuse identical vertex or fragment sources
+across pending links on the same context. Programs retain separate uniform locations and bindings.
+With this option, an offscreen display grade starts linking at setup. The default keeps the original
+link order. Volumetric clouds defer their pass while the parallel compilation extension reports a
+pending program. Without the extension, first use can still wait for a link.
 
 A material is data (`MaterialDesc` in `base`) and is compiled by `renderer.material(desc)`:
 

@@ -31,6 +31,7 @@ import { SPHERE_OCT_CASES } from './sphere-oct-cases.ts';
 import { PATCH_MASK_CASES } from './patch-mask-cases.ts';
 import { NEAR_GROUP_CASES } from './near-group-cases.ts';
 import { LEVEL_SHEET_CASES } from './level-sheet-cases.ts';
+import { SILHOUETTE_CASES } from './silhouette-cases.ts';
 import { SOUNDNESS_CASES } from './soundness-cases.ts';
 
 // --- Two vertex formats of imagined games ------------------------------------------------------------------------------
@@ -407,7 +408,7 @@ const cases: [string, () => Result][] = [
 ];
 
 cases.push(...RIG_CASES, ...SPHERE_PATCH_CASES, ...GRID_TOPOLOGY_CASES, ...SPHERE_OCT_CASES);
-cases.push(...PATCH_MASK_CASES, ...NEAR_GROUP_CASES, ...LEVEL_SHEET_CASES, ...SOUNDNESS_CASES);
+cases.push(...PATCH_MASK_CASES, ...NEAR_GROUP_CASES, ...LEVEL_SHEET_CASES, ...SOUNDNESS_CASES, ...SILHOUETTE_CASES);
 
 const filter = process.argv[2] ?? '';
 let failed = 0;

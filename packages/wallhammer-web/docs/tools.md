@@ -163,6 +163,36 @@ if (left.length > 0) throw new Error(`${left.length} findings`);
 check:mesh proves each kind on meshes made faulty on purpose (cases `sound-…`); the planet example runs it over its
 shapes in its verify script.
 
+## Mesh silhouettes
+
+Use `compareMeshSilhouettes` from `wallhammer-web/tools` to check generated variants before a handoff.
+Give both meshes the same placement, camera and pixel scale. Fitting each separately would hide a change
+in size or position. For example, project two centred meshes in a two-unit cube from the front.
+
+<!-- check: wrap -->
+```ts
+import type { MeshData } from 'wallhammer-web/base';
+import { compareMeshSilhouettes } from 'wallhammer-web/tools';
+declare const fine: MeshData, coarse: MeshData;
+
+const difference = compareMeshSilhouettes(fine, coarse, {
+  width: 64, height: 64,
+  project: (x, y) => [32 + 32 * x, 32 - 32 * y],
+});
+console.log(difference.missing, difference.added, difference.mismatch);
+```
+
+`reference` and `candidate` count covered pixel centres. `missing` counts those covered only by the
+reference, `added` only by the candidate. Their sum divided by the union gives `mismatch` (0 to 1).
+A null ratio means neither mesh hit a sample. Try a larger projection. Repeat at relevant sizes and angles
+and set a tolerance appropriate to the asset. The tool makes no change to streaming or level selection.
+
+This offline CPU check treats triangles as opaque and two-sided. It ignores materials, shader deformation,
+other objects and shadows. Positions use float32 xyz (`a_pos` by default, set `position` to override).
+Indexed and unindexed triangle lists use the mesh draw count. Each dimension must be an integer from 1
+to 4096. Projected vertices must fit in [0, width] × [0, height]. Out-of-frame points throw to avoid
+silently clipping a change in the outline. Coordinates snap to 1/256 pixel and samples on edges count.
+
 ## Pack check
 
 `pnpm check:pack` (`tools/pack/check.sh`) checks the package in the shape npm would get. It runs `pnpm pack` in `packages/wallhammer-web` (which builds `dist/` first: JavaScript and type declarations from `tsconfig.build.json`, and swaps the package's `exports` for the ones in `publishConfig`), installs the tarball into an empty project outside the workspace, imports every entry in plain Node and type-checks a small program against the packed declarations. It needs the network for the package's own dependency. Its last line is `ok: the packed package installs, loads and type-checks`.

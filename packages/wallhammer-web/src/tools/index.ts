@@ -12,5 +12,7 @@ export { collisionLines } from './collision-lines.ts';
 export type { CollisionLinesOptions } from './collision-lines.ts';
 export { floatingParts, meshParts, routeClearance } from './mesh-checks.ts';
 export type { FloatingOptions, MeshPart, MeshPartsOptions, RouteClearance, RouteClearanceOptions } from './mesh-checks.ts';
+export { compareMeshSilhouettes } from './mesh-silhouette.ts';
+export type { SilhouetteDifference, SilhouetteView } from './mesh-silhouette.ts';
 export { meshSoundness } from './mesh-soundness.ts';
 export type { MeshFinding, MeshFindingKind, MeshSoundness, MeshSoundnessOptions } from './mesh-soundness.ts';

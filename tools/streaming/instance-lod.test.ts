@@ -45,8 +45,26 @@ assert.deepEqual(ranges(500, 1), [Infinity]);
 assert.throws(() => engine.world.register(recipe), /duplicate/);
 assert.throws(() => engine.world.archetype('missing', options), /Unknown/);
 assert.throws(() => engine.world.archetype(recipe.id, { ...options, detailPixels: 0 }), RangeError);
-assert.throws(() => engine.world.register({ ...recipe, id: 'bad', importance: NaN }), RangeError);
+// A duplicate must leave the original intact. Rebinding is explicit and independent of the previous seed.
+const rebound = engine.world.archetype(recipe.id, { ...options, seed: 8 });
+assert.deepEqual(rebound.lods[1]!.mesh, generateOak(8, 1));
+assert.deepEqual(engine.world.archetype(recipe.id, options), oak);
+assert.deepEqual(instanceDistances(forms, 1200), [100, 250, 800]);
+assert.throws(() => engine.world.register({ ...recipe, id: ' ' }), /Empty/);
+assert.throws(() => engine.world.archetype(recipe.id, { ...options, seed: Infinity }), RangeError);
+for (const bad of [NaN, Infinity, 0, -1]) {
+  assert.throws(() => engine.world.register({ ...recipe, id: 'bad', importance: bad }), RangeError);
+  assert.throws(() => engine.world.register({ ...recipe, id: 'bad', bounds: { radius: bad, height: 2 } }), RangeError);
+  assert.throws(() => engine.world.register({ id: 'bad', bounds, generate: generateOak, maxDistance: bad }), RangeError);
+}
+assert.throws(() => engine.world.register({ ...recipe, id: 'bad', importance: Number.MAX_VALUE }), RangeError);
+// JavaScript callers can bypass the discriminated union.
+// @ts-expect-error A finite cutoff and preservation are mutually exclusive.
+assert.throws(() => engine.world.register({ ...recipe, id: 'bad', maxDistance: 900 }), /maxDistance/);
+engine.world.register({ ...recipe, id: 'bad', generate: (seed, detail) => ({ ...generateOak(seed, detail), count: Infinity }) });
+assert.throws(() => engine.world.archetype('bad', options), /mesh/);
 engine.world.register({ id: 'limited', bounds, generate: generateOak, maxDistance: 900 });
 assert.deepEqual(engine.world.archetype('limited', options).lods.map(l => l.maxDistance), [500, 900]);
+assert.throws(() => engine.world.archetype('limited', { ...options, detailPixels: 16 }), RangeError);
 engine.dispose();
 console.log('world registration: seeded oak, stable extent, importance, range and overrides passed');

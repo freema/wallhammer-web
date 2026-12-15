@@ -23,6 +23,8 @@ Run `docker compose up -d` and open [Registered oak](http://localhost:5281/endle
 Switch **Oak detail** between Auto, LOD 0 and LOD 1 at the same camera position.
 [Endless](examples/endless/src/main.ts) registers [two seeded meshes](examples/endless/src/shapes.ts)
 with `engine.world.register` and binds them to its existing tree batches.
+The generator shapes the silhouette. `preserveSilhouette` removes the far cutoff while the cell is
+resident and drawn. `importance` scales projected size for the detail split only.
 See [Registering a procedural shape](packages/wallhammer-web/docs/streaming.md#registering-a-procedural-shape)
 for the TypeScript example. This API is available in this source checkout.
 

@@ -204,7 +204,8 @@ key `tree`. The recipe id `oak-tree` is local to the registry, so existing cell 
 
 - **Seed and variants.** Call `archetype` once per shared shape. It calls the generator twice with the
   same application seed, first for fine (0), then coarse (1). Both must return nonempty meshes.
-  To vary the geometry, bind another seed to a different batch key. No mesh is generated per frame.
+  Each call generates both meshes again. Reuse the result across frames. To vary the geometry,
+  bind another seed to a different batch key.
 - **Size and importance.** Register a stable envelope in metres covering both variants after scaling.
   The registry snapshots the larger of diameter and height and multiplies it by `importance` (default 1).
   This weights projected size only. It has no effect on job priority or residency. At 1,000 pixels per
@@ -212,7 +213,8 @@ key `tree`. The recipe id `oak-tree` is local to the registry, so existing cell 
   with projection and selects by cell, so this is an estimate for a batch. Registration does not expand
   cell bounds or measure the mesh. Without a projection callback the reference distances stay fixed.
 - **Silhouette.** With `preserveSilhouette: true`, the last level has no distance cutoff while its
-  batch is drawn. The author supplies its outline. Culling, missing cells and eviction still apply.
+  cell is resident and its batch is drawn. The generator supplies the outline. Culling and eviction
+  still apply. Combining this option with a finite cutoff throws.
   Otherwise provide a finite `maxDistance` in metres beyond the reference split. For independently
   arriving groups use the readiness check in [Projected instance levels](#projected-instance-levels).
 

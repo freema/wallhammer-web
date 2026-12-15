@@ -7,10 +7,14 @@ export type WorldRegistration = {
   generate(seed: number, detail: 0 | 1): MeshData;
   /** Stable radius and height in metres across both variants, used for projected size. */
   bounds: { radius: number; height: number };
-  /** Positive projected-size multiplier. Default 1. */
+  /** Positive projected-size multiplier, default 1. Does not affect scheduling or residency. */
   importance?: number;
 } & (
-  | { preserveSilhouette: true; maxDistance?: never }
+  | {
+      /** Remove the last distance cutoff while the cell is resident and drawn. The generator owns the outline. */
+      preserveSilhouette: true;
+      maxDistance?: never;
+    }
   | { preserveSilhouette?: false; maxDistance: number }
 );
 
@@ -35,12 +39,18 @@ export class WorldRegistry {
     const { id, bounds, generate } = recipe;
     if (!id.trim() || this.recipes.has(id)) throw new Error('Empty or duplicate world id: ' + id);
     const size = Math.max(2 * positive(bounds.radius, 'radius'), positive(bounds.height, 'height'));
-    const extent = size * positive(recipe.importance ?? 1, 'importance');
+    const extent = positive(size * positive(recipe.importance ?? 1, 'importance'), 'weighted extent');
+    if (recipe.preserveSilhouette !== undefined && typeof recipe.preserveSilhouette !== 'boolean') {
+      throw new TypeError('Expected boolean preserveSilhouette');
+    }
+    if (recipe.preserveSilhouette && recipe.maxDistance !== undefined) {
+      throw new RangeError('Cannot combine preserveSilhouette with maxDistance');
+    }
     const limit = recipe.preserveSilhouette ? Infinity : positive(recipe.maxDistance, 'maxDistance');
     this.recipes.set(id, { generate, extent, limit });
   }
 
-  /** Bind once per shared variant seed, before constructing the stream. */
+  /** Each call generates both meshes. Bind once per shared seed before constructing the stream. */
   archetype(id: string, options: WorldArchetypeOptions): StreamArchetype {
     const recipe = this.recipes.get(id);
     if (!recipe) throw new Error('Unknown world id: ' + id);
@@ -52,7 +62,7 @@ export class WorldRegistry {
     if (!(split > 0 && split < recipe.limit)) throw new RangeError('Detail split must be inside the visibility range');
     const lods = ([0, 1] as const).map(detail => {
       const mesh = recipe.generate(seed, detail);
-      if (!(mesh.count > 0)) throw new Error('Empty world mesh: ' + id + ' level ' + detail);
+      if (!Number.isSafeInteger(mesh.count) || mesh.count <= 0) throw new Error('Invalid world mesh count: ' + id + ' level ' + detail);
       return { mesh, maxDistance: detail === 0 ? split : recipe.limit };
     });
     return { material, referencePixelsPerRadian, lods, ...(onDrawLevel && { onDrawLevel }) };

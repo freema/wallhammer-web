@@ -242,6 +242,19 @@ const body = new Walker(world, { walkSpeed: 1.2, runSpeed: 3.8, acceleration: 6,
 body.retune({ runSpeed: 4.6, acceleration: 12, runAcceleration: 7, deceleration: 12, turnSpeed: 8, turnSpeedAtRun: 2.5 });
 ```
 
+### Water movement
+
+Use one `WaterMovement` profile for bodies with the same gait. Supply increasing knots of
+`[depthM, walkSpeed, runSpeed]`, then the depth below which the body stands and the greater depth
+where it starts floating. Keep the previous afloat flag per body. At each fixed step, pass depth
+above the bed to `speedsAt` and `afloat`. Apply speeds through `Walker.retune`. The profile clamps
+to its end knots. Keep the last segment flat across both thresholds for a continuous swim speed.
+The application still chooses the supporting surface, jump allowance, currents and diving controls.
+
+`examples/movement/water-crossing.ts` exercises entry, a wavering waterline, a swim and a return
+to dry ground. It uses `stepDampedWeight` from `wallhammer-web/motion` to blend the arm pose.
+Keep the intermediate value and both velocities when restoring a blend in progress.
+
 ### Slopes and speed
 
 By default a body walks up and down a slope at the same horizontal speed as on the flat. Four options of `WalkerSetup`

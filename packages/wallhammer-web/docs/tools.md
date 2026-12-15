@@ -187,6 +187,12 @@ reference, `added` only by the candidate. Their sum divided by the union gives `
 A null ratio means neither mesh hit a sample. Try a larger projection. Repeat at relevant sizes and angles
 and set a tolerance appropriate to the asset. The tool makes no change to streaming or level selection.
 
+Run `node tools/mesh/check.ts silhouette-generated-trees` in a source checkout for a complete
+procedural example. It rebuilds each tree species after a seed change and compares adjacent levels
+at two pixel sizes and four angles, with the same crown radius and trunk placement. The reported
+maximum measures opaque coverage in still air. Check wind, transparency and shadow changes in
+the renderer separately.
+
 This offline CPU check treats triangles as opaque and two-sided. It ignores materials, shader deformation,
 other objects and shadows. Positions use float32 xyz (`a_pos` by default, set `position` to override).
 Indexed and unindexed triangle lists use the mesh draw count. Each dimension must be an integer from 1

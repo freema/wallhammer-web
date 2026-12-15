@@ -20,6 +20,7 @@ export { ParticleLayer } from './particles.ts';
 export type { ParticleBurstStats, ParticleCounts, ParticleLayerOptions, ParticleSource } from './particles.ts';
 export { CONTACT_TRAIL_ATTRIBS, CONTACT_TRAIL_DEFAULT_SHADE, ContactTrailLayer, contactTrailMaterial } from './contact-trail.ts';
 export type { ContactTrailLayerOptions, ContactTrailMaterialOptions } from './contact-trail.ts';
+export { MeshLodGroup } from './mesh-lod-group.ts';
 export { InstanceCellLayer, cellDetail } from './cells.ts';
 export type { CellDetail, InstanceCellGroup, InstanceCellLayerOptions } from './cells.ts';
 export type {

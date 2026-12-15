@@ -795,8 +795,10 @@ export class StreamedWorld implements Layer {
       if (listStale) {
         // Kept shadow maps: the places of the cells that came and went are drawn again.
         if (this.renderer.shadowReuse) this.shadowsChanged(this.drawList, list);
-        // The blend: what joined comes in, what left goes out.
-        this.fades?.changed(this.drawList, list, this.stepNow);
+        // release() already handed departing GPU cells to the fade book. A trim before
+        // upload may even have deleted them. Only still-resident objects can start a
+        // new departure here, including when a refresh reused the same cell key.
+        this.fades?.changed(this.drawList.filter(g => this.gpu.get(g.key) === g), list, this.stepNow);
         this.drawList = list;
       }
     }

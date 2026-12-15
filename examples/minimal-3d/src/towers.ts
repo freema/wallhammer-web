@@ -3,7 +3,7 @@ import type { PerspectiveOrbitRig } from 'wallhammer-web';
 import { AdaptiveLod } from 'wallhammer-web/core';
 import { randRange, type HeightField } from 'wallhammer-web/gen-core';
 import { MeshBuilder, revolve } from 'wallhammer-web/gen-mesh';
-import { MeshLayer, type Material } from 'wallhammer-web/render';
+import { MeshLayer, MeshLodGroup, type Material } from 'wallhammer-web/render';
 import type { Engine } from 'wallhammer-web/runtime';
 import { ISLAND_SIZE_M, SOLID_LAYOUT } from './scene.ts';
 
@@ -55,11 +55,12 @@ export function towerGroup(engine: Engine<PerspectiveOrbitRig>, material: Materi
   const parent = new MeshLayer({ name: 'Tower group', material, mesh: proxy, uniforms });
   engine.add(parent);
   const children = group.map(() => {
-    const layer = new MeshLayer({ name: 'Tower', material, uniforms, passes: [] });
+    const layer = new MeshLayer({ name: 'Tower', material, uniforms });
     engine.add(layer);
     return layer;
   });
 
+  const cover = new MeshLodGroup(parent, children, lod);
   const panel = document.createElement('aside');
   panel.style.cssText = 'position:fixed;top:12px;left:12px;padding:14px;background:#102330ec;color:white;font:14px/1.6 system-ui;border-radius:8px';
   panel.innerHTML = '<strong>Group LOD · island towers</strong><br><output style="white-space:pre-line"></output><br>'
@@ -67,14 +68,14 @@ export function towerGroup(engine: Engine<PerspectiveOrbitRig>, material: Materi
   document.body.append(panel);
   const hold = panel.querySelector('input')!;
   const status = panel.querySelector('output')!;
-  let ready = 0, lastReady = -1, lastDetail = false;
+  let uploaded = 0, lastReady = -1, lastDetail = false;
   hold.onchange = () => engine.invalidate();
   panel.querySelector('button')!.onclick = () => {
     for (const child of children) {
       if (child.mesh) engine.device.deleteMesh(child.mesh);
       child.mesh = null;
     }
-    ready = 0;
+    uploaded = 0;
     lastReady = -1;
     hold.checked = true;
     engine.invalidate();
@@ -83,23 +84,19 @@ export function towerGroup(engine: Engine<PerspectiveOrbitRig>, material: Materi
   renderer.beforeFrame.push(() => {
     const eye = view.eye();
     const distance = Math.hypot(eye[0] - x, eye[1] - centreY, eye[2] - z);
-    const detail = lod.update(radius, distance, view.height, view.setup.fovYDeg * Math.PI / 180, ready === group.length);
-    // Evaluate readiness before upload. The next frame can use the new mesh, even with the camera stationary.
-    if (lod.wantsDetail && ready < group.length - Number(hold.checked)) {
-      children[ready]!.mesh = renderer.createMesh(towers([group[ready]!], true), material);
-      ++ready;
+    const detail = cover.update(radius, distance, view.height, view.setup.fovYDeg * Math.PI / 180);
+    const ready = cover.readyCount;
+    if (lod.wantsDetail && uploaded < group.length - Number(hold.checked)) {
+      children[uploaded]!.mesh = renderer.createMesh(towers([group[uploaded]!], true), material);
+      ++uploaded;
       engine.invalidate();
-    }
+    } else if (cover.pendingPrograms && lod.wantsDetail) engine.invalidate();
     if (ready === lastReady && detail === lastDetail) return;
     lastReady = ready;
     lastDetail = detail;
-    hold.disabled = ready === group.length;
-    if (detail) parent.passes.delete('color');
-    else parent.passes.add('color');
+    hold.disabled = uploaded === group.length;
     let bytes = proxy.bytes, triangles = detail ? 0 : proxy.triangles;
     for (const child of children) {
-      if (detail) child.passes.add('color');
-      else child.passes.delete('color');
       bytes += child.mesh?.bytes ?? 0;
       if (detail) triangles += child.mesh!.triangles;
     }

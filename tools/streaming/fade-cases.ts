@@ -277,6 +277,7 @@ interface FakeShadows {
 
 function recordingWorld(o: Partial<StreamedWorldOptions>, takes: Record<string, string[]>, World: typeof StreamedWorld = StreamedWorld, clock?: { t: number }, shadows: FakeShadows = {}, names: readonly string[] = ['ground', 'prop'], split: Readonly<Record<string, string>> = {}): { w: StreamedWorld; rec: Rec; activity: () => number; frame: (pass: 'color' | 'shadow') => void; renderer: Record<string, unknown>; states: Record<string, Record<string, unknown>>; materials: Record<string, Material> } {
   const rec: Rec = { log: [], draws: [], deleted: 0, live: 0, peak: 0, invalidated: 0, invalidatedIn: [], state: { ...FAKE_BASE } };
+  const deletedMeshes = new WeakSet<object>();
   let tags = 0;
   const r = fakeRenderer() as unknown as Record<string, unknown>;
   Object.assign(r, shadows);
@@ -297,7 +298,8 @@ function recordingWorld(o: Partial<StreamedWorldOptions>, takes: Record<string, 
       rec.onAlloc?.();
       return { tag: base.tag, triangles: 2, instances: inst.count };
     },
-    deleteMesh: () => {
+    deleteMesh: (mesh: object) => {
+      deletedMeshes.add(mesh);
       rec.deleted++;
       rec.live--;
     },
@@ -348,6 +350,7 @@ function recordingWorld(o: Partial<StreamedWorldOptions>, takes: Record<string, 
         },
         texture: () => rec.log.push('texture'),
         draw: (m: { tag: string; instances: number }) => {
+          if (deletedMeshes.has(m)) throw new Error('Drew a deleted mesh in the ' + pass + ' pass: ' + m.tag);
           rec.log.push(`draw ${m.tag} ${m.instances}`);
           const st = (materials[current]!.program(pass) as unknown as { state: Record<string, unknown> }).state;
           rec.draws.push({ pass, material: current, mesh: m.tag, offset: st.offset as string, level: st.level as number, fade: st.fade as number[] | null, band: st.band as number[] | null, state: { ...rec.state } });
@@ -968,10 +971,16 @@ async function shadowsAfterBandJump(): Promise<Result> {
 async function ceilingBeforeUploads(): Promise<Result> {
   const run = async (fade: StreamedWorldOptions['fade'] | undefined, ceiling: number): Promise<{ peak: number; base: number; allocs: number; over: number; most: number }> => {
     const clock = { t: 0 };
-    const { w, rec } = recordingWorld(fade ? { fade } : {}, { prop: ['u_whFade'] }, StreamedWorld, clock);
+    const { w, rec, frame } = recordingWorld(fade ? { fade } : {}, { ground: ['u_whFade'], prop: ['u_whFade'] }, StreamedWorld, clock);
     await filled(w);
     const base = rec.live;
     rec.peak = rec.live;
+    // Include the first frames after jumps and refreshes, when trimmed draws can reappear.
+    function checkDraws(): void {
+      frame('color');
+      frame('shadow');
+      rec.log.length = rec.draws.length = 0;
+    }
     let allocs = 0;
     let over = 0;
     let most = 0;
@@ -986,6 +995,7 @@ async function ceilingBeforeUploads(): Promise<Result> {
       for (let i = 0; i < 300; i++) {
         clock.t += 16;
         w.step();
+        if (i < 10) checkDraws();
         await tick();
       }
     }
@@ -995,6 +1005,7 @@ async function ceilingBeforeUploads(): Promise<Result> {
       for (let i = 0; i < 60; i++) {
         clock.t += 16;
         w.step();
+        if (i < 10) checkDraws();
         await tick();
       }
     }

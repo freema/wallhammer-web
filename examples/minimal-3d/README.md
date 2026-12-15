@@ -46,6 +46,16 @@ node shot.mjs --url http://127.0.0.1:5281/minimal-3d/ --tod 15 --tick 1700,1900,
 Besides the two orbit views the shot run takes `track` and `track-b`, two close views of the track at the gap where
 the cart halts.
 
+## Moving shadows
+
+Open <http://localhost:5281/minimal-3d/shadow-check.html> on the examples server. The page checks a moving
+slab against a full shadow redraw, then removes it and compares the empty floor to the original frame.
+Select **Move slab** to alternate between the two positions. The count at rest should stay at zero.
+
+With shadow reuse enabled, call `renderer.invalidateShadowsIn` for both the previous and the new bounds in
+render space before drawing a changed pose. On removal only the previous bounds need invalidation.
+Run `node tools/streaming/check.ts shadow-reuse-moving-caster` from the repository root to check both map modes.
+
 ## Files
 
 | File | Contents |

@@ -317,7 +317,7 @@ docker compose exec dev sh -c 'cd /app/packages/wallhammer-web && pnpm publish -
 ```
 
 - Publish with `pnpm publish`, not `npm publish`: only pnpm applies `publishConfig.exports`. A package from `npm publish` would point to `src/`, which it does not contain.
-- Set the version beforehand in `packages/wallhammer-web/package.json` (now `0.10.0`). A version once published cannot be overwritten on npm.
+- Set the version beforehand in `packages/wallhammer-web/package.json` (now `0.11.0`). A version once published cannot be overwritten on npm.
 - `--no-git-checks`: the container has no git, so pnpm cannot check the branch there. Check on the host beforehand that the working tree is clean and on `main` (`git status`).
 - A new entry `wallhammer-web/<module>` is written twice: in `exports` and in `publishConfig.exports`. `check:pack` finds a missing twin.
 

@@ -6,7 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.11.0
+
 ### Added
+
+- `uploadAheadBudgetBytes` limits speculative GPU uploads while protecting visible cover. With this limit, `world.preloaded` waits for uploads that fit. Check `stats().aheadDeferred` before a cut. Coverage alone does not guarantee full-detail residency.
+- Compare procedural mesh outlines offline with `compareMeshSilhouettes` in `wallhammer-web/tools`. The minimal 3D example also checks moving shadow casters against a full redraw.
 
 - Register a two-level procedural archetype with `engine.world.register`. The caller supplies both shapes and their common bounds. The projected size selects detail while the cell is drawn.
 - Dedicated near-detail pools can refill between visible frames. Posted jobs still occupy their slots after leaving the view, and late results cannot replace a newer square.

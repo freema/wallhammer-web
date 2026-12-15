@@ -427,7 +427,35 @@ async function viewListHolds(): Promise<Result> {
   return problems.length ? fail(`${problems.join('; ')} | ${lines.join('; ')}`) : pass(lines.join('; '));
 }
 
+/** A caster moves in render space, pauses, returns and leaves. Both its old and new footprint must be fresh. */
+async function movingCaster(): Promise<Result> {
+  const view = new PerspectiveOrbitRig({ maxDistance: 1e5, fovYDeg: 60 },
+    { target: [5000, 150, 4000], yawDeg: 30, pitchDeg: 20, distance: 600 });
+  view.width = 1600;
+  view.height = 900;
+  const a = { min: [4800, 150, 3900] as Vec3, max: [4820, 180, 3920] as Vec3 };
+  const b = { min: [5180, 150, 4080] as Vec3, max: [5200, 180, 4100] as Vec3 };
+  const path = [a, a, b, b, a, a, null, null];
+  for (const mode of ['single', 'snapped'] as const) {
+    const result = run(mode, true, path.map((current, i) => r => {
+      r.lightDirection = [0.5, 0.7, 0.5099];
+      const previous = path[i - 1];
+      const changed = previous === current ? [] : [...(previous ? [previous] : []), ...(current ? [current] : [])];
+      return { view, points: [a.min, b.min], changed };
+    }));
+    if (result.fresh !== 6 * 64) return fail(mode + ' expected six complete box checks, got ' + result.fresh);
+    for (let i = 0; i < path.length; i++) {
+      if (i % 2 === 1 && (result.texels[i] || result.draws[i])) return fail(mode + ' redrew at rest');
+      if (i > 0 && i % 2 === 0 && !(result.texels[i]! > 0 && result.texels[i]! < result.texels[0]!)) {
+        return fail(mode + ' expected a partial update at step ' + i);
+      }
+    }
+  }
+  return pass('old and new bounds refreshed on move, return and removal, zero draws at rest in both modes');
+}
+
 export const SHADOW_REUSE_CASES: [string, () => Promise<Result>, number][] = [
+  ['shadow-reuse-moving-caster', movingCaster, 30_000],
   ['shadow-reuse-single-ortho', () => singleCounts(false), 30_000],
   ['shadow-reuse-single-perspective', () => singleCounts(true), 30_000],
   ['shadow-reuse-snapped', snappedCounts, 30_000],

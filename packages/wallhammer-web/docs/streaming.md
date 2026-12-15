@@ -847,7 +847,9 @@ The mesh is drawn by any material of a height field mesh passed through `packedM
 
 ## A cache in the browser's storage
 
-`CachedCellProvider` (module `world`) stands in front of another provider and keeps every finished cell as bytes of the cell format. A cell asked for a second time, in this visit or a later one, is decoded from the store instead of being built. The store is a port (`CellStore`: `get` and `put`); in a browser it is `openByteStore` of `platform`, which keeps byte arrays in IndexedDB.
+`CachedCellProvider` (module `world`) stands in front of another provider and stores finished cells as bytes of the cell format. A cell asked for a second time, in this visit or a later one, is decoded from the store instead of being built. The store is a port (`CellStore`: `get` and `put`); in a browser it is `openByteStore` of `platform`, which keeps byte arrays in IndexedDB.
+
+For mutable worlds pass the same `CellEdits` callback to the worker provider and as the fourth argument of `new CachedCellProvider(workers, store, version, edits)`. A nonempty edit bypasses the base cache, including when it appears during a read. Removing the edit makes the original entry usable again. Call `world.refresh(changedCells)` when editing to invalidate work already in flight and replace resident meshes. Keep blocking generators outside this asynchronous wrapper so their work stays inside the frame budget.
 
 The third argument is a version: a text that names everything the cells depend on (a fingerprint of the data, the generator's version, the world seed). It is the prefix of every key, so cells made from other data are never read, and `keepOnly(prefix)` deletes what older versions left behind.
 

@@ -26,6 +26,14 @@ Then open <http://127.0.0.1:5281/endless/>. Another port: `EXAMPLES_PORT=5291 do
 
 The overlay shows the cell states, the work queue, generation and upload time per cell, memory and draw calls.
 
+### Compare the oak outlines
+
+Run `node examples/endless/scripts/oak-silhouette.ts` from the workspace root in the dev container.
+It compares the two meshes used by `#oak=1` at seed 7 from four directions at 32 and 128 pixels tall.
+Each row reports lost and added pixels and their share of the union. The same projection is used for
+both variants. Try changing the seed or angle in the script to check a different outline.
+See [Mesh silhouettes](../../packages/wallhammer-web/docs/tools.md#mesh-silhouettes).
+
 ### Free camera
 
 `#cam=free` swaps the orbit camera for the engine's `FreeRig` (`src/free-camera.ts`); without it nothing changes.

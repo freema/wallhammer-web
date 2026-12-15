@@ -3,6 +3,7 @@
 // will stand at once (`releaseToWalker`), fixed steps out of frame times (`FixedSteps` in core, behind `Walker` and
 // `WheeledGroup`) and the group's hook after every step.
 
+import { FrameSet, quatAxisTurns } from '../../packages/wallhammer-web/src/base/frames.ts';
 import { FixedSteps } from '../../packages/wallhammer-web/src/core/fixed-steps.ts';
 import { SeatTransition } from '../../packages/wallhammer-web/src/motion/seat-transition.ts';
 import { CollisionWorld } from '../../packages/wallhammer-web/src/world/collide.ts';
@@ -18,6 +19,38 @@ const flat = (): CollisionWorld => new CollisionWorld({ heightAt: () => 0, baseM
 const BODY: StandSpotOptions = { radius: 0.3, height: 1.7, maxStepUp: 0.35 };
 
 export const SEAT_SCENARIOS: Scenario[] = [
+  {
+    name: 'moving-support-takeoff',
+    run() {
+      const frames = new FrameSet();
+      const world = frames.add('world');
+      const deck = frames.add('turntable', world, { origin: [7, 3, 9], rotation: quatAxisTurns([0, 1, 0], 0.25) });
+      frames.setMotion(deck, [4, 0, 2], [0, 0.5, 0]);
+      const walker = new Walker(flat());
+      walker.teleport(2, 0, 0, 0);
+      const intent = newWalkIntent();
+      walker.step(intent);
+      const carried = frames.convertState([2, 0, 0], [0, 0, 0], deck, world);
+      const close = (a: ArrayLike<number>, x: number, y: number, z: number) =>
+        Math.hypot(a[0]! - x, a[1]! - y, a[2]! - z) < 1e-8;
+      if (!close(carried.position, 7, 3, 7) || !close(carried.velocity, 3, 0, 2)) return verdict(false, 'stationary rider');
+      // Jump from a moving local floor with a nonzero speed relative to that floor.
+      walker.velocity[2] = 1;
+      intent.jump = true;
+      walker.step(intent);
+      const p = walker.position, speed = walker.velocity;
+      const x = p[0]!, y = p[1]!, z = p[2]!, u = speed[0]!, v = speed[1]!, w = speed[2]!;
+      const released = frames.convertState([x, y, z], [u, v, w], deck, world);
+      const back = frames.convertState(released.position, released.velocity, world, deck);
+      const heading = frames.convertDirection([0, 0, -1], deck, world);
+      frames.setOrigin(deck, [100, 0, 0]);
+      return verdict(!walker.grounded && v > 0 && w > 0 && close(heading, -1, 0, 0)
+        && close(released.position, 7 + z, 3 + y, 9 - x)
+        && close(released.velocity, 4 + w - 0.5 * x, v, 2 - u - 0.5 * z)
+        && close(back.position, x, y, z) && close(back.velocity, u, v, w),
+      'local jump, translated and spinning floor, world release, inverse velocity and heading');
+    },
+  },
   {
     name: 'stand-spot-wall-drop-step',
     run() {

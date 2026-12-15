@@ -115,6 +115,10 @@ The memory budget (`memoryBudgetBytes`) counts the CPU and GPU bytes of the cell
 
 A step plans only when something it reads changed (`StreamingConfig.replan`, default `'changed'`). It skips the plan, and returns no work, when all of these hold: the last step that planned changed nothing (no record made or dropped, no change of want or level, no action); the tickets equal those of that step, compared by value; no call since changed a cell (`complete`, `fail`, `resident`, `swapped`, `refresh`, `clearFailures`, `dropResident`, `invalidate`); `gpuReserveBytes` is the same; no retry falls due; and `eligible` is either unset or its owner calls `invalidate()` when one of its answers may change (`manager.eligibleSignals = true`; `StreamedWorld` does). What a skipped step would have decided is what the last step decided, so its results, the request log and every counter are those of a step that plans. `counters()` and `refreshes()` are kept until a cell changes.
 
+- Set `manager.preferRootChildren` to a callback returning the keys of wanted first-level children
+  to request first during a covered transition. Its arguments are the split keys and the wanted map.
+  Return null for normal order. Missing cover, refreshes, eligibility, upload order and slot limits
+  retain their precedence. Call `manager.invalidate()` when external conditions affecting the hint change.
 - `manager.invalidate()`: the next step plans. Call it after a change of the config, or of what `eligible` answers.
 - `manager.planPasses()`: `{ planned, skipped }` since the manager was made.
 - `replan: 'always'` plans every step, as before; for comparisons.

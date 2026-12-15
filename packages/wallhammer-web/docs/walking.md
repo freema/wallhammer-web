@@ -536,6 +536,17 @@ rechart forced while touching), a cell arriving between recharts stops the body 
 of 500 solids about 50 µs, a `within` of 2 m about 2 µs among 12,500 solids, a chart's feed of about 1,400 solids
 0.5 ms. The planet example (`examples/planet`, walk mode) makes its trees and rocks solid this way.
 
+## Jumping from a moving platform
+
+One option is to step a walker in the platform's local collision world. Track the platform in a
+`FrameSet` and update both its pose and `setMotion` each fixed step. At release, pass the local position
+and velocity to `frames.convertState(position, velocity, platform, world)` once. The result includes
+translation and the velocity due to spin at the rider's offset. Use `convertDirection` for the heading.
+On landing, reverse the frames to recover relative velocity. The application chooses contact and release
+times and which floor or water rules apply. Moving a collision solid alone does not carry a walker.
+
+[Executable turntable example](../../../tools/walk/seat-scenarios.ts) · `node tools/walk/check.ts moving-support`
+
 ## Not built
 
 - A general up inside the collision world and the walker. A sphere is walked through a moving chart (below); the places

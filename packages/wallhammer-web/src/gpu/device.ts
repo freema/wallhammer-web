@@ -405,7 +405,12 @@ export class Device {
    * target is offscreen: the reversed and logarithmic depth modes, a readable depth, two samples. Change it or its
    * values at any time.
    */
-  grade: DisplayGrade | null = null;
+  get grade(): DisplayGrade | null { return this.displayGrade; }
+  set grade(value: DisplayGrade | null) {
+    this.displayGrade = value;
+    if (this.shareShaderStages && value && this.offscreen()) this.gradeProgram ??= this.program('present (graded)', FULLSCREEN_VS, PRESENT_GRADE_FS);
+  }
+  private displayGrade: DisplayGrade | null = null;
   /** Depth convention of the bound target: true = 1 nearest, 0 farthest (the main target in the reversed mode). */
   private reversedNow = false;
   /** True while the bound program applies the polygon offset itself (the main target in the logarithmic mode). */
@@ -436,6 +441,8 @@ export class Device {
   /** Vertex buffer → the mesh that owns it, for `writeBuffer`. */
   private readonly vertexOwner = new Map<GpuBuffer, Mesh>();
   private readonly instanceRecipes = new Map<InstanceBuffer, InstanceData>();
+  /** RGBA8 textures eligible for partial uploads, keyed by their stable handles. */
+  private readonly rgba8Atlases = new WeakMap<Texture, { width: number; height: number; retained?: Uint8Array }>();
   /** The handle a caller holds → how to make the texture again (not for baked ones, see `bakeOf`). */
   private readonly textureRecipes = new Map<Texture, () => WebGLTexture>();
   private readonly bakeOf = new Map<Texture, BakeRecipe>();
@@ -459,6 +466,9 @@ export class Device {
   private compilingPrograms: Program[] = [];
   private readonly allocated = new Map<object, { kind: MemoryKind; bytes: number }>();
   private readonly totals: Record<MemoryKind, number> = { buffers: 0, textures: 0, targets: 0 };
+
+  /** Share identical shader stages while programs are linking. */
+  shareShaderStages = false;
 
   constructor(gl: GL) {
     this.gl = gl;
@@ -774,10 +784,7 @@ export class Device {
     const grade = this.grade;
     let program: Program;
     if (pass) program = pass.program(grade !== null);
-    else {
-      if (grade) this.gradeProgram ??= this.program('present (graded)', FULLSCREEN_VS, PRESENT_GRADE_FS);
-      program = grade ? this.gradeProgram! : this.presentProgram;
-    }
+    else program = grade ? (this.gradeProgram ??= this.program('present (graded)', FULLSCREEN_VS, PRESENT_GRADE_FS)) : this.presentProgram;
     const gl = this.gl;
     // Samples → one colour per pixel. Same size and same format on both sides, as a multisample resolve requires.
     if (!this.sceneResolved) this.resolveSamples(s);
@@ -1546,7 +1553,7 @@ export class Device {
    * programs. The status is checked on first use; programs made together compile in parallel in the driver.
    */
   program(label: string, vs: string, fs: string, attribs: Record<string, number> = {}): Program {
-    const p = new Program(this.gl, label, vs, fs, attribs);
+    const p = new Program(this.gl, label, vs, fs, attribs, this.shareShaderStages);
     this.compilingPrograms.push(p);
     this.programs.push(p);
     return p;
@@ -1765,11 +1772,45 @@ export class Device {
       return made;
     };
     const t = this.newTexture(make);
+    if (data.format === 'rgba8' && data.filter !== 'mipmap') {
+      this.rgba8Atlases.set(t, { width: data.width, height: data.height, retained: this.retainUploads ? data.data : undefined });
+    }
     this.track(t, 'textures', textureBytes(data.width, data.height, texelBytes(data.format), data.filter === 'mipmap'));
     return t;
   }
 
+  /** Uploads a changed rectangle from the RGBA8 atlas supplied to createTexture (without mipmaps).
+   * Mutate the backing bytes first: context restoration will then rebuild the same atlas. */
+  updateRgba8Region(texture: Texture, source: Uint8Array, rowPixels: number, x: number, y: number, width: number, height: number): void {
+    const atlas = this.rgba8Atlases.get(texture);
+    if (!atlas || rowPixels !== atlas.width || (atlas.retained && atlas.retained !== source))
+      throw new TypeError('Expected the backing atlas of an RGBA8 texture without mipmaps');
+    if (![x, y, width, height].every(Number.isSafeInteger) || width < 1 || height < 1 || x < 0 || y < 0 ||
+        x + width > atlas.width || y + height > atlas.height || source.length < 4 * ((y + height - 1) * rowPixels + x + width))
+      throw new RangeError('Invalid RGBA8 upload rectangle');
+    const gl = this.gl;
+    if (gl.isContextLost()) return;
+    const unit = TEXTURE_UNITS.spare;
+    const previousUnit = this.activeUnit;
+    const previous = this.unitBinds[unit * 3];
+    this.texture(unit, texture);
+    try {
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, rowPixels);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE, source, 4 * (y * rowPixels + x));
+    } finally {
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      const restore = previous === UNKNOWN_BINDING ? null : previous ?? null;
+      gl.bindTexture(gl.TEXTURE_2D, restore);
+      this.noteBind(0, restore);
+      if (previousUnit !== unit) {
+        gl.activeTexture(gl.TEXTURE0 + previousUnit);
+        this.activeUnit = previousUnit;
+      }
+    }
+  }
+
   deleteTexture(t: Texture): void {
+    this.rgba8Atlases.delete(t);
     this.untrack(t);
     this.textureRecipes.delete(t);
     const bake = this.bakeOf.get(t);

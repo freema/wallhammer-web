@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { WorkerPool } from '../../packages/wallhammer-web/src/platform/worker.ts';
+import { hashInts, unit } from '../../packages/wallhammer-web/src/gen-core/hash.ts';
 import { nearCount, NEAR_FLOATS } from '../../packages/wallhammer-web/src/gen-core/near-scatter.ts';
 import type { InstanceData } from '../../packages/wallhammer-web/src/base/data.ts';
 import type { NearSquare } from '../../packages/wallhammer-web/src/gen-core/near-squares.ts';
@@ -98,5 +100,73 @@ export async function nearDetailArrival(): Promise<{ok:boolean;detail:string}> {
   assert.deepEqual(cancelled,[4,5,8,9]);
   await arrive(total-1);
   assert.equal(requests.length,total);
-  return {ok:true,detail:'independent arrival records, redraws, failure, stale response and disposal'};
+  // Real pool and threads. No await between departure and return: the first reply cannot have been handled.
+  const url = new URL('./near-square-worker.ts', import.meta.url);
+  const pool = new WorkerPool(url, 2);
+  let active = true;
+  const job = (s: NearSquare) => ({ i: s.i, seed: 37 });
+  let wake: (() => void) | undefined;
+  const nextReply = () => new Promise<void>(resolve => { wake = resolve; });
+  const live = new NearDetailStream({ ...options, job, pool, inFlight: 1, invalidate: () => wake?.(),
+    refillBetweenFrames: () => active } as unknown as NearDetailStreamOptions);
+  const pose: Parameters<NearDetailStream['frame']>[0] = {
+    eye: [0,0,0], dir: [0,1,0], heightM: 0, timeS: 0, windDir: [1,0,0], windStrength: 0,
+  };
+  const step = (...ids: number[]) => { want = ids; live.frame(pose); };
+  try {
+    step(2, 3);
+    assert.equal(pool.busy, 1);
+    step();
+    step(2, 4);
+    assert.equal(pool.busy, 1, 'a discarded but posted job still occupies its slot');
+    assert.equal(live.stats().jobs, 1);
+    await nextReply();
+    assert.equal(live.stats().squares, 0, 'late reply cannot fill a new entry at the same key');
+    assert.equal(live.stats().jobs, 2, 'latest view refills the released slot without a frame');
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    try {
+      Object.defineProperty(globalThis, 'document', { configurable: true, value: { hidden: true } });
+      await nextReply();
+      assert.equal(live.stats().jobs, 2, 'a hidden page must not refill');
+    } finally {
+      if (previous) Object.defineProperty(globalThis, 'document', previous);
+      else Reflect.deleteProperty(globalThis, 'document');
+    }
+    active = false;
+    step(2, 4);
+    assert.equal(live.stats().jobs, 2, 'a host may also pause while visible');
+    active = true;
+    step(2, 4);
+    assert.equal(live.stats().jobs, 3, 'visible frame resumes work');
+    await nextReply();
+    step(2, 4);
+    assert.equal(live.stats().squares, 2);
+    assert.equal(live.stats().failed, 0);
+    assert.equal(upload[4], Math.fround(unit(hashInts(37, 2))));
+    assert.equal(upload[13 + 4], Math.fround(unit(hashInts(37, 4))));
+    step(5, 6);
+    live.dispose();
+    await pool.broadcast(null);
+    assert.equal(live.stats().jobs, 4, 'no refill after disposal');
+  } finally {
+    pool.dispose();
+  }
+
+  const single = new WorkerPool(url, 1);
+  const queued = new NearDetailStream({ ...options, job, pool: single } as unknown as NearDetailStreamOptions);
+  try {
+    want = [7, 8];
+    queued.frame(pose);
+    assert.equal(single.queued, 1);
+    want = [];
+    queued.frame(pose);
+    assert.equal(single.queued, 0);
+    await single.broadcast(null);
+    assert.equal(single.timing.jobs, 1, 'the stale queued square never reached the worker');
+    assert.equal(queued.stats().squares, 0);
+  } finally {
+    queued.dispose();
+    single.dispose();
+  }
+  return {ok:true,detail:'arrival, posted and queued cancellation, same-key return, refill, pause and disposal'};
 }

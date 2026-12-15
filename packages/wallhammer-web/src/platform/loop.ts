@@ -1,6 +1,11 @@
 // Frame loop. Draws continuously only while some clock is running, otherwise only on request
 // (view change, clock setting). Reads real time only here and passes it to the clocks.
 
+/** Is the document hidden? A headless host has no page to hide. */
+export function pageHidden(): boolean {
+  return typeof document !== 'undefined' && document.hidden;
+}
+
 /** A clock the loop drives (see `Clock` in core). */
 export interface LoopClock {
   readonly animating: boolean;

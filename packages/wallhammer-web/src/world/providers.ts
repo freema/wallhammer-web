@@ -7,7 +7,7 @@
 // generator lives in `runtime`, because workers belong to `platform`.
 //
 // Edits: a generator provider may get a source of edits text per cell (`CellEdits`) and hands a non-empty text to the
-// generator as its third argument. The file provider and the cache (cell-cache.ts) know nothing of edits.
+// generator as its third argument. The cache can bypass edited cells. File providers do not apply edits.
 
 import type { CellContent, CellId } from '../gen-core/cell.ts';
 import { decodeCell, encodeCell, cellFilePath } from './cell-format.ts';

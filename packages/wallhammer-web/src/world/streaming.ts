@@ -267,6 +267,8 @@ export class StreamingManager {
    * requested by the usual rules once the filter lets it through. It decides only when a request goes out.
    */
   eligible: ((key: string) => boolean) | null = null;
+  /** Prefer selected first-level children within the same coverage and residency class. Call invalidate on external changes. */
+  preferRootChildren?: (split: ReadonlySet<string>, wanted: ReadonlyMap<string, CellId>) => ReadonlySet<string> | null;
   /**
    * The owner of `eligible` calls `invalidate` whenever one of the filter's answers may have changed. Only then may a
    * step with a filter be answered without planning (`StreamingConfig.replan`); default false.
@@ -459,6 +461,15 @@ export class StreamingManager {
     const ok = this.eligible;
     const candidates = records.filter((r) => (r.want === 'resident' || r.want === 'meshed') && RANK[r.state] < RANK.MESHED && !r.inFlight && r.retryAt <= this.stepNo && (ok === null || ok(r.key)));
     const keyed = candidates.map((r) => ({ r, k: this.priority(r) }));
+    // Keep uncovered cells and resident demand ahead of refinement. Within each class a
+    // complete set of root children can release visible cover before deeper work starts.
+    const preferred = inFlight < cfg.maxInFlight && this.preferRootChildren?.(plan.split, plan.wanted);
+    if (preferred && preferred.size) {
+      for (const { r, k } of keyed) {
+        const promote = k[0] === 1 && r.cell.level === cfg.rootLevel + 1 && r.want === 'resident' && preferred.has(r.key);
+        k.splice(2, 0, promote ? 0 : 1);
+      }
+    }
     keyed.sort((a, b) => comparePriority(a.k, b.k) || compareCells(a.r.cell, b.r.cell));
     // Cells drawn with out-of-date content go ahead of every other candidate, in cell order.
     const refreshing = records.filter((r) => r.refresh && r.state === 'RESIDENT' && !r.inFlight && r.retryAt <= this.stepNo && (ok === null || ok(r.key)));

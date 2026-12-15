@@ -45,7 +45,7 @@ import { stripNetScript, stripPlaneScript, stripSphereScript } from './strip-sce
 import { cellStatesScript, refreshScript } from './cell-states-scenario.ts';
 import { DEFAULT_ATMOSPHERE_MEDIUM, atmosphereFor, atmosphereSlot, atmosphereTables, sphereSunDirection, sunPosition } from '../../../packages/wallhammer-web/src/env/index.ts';
 import { COVER_FADE_GLSL, coverFade, coverKeep } from '../../../packages/wallhammer-web/src/core/index.ts';
-import { SPHERE_PATCH_COVER_LAYOUT, SPHERE_PATCH_LAYOUT, cubeDirection, cubeGrid, spherePatchMesh, spherePatchRadius, valueNoise3 } from '../../../packages/wallhammer-web/src/gen-core/index.ts';
+import { SPHERE_PATCH_COVER_LAYOUT, SPHERE_PATCH_LAYOUT, cubeDirection, cubeGrid, spherePatchMesh, spherePatchRadius, hashInts, unit, valueNoise3 } from '../../../packages/wallhammer-web/src/gen-core/index.ts';
 import { sphereGroundDepthVs, sphereGroundVs } from '../../../packages/wallhammer-web/src/env/index.ts';
 import { NOISE_VOLUME_DETAIL, NOISE_VOLUME_SHAPE, detailNoiseAt, noiseVolumeData, perlinTile, shapeNoiseAt, worleyTile } from '../../../packages/wallhammer-web/src/gen-tex/index.ts';
 import { NOISE_VOLUME_GLSL } from '../../../packages/wallhammer-web/src/render/noise-volumes.ts';
@@ -1379,6 +1379,23 @@ function nearScatterScript(): unknown[] {
     }
   }
   return [all.data, all.start, half.start, Float64Array.from(keeps)];
+}
+
+// Check the very first read (zero seed, origin), repeated reads, and direct-map collisions
+// in all four key components before any recipe can warm the cache.
+for (const [seed, i, j, k] of [
+  [0, 0, 0, 0], [0, 1024, 0, 0], [0, 0, 0, 0], [1024, 0, 0, 0], [0, 0, -1024, 0],
+  [0, 0, 0, 1024], [0, 0, 0, 0], [-1, -1, -2, -3], [4294967295, -1, -2, -3],
+] as const) {
+  const corner = (x: number, y: number, z: number) => unit(hashInts(seed, i + x, j + y, k + z));
+  for (const t of [0, 0.25, 0.5, 0.875]) {
+    const u = t * t * (3 - 2 * t);
+    const mix = (a: number, b: number) => a + (b - a) * u;
+    const row = (y: number, z: number) => mix(corner(0, y, z), corner(1, y, z));
+    const expected = mix(mix(row(0, 0), row(1, 0)), mix(row(0, 1), row(1, 1)));
+    if (valueNoise3(i + t, j + t, k + t, 1, seed) !== expected)
+      throw new Error(`noise cache mismatch at ${i},${j},${k} seed ${seed} offset ${t}`);
+  }
 }
 
 const accept = process.argv.includes('--accept');

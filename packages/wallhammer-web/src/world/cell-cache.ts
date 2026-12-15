@@ -10,7 +10,7 @@
 import type { CellId } from '../gen-core/cell.ts';
 import { cellKey } from '../gen-core/cell.ts';
 import { decodeCell, encodeCell } from './cell-format.ts';
-import type { CellProvider, CellResult } from './providers.ts';
+import type { CellEdits, CellProvider, CellResult } from './providers.ts';
 
 /** Where cached cells are kept. `get` answers `null` for a key it does not hold; neither call may reject. */
 export interface CellStore {
@@ -46,8 +46,14 @@ export class CachedCellProvider implements CellProvider {
   private readonly store: CellStore;
   private readonly version: string;
 
-  /** `version` names what the cells were made from; cells stored under another version are not read. */
-  constructor(inner: CellProvider, store: CellStore, version: string) {
+  private readonly edits: CellEdits | undefined;
+
+  /**
+   * Version the base data by generator and seed. For an editable world supply the same edits source as
+   * the inner provider. Only unmodified cells use the store. Refresh affected cells when edits change.
+   */
+  constructor(inner: CellProvider, store: CellStore, version: string, edits?: CellEdits) {
+    this.edits = edits;
     this.inner = inner;
     this.store = store;
     this.version = version;
@@ -65,13 +71,17 @@ export class CachedCellProvider implements CellProvider {
 
   async request(cell: CellId, signal: AbortSignal): Promise<CellResult> {
     if (signal.aborted) throw aborted();
+    if (this.edits?.(cell)) return this.inner.request(cell, signal);
     const key = this.key(cell);
     // The read is not waited for once the signal fires; a store that rejects counts as a miss.
     const stored = await untilAborted(this.store.get(key).catch(() => null), signal);
     if (signal.aborted) throw aborted();
+    // An edit may have arrived while storage was reading. Never populate a base key from that request.
+    if (this.edits?.(cell)) return this.inner.request(cell, signal);
     if (stored) {
       try {
         const content = decodeCell(stored);
+        if (cellKey(content.cell) !== cellKey(cell)) throw new Error('cached cell address mismatch');
         this.stats.hits++;
         this.stats.bytesRead += stored.byteLength;
         return { content, bytes: stored, origin: 'file' };
@@ -80,6 +90,7 @@ export class CachedCellProvider implements CellProvider {
       }
     }
     const made = await this.inner.request(cell, signal);
+    if (signal.aborted) throw aborted();
     this.stats.misses++;
     const bytes = made.bytes ?? encodeCell(made.content);
     this.stats.bytesWritten += bytes.byteLength;

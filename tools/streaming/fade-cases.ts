@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { FACE_FLAT, FlatWorld, cellKey } from '../../packages/wallhammer-web/src/gen-core/index.ts';
 import type { CellContent, CellId } from '../../packages/wallhammer-web/src/gen-core/index.ts';
-import { DEFAULT_STREAMING } from '../../packages/wallhammer-web/src/world/index.ts';
+import { DEFAULT_STREAMING, StreamingManager } from '../../packages/wallhammer-web/src/world/index.ts';
 import type { CellProvider, StreamingConfig, Ticket } from '../../packages/wallhammer-web/src/world/index.ts';
 import { StreamedWorld, materialDrawOrder } from '../../packages/wallhammer-web/src/runtime/streaming.ts';
 import type { StreamedWorldOptions } from '../../packages/wallhammer-web/src/runtime/streaming.ts';
@@ -1198,6 +1198,55 @@ async function materialOrderPure(): Promise<Result> {
 }
 
 /** The world: an explicit order is followed in the colour and shadow passes, with and without the fade; a bad value throws. */
+async function coverageOrder(): Promise<Result> {
+  const camera: Ticket = { id: 'eye', kind: 'camera', center: [100, 0, 100], altitude: 1, base: 0 };
+  const probe = new StreamingManager({ ...CONFIG, maxInFlight: 4096 });
+  const all = probe.update([camera]).requests;
+  const roots = new Set(all.filter(r => r.cell.level === CONFIG.rootLevel).map(r => r.key));
+  const wanted = new Set(probe.wanted().map(cellKey));
+  const child = all.findLast(r => r.cell.level === CONFIG.rootLevel + 1 && wanted.has(r.key));
+  if (!child) return fail('missing child priority fixture');
+  const plan = (prefer: boolean, block = false, cover = true) => {
+    const cfg = { ...CONFIG, maxInFlight: 4096 };
+    const manager = new StreamingManager(cfg);
+    if (cover) {
+      manager.eligible = key => roots.has(key);
+      for (const req of manager.update([camera]).requests) {
+        manager.complete(req, 1);
+        manager.resident(req.cell, 1);
+      }
+    }
+    cfg.maxInFlight = 1;
+    manager.eligible = block ? key => key !== child.key : null;
+    if (prefer) manager.preferRootChildren = () => new Set([child.key]);
+    manager.invalidate();
+    return manager.update([camera]).requests;
+  };
+  const normal = plan(false)[0]?.key;
+  if (!normal || normal === child.key) return fail('fixture needs a competing request');
+  const promoted = plan(true);
+  if (promoted.length !== 1 || promoted[0]!.key !== child.key) return fail('child did not receive the only slot');
+  if (plan(true, true)[0]?.key !== normal) return fail('priority bypassed eligibility');
+  if (plan(true, false, false)[0]?.key !== all[0]?.key) return fail('priority displaced missing root cover');
+  return pass('selected child gets the first slot, eligibility and original order preserved');
+}
+
+async function emptyMaterial(): Promise<Result> {
+  for (const fade of [false, true]) {
+    const { w, materials, frame } = recordingWorld(fade ? { fade: { durationMs: 0 } } : {}, {},
+      StreamedWorld, undefined, undefined, ['ground', 'prop', 'unused']);
+    w.setEye([32868, 50, 32868]);
+    await filled(w);
+    let lookups = 0;
+    materials.unused!.program = () => { lookups++; return null; };
+    frame('color');
+    frame('shadow');
+    w.dispose();
+    if (lookups) return fail('empty material triggered program lookup');
+  }
+  return pass('unused materials skipped for plain and faded colour and shadow passes');
+}
+
 async function materialOrderWorld(): Promise<Result> {
   const out: string[] = [];
   for (const fade of [false, true]) {
@@ -1584,6 +1633,8 @@ export const FADE_CASES: [string, () => Promise<Result>, number][] = [
   ['fading-materials-split', fadingMaterialsSplit, 60_000],
   ['fading-materials-stats', fadingMaterialsStats, 30_000],
   ['material-order-pure', materialOrderPure, 10_000],
+  ['material-order-coverage', coverageOrder, 10_000],
+  ['material-order-empty', emptyMaterial, 30_000],
   ['material-order-world', materialOrderWorld, 60_000],
   ['material-order-state', materialOrderState, 60_000],
   ['material-order-owned', materialOrderOwned, 30_000],

@@ -57,7 +57,7 @@ import { CellStates, applyEventToAll, decodeCellStates, raycastParts } from 'wal
 import { hashBytes } from 'wallhammer-web/sim';
 import { DAMAGE, entryRung } from 'wallhammer-web/base';
 import { DEMO_EVENTS, HOME_LEVEL, STRUCTURE_MIN_LEVEL, cellStructures, demoEvent, drawingCells, findDemoStructure, generateDamageCell, structureEvent } from './structures.ts';
-import { pillarMesh, rockMesh, treeMesh } from './shapes.ts';
+import { generateOak, pillarMesh, rockMesh, treeMesh } from './shapes.ts';
 import { FREE_HELP, FREE_PRESETS, createFreeRig, freeHash, placeFreeRig } from './free-camera.ts';
 import { PRECISION_HELP, PRECISION_PRESETS, PRECISION_START, PrecisionScene, precisionOptions } from './precision-scene.ts';
 import { PLACEMENT_MATERIAL, PROP_FADE_MATERIAL, PROP_MATERIAL, PROP_MORPH_MATERIAL, STRIP_MATERIAL, STRUCTURE_MATERIAL, TERRAIN_MATERIAL, TERRAIN_MORPH_MATERIAL } from './shaders.ts';
@@ -193,6 +193,19 @@ const screenTickets = (t: Ticket[]): Ticket[] => {
 // The placements count the uploads of their mesh by the renderer, before the world uploads anything.
 placements?.countUploads(renderer);
 const treeLevels = new Set<number>();
+const onDrawLevel = (level: number) => { treeLevels.add(level); };
+// The cell generator keeps its existing 'tree' batches, IDs, bounds and transforms.
+const oak = q.get('oak') === '1';
+if (oak) {
+  engine.world.register({
+    id: 'oak-tree',
+    generate: (seed, detail) => generateOak(seed, detail),
+    bounds: { radius: 8, height: 24 },
+    preserveSilhouette: true,
+    importance: 0.8,
+  });
+  document.querySelector('#tree-kind')!.textContent = 'Oak';
+}
 const world = new StreamedWorld({
   instanceProjection: () => pixelsPerRadian(engine.canvas.height, (free ?? orbit).setup.fovYDeg * Math.PI / 180),
   renderer,
@@ -205,8 +218,10 @@ const world = new StreamedWorld({
   ...(fadeSplit ? { fadingMaterials: { prop: renderer.material(PROP_FADE_MATERIAL) } } : {}),
   materials: stripOn ? { terrain, prop, strip: renderer.material(STRIP_MATERIAL) } : dmgOn ? { terrain, prop, structure: renderer.material(STRUCTURE_MATERIAL) } : placements ? { terrain, prop, placement: renderer.material(PLACEMENT_MATERIAL) } : { terrain, prop },
   archetypes: {
-    tree: { material: 'prop', referencePixelsPerRadian: pixelsPerRadian(900, 50 * Math.PI / 180),
-      onDrawLevel: level => treeLevels.add(level), lods: [{ mesh: treeMesh(true), maxDistance: 700 * lodScale }, { mesh: treeMesh(false), maxDistance: 2600 * lodScale }] },
+    tree: oak
+      ? engine.world.archetype('oak-tree', { seed, material: 'prop', detailPixels: 32 / lodScale, onDrawLevel })
+      : { material: 'prop', referencePixelsPerRadian: pixelsPerRadian(900, 50 * Math.PI / 180),
+          onDrawLevel, lods: [{ mesh: treeMesh(true), maxDistance: 700 * lodScale }, { mesh: treeMesh(false), maxDistance: 2600 * lodScale }] },
     rock: { material: 'prop', lods: [{ mesh: rockMesh(true), maxDistance: 400 * lodScale }, { mesh: rockMesh(false), maxDistance: 1500 * lodScale }] },
     pillar: { material: 'prop', lods: [{ mesh: pillarMesh(true), maxDistance: 3500 * lodScale }, { mesh: pillarMesh(false), maxDistance: 20000 * lodScale }] },
     ...placements?.archetypes,
@@ -523,7 +538,7 @@ function overlayText(): string {
 /** The URL hash of the current view; it keeps `marks=` of the address the page was opened with. */
 function viewHash(): string {
   const v = view.state();
-  return `seed=${seed}&${free ? freeHash(free) : `x=${pos.x.toFixed(1)}&z=${pos.z.toFixed(1)}&yaw=${v.yawDeg.toFixed(1)}&pitch=${v.pitchDeg.toFixed(1)}&dist=${v.distance.toFixed(0)}`}&hour=${env.day.time.toFixed(2)}&w=${weatherName}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${smooth ? `&lod=smooth${q.has('px') ? `&px=${q.get('px')}` : ''}${q.has('cells') ? `&cells=${q.get('cells')}` : ''}` : ''}${precision.hash}${shadowMode ? `&shadows=${shadowMode}` : ''}${reuseOn ? '&reuse=1' : ''}${stripOn ? '&strip=1' : ''}${dmgOn ? `&dmg=1${q.has('cap') ? `&cap=${dmgCap}` : ''}${store.structures > 0 ? `&d=${store.text()}` : ''}` : ''}${volOn ? '' : '&vol=0'}${planMode ? `&plans=${planMode}` : ''}${keepOn ? '&keep=1' : ''}${affineOn ? '&affine=1' : ''}${q.has('lodscale') ? `&lodscale=${lodScale}` : ''}${fadeOn ? `&fade=1${q.has('fadems') ? `&fadems=${q.get('fadems')}` : ''}${q.has('band') ? `&band=${q.get('band')}` : ''}${q.has('bandm') ? `&bandm=${q.get('bandm')}` : ''}${fadeSplit ? '&fadeprog=split' : ''}` : ''}${q.has('marks') ? `&marks=${q.get('marks')}` : ''}`;
+  return `seed=${seed}&${free ? freeHash(free) : `x=${pos.x.toFixed(1)}&z=${pos.z.toFixed(1)}&yaw=${v.yawDeg.toFixed(1)}&pitch=${v.pitchDeg.toFixed(1)}&dist=${v.distance.toFixed(0)}`}&hour=${env.day.time.toFixed(2)}&w=${weatherName}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${smooth ? `&lod=smooth${q.has('px') ? `&px=${q.get('px')}` : ''}${q.has('cells') ? `&cells=${q.get('cells')}` : ''}` : ''}${precision.hash}${shadowMode ? `&shadows=${shadowMode}` : ''}${reuseOn ? '&reuse=1' : ''}${stripOn ? '&strip=1' : ''}${dmgOn ? `&dmg=1${q.has('cap') ? `&cap=${dmgCap}` : ''}${store.structures > 0 ? `&d=${store.text()}` : ''}` : ''}${volOn ? '' : '&vol=0'}${planMode ? `&plans=${planMode}` : ''}${keepOn ? '&keep=1' : ''}${affineOn ? '&affine=1' : ''}${oak ? '&oak=1' : ''}${q.has('lodscale') ? `&lodscale=${lodScale}` : ''}${fadeOn ? `&fade=1${q.has('fadems') ? `&fadems=${q.get('fadems')}` : ''}${q.has('band') ? `&band=${q.get('band')}` : ''}${q.has('bandm') ? `&bandm=${q.get('bandm')}` : ''}${fadeSplit ? '&fadeprog=split' : ''}` : ''}${q.has('marks') ? `&marks=${q.get('marks')}` : ''}`;
 }
 let lastHash = '';
 setInterval(() => {

@@ -150,6 +150,39 @@ async function cacheIdentical(): Promise<Result> {
   return verdict(same === cells.length && st.hits === cells.length && st.misses === cells.length && st.writes === cells.length && store.stats.hits === cells.length, `${same} of ${cells.length} cells byte-identical from the store; provider hits ${st.hits}, misses ${st.misses}, writes ${st.writes}, ${st.bytesRead} bytes read; store ${store.stats.entries} entries, ${store.stats.bytes} bytes`);
 }
 
+async function cacheEdits(): Promise<Result> {
+  const cell = cellId(7, 6, 2, 3);
+  const neighbour = cellId(7, 6, 3, 3);
+  const files = new Map<string, Uint8Array>();
+  let change = '';
+  const edits = (c: CellId) => cellKey(c) === cellKey(cell) ? change : '';
+  const store: CellStore = {
+    get: async key => files.get(key) ?? null,
+    put: async (key, bytes) => { files.set(key, bytes); },
+  };
+  const inner = new GeneratorCellProvider(11, (seed, c, edit) => testCell(seed + Number(edit ?? 0), c), edits);
+  const cache = new CachedCellProvider(inner, store, 'world-11', edits);
+  const read = async (c = cell) => encodeCell((await cache.request(c, never)).content);
+  const original = await read();
+  const pending = read();
+  change = '3'; // The storage read has started but has not resumed yet.
+  if (!equalBytes(await pending, inner.bytes(cell))) return fail('late cache hit masked the edit');
+  files.clear();
+  const edited = await read();
+  if (equalBytes(original, edited) || files.size) return fail('edited cell entered the base cache');
+  await read(neighbour);
+  await read(neighbour);
+  if (cache.stats.hits !== 1) return fail('edit bypassed an unrelated cell');
+  change = '';
+  if (!equalBytes(await read(), original)) return fail('undo after eviction changed the cell');
+  files.set(cache.key(cell), inner.bytes(neighbour));
+  if (!equalBytes(await read(), original) || cache.stats.broken !== 1) return fail('accepted a misplaced entry');
+  const next = new CachedCellProvider(new GeneratorCellProvider(12, testCell), store, 'world-12');
+  const other = await next.request(cell, never);
+  return verdict(equalBytes(encodeCell(other.content), reference(12, cell)) && next.stats.hits === 0,
+    'pending hit, local bypass, neighbour, undo, misplaced entry and seed change');
+}
+
 async function cacheAbort(): Promise<Result> {
   const hanging: CellStore = { get: () => new Promise(() => {}), put: async () => {} };
   const cached = new CachedCellProvider(new GeneratorCellProvider(1, testCell), hanging, 'v');
@@ -510,6 +543,7 @@ const CASES: [string, () => Promise<Result>][] = [
   ['store-cap-lru', storeCap],
   ['store-corrupt-entry', storeCorrupt],
   ['keeping-provider-identical', cacheIdentical],
+  ['keeping-provider-edits', cacheEdits],
   ['keeping-provider-abort', cacheAbort],
   ['failures-back-off', failuresBackOff],
   ['failures-warn-once', failuresWarnOnce],

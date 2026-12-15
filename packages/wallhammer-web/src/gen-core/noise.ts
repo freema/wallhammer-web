@@ -20,6 +20,12 @@ export function valueNoise2(x: number, z: number, cellM: number, seed: number): 
   return a + (b - a) * tx + (c - a) * tz + (a - b - c + d) * tx * tz;
 }
 
+// Nearby samples often use the same eight corners. Validate the full key on a
+// direct-map hit so that collisions and eviction never affect the noise.
+const slots = 1024;
+const latticeKeys = new Float64Array(slots * 4).fill(NaN);
+const cornerValues = new Float64Array(slots * 8);
+
 /**
  * Noise 0–1 at a point in space. `cellM` is the blob size in metres. Sampled at points of a curved surface it has no
  * seam and no pole: the value depends only on the point, not on how the surface is laid out. Built from the integer
@@ -38,14 +44,27 @@ export function valueNoise3(x: number, y: number, z: number, cellM: number, seed
   tx = tx * tx * (3 - 2 * tx);
   ty = ty * ty * (3 - 2 * ty);
   tz = tz * tz * (3 - 2 * tz);
-  const a = unit(hashInts(seed, i, j, k));
-  const b = unit(hashInts(seed, i + 1, j, k));
-  const c = unit(hashInts(seed, i, j + 1, k));
-  const d = unit(hashInts(seed, i + 1, j + 1, k));
-  const e = unit(hashInts(seed, i, j, k + 1));
-  const f = unit(hashInts(seed, i + 1, j, k + 1));
-  const g = unit(hashInts(seed, i, j + 1, k + 1));
-  const h = unit(hashInts(seed, i + 1, j + 1, k + 1));
+  const slot = (Math.imul(i, 73856093) ^ Math.imul(j, 19349663) ^ Math.imul(k, 83492791) ^ seed) & (slots - 1);
+  const key = slot * 4, base = slot * 8;
+  if (latticeKeys[key] !== (seed | 0) || latticeKeys[key + 1] !== i || latticeKeys[key + 2] !== j || latticeKeys[key + 3] !== k) {
+    latticeKeys[key] = seed | 0;
+    latticeKeys[key + 1] = i;
+    latticeKeys[key + 2] = j;
+    latticeKeys[key + 3] = k;
+    const left = hashInt(seed, i), right = hashInt(seed, i + 1);
+    const xy00 = hashInt(left, j), xy10 = hashInt(right, j);
+    const xy01 = hashInt(left, j + 1), xy11 = hashInt(right, j + 1);
+    cornerValues[base] = unit(hashInt(xy00, k));
+    cornerValues[base + 1] = unit(hashInt(xy10, k));
+    cornerValues[base + 2] = unit(hashInt(xy01, k));
+    cornerValues[base + 3] = unit(hashInt(xy11, k));
+    cornerValues[base + 4] = unit(hashInt(xy00, k + 1));
+    cornerValues[base + 5] = unit(hashInt(xy10, k + 1));
+    cornerValues[base + 6] = unit(hashInt(xy01, k + 1));
+    cornerValues[base + 7] = unit(hashInt(xy11, k + 1));
+  }
+  const a = cornerValues[base]!, b = cornerValues[base + 1]!, c = cornerValues[base + 2]!, d = cornerValues[base + 3]!;
+  const e = cornerValues[base + 4]!, f = cornerValues[base + 5]!, g = cornerValues[base + 6]!, h = cornerValues[base + 7]!;
   const ab = a + (b - a) * tx;
   const cd = c + (d - c) * tx;
   const ef = e + (f - e) * tx;

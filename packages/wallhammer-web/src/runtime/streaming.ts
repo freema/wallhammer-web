@@ -169,6 +169,7 @@ export interface StreamedCellListener {
 }
 
 interface GpuCell {
+  byMaterial: Map<Material, Pick<GpuCell, 'meshes' | 'batches'>>;
   cell: CellId;
   key: string;
   origin: WorldPos;
@@ -1000,16 +1001,26 @@ export class StreamedWorld implements Layer {
   private upload(c: CellContent): GpuCell {
     const r = this.renderer;
     const key = cellKey(c.cell);
-    const g: GpuCell = { cell: c.cell, key, origin: this.manager.config.shape.origin(c.cell), bounds: c.bounds, meshes: [], batches: [], bytes: 0, maxRadius: 0, lodLo: NaN, lodHi: NaN, morphing: 'near', fadeShadow: '', bandShadow: '' };
+    const g: GpuCell = { byMaterial: new Map(), cell: c.cell, key, origin: this.manager.config.shape.origin(c.cell), bounds: c.bounds, meshes: [], batches: [], bytes: 0, maxRadius: 0, lodLo: NaN, lodHi: NaN, morphing: 'near', fadeShadow: '', bandShadow: '' };
     if (this.horizon) {
       const o = g.origin;
       const b = c.bounds;
       g.maxRadius = boxMaxRadius([o[0] + b.min[0], o[1] + b.min[1], o[2] + b.min[2]], [o[0] + b.max[0], o[1] + b.max[1], o[2] + b.max[2]], this.horizon.center);
     }
+    const groupFor = (material: Material) => {
+      let group = g.byMaterial.get(material);
+      if (!group) {
+        group = { meshes: [], batches: [] };
+        g.byMaterial.set(material, group);
+      }
+      return group;
+    };
     for (const cm of c.meshes) {
       const material = this.materials[cm.material];
       if (!material) throw new Error(`streamed cell ${key}: unknown material "${cm.material}"`);
-      g.meshes.push({ material, mesh: r.createMesh(cm.mesh, material) });
+      const entry = { material, mesh: r.createMesh(cm.mesh, material) };
+      g.meshes.push(entry);
+      groupFor(material).meshes.push(entry);
       g.bytes += cm.mesh.vertices.byteLength + (cm.mesh.indices?.byteLength ?? 0);
     }
     for (const b of c.instances) {
@@ -1027,7 +1038,9 @@ export class StreamedWorld implements Layer {
         this.archetypeMeshes.set(b.archetype, base);
       }
       const lods = base.map((m) => r.device.shareMesh(m, material.attribs, instances));
-      g.batches.push({ archetype: b.archetype, material, instances, lods, count });
+      const entry = { archetype: b.archetype, material, instances, lods, count };
+      g.batches.push(entry);
+      groupFor(material).batches.push(entry);
       g.bytes += b.data.data.byteLength;
     }
     return g;
@@ -1354,6 +1367,7 @@ export class StreamedWorld implements Layer {
     let stateSet = false;
     for (const name of names) {
       const material = this.materials[name]!;
+      if (!list.some(cell => cell.byMaterial.has(material))) continue;
       const program = material.program(ctx.pass);
       if (!program) continue;
       let used = false;
@@ -1381,12 +1395,13 @@ export class StreamedWorld implements Layer {
         }
       };
       for (const g of list) {
+        const group = g.byMaterial.get(material);
+        if (!group) continue;
         const ox = g.origin[0] - this.origin[0];
         const oy = g.origin[1] - this.origin[1];
         const oz = g.origin[2] - this.origin[2];
         const blend = morph ? morph.range(g.cell.level) : null;
-        for (const m of g.meshes) {
-          if (m.material !== material) continue;
+        for (const m of group.meshes) {
           begin();
           program.vec3('u_cellOffset', ox, oy, oz);
           program.float('u_cellLevel', g.cell.level);
@@ -1399,8 +1414,7 @@ export class StreamedWorld implements Layer {
           }
         }
         let dist = -1;
-        for (const b of g.batches) {
-          if (b.material !== material) continue;
+        for (const b of group.batches) {
           if (dist < 0) dist = distanceToBox(this.eye, this.box(g));
           const lod = this.distances.get(b.archetype)!.findIndex(limit => dist <= limit);
           if (lod < 0) continue;
@@ -1489,6 +1503,8 @@ export class StreamedWorld implements Layer {
         if (takes.band) program.vec3('u_whFadeEye', eye[0], eye[1], eye[2]);
       };
       const drawCell = (g: GpuCell, leaving: boolean): void => {
+        const group = g.byMaterial.get(material);
+        if (!group) return;
         // A cell going out keeps only what can fade.
         if (leaving && !takes.fade) return;
         // With two materials: whether the whole cell fades (coming in or going out), and whether a batch fades (the
@@ -1531,8 +1547,7 @@ export class StreamedWorld implements Layer {
           if (leaving && ctx.pass === 'color') this.fadeFrame.outgoingDraws++;
           if (pick === 'fading' && ctx.pass === 'color') this.fadeFrame.fadingDraws++;
         };
-        for (const m of g.meshes) {
-          if (m.material !== material) continue;
+        for (const m of group.meshes) {
           if (pick !== 'all' && cellFades !== (pick === 'fading')) continue;
           begin();
           cellUniforms();
@@ -1541,8 +1556,7 @@ export class StreamedWorld implements Layer {
         }
         let near = -1;
         let far = -1;
-        for (const b of g.batches) {
-          if (b.material !== material) continue;
+        for (const b of group.batches) {
           if (pick !== 'all' && batchFades(b.archetype) !== (pick === 'fading')) continue;
           if (bandForms) {
             if (near < 0) {
@@ -1585,6 +1599,8 @@ export class StreamedWorld implements Layer {
     };
     for (const name of names) {
       const material = this.materials[name]!;
+      const usesMaterial = (cell: GpuCell) => cell.byMaterial.has(material);
+      if (!list.some(usesMaterial) && !out.some(usesMaterial)) continue;
       const program = material.program(ctx.pass);
       if (!program) continue;
       const second = this.fadingMaterials?.[name];

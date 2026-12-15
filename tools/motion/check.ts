@@ -89,6 +89,30 @@ function poseDiff(a: Pose, b: Pose): number {
 
 const BLEND: Scenario[] = [
   {
+    name: 'euler-hinges-and-order',
+    run() {
+      const pose = new Pose(chain3());
+      const orders = ['xyz','xzy','yxz','yzx','zxy','zyx'] as const;
+      for (const order of orders) {
+        for (let axis = 0; axis < 3; axis++) {
+          for (const angle of [-0, 0, -.7, .35, 4]) {
+            const angles = [0, 0, 0];
+            angles[axis] = angle;
+            setBoneEuler(pose, 1, angles[0]!, angles[1]!, angles[2]!, order);
+            const expected = new Float32Array([0, 0, 0, Math.cos(angle / 2)]);
+            expected[axis] = Math.sin(angle / 2) + 0;
+            if (!expected.every((v,i) => Object.is(v,pose.rot[4+i]))) return {ok:false,detail:`${order} hinge ${axis} at ${angle}`};
+          }
+        }
+        setBoneEuler(pose, 1, Math.PI/2, Math.PI/2, 0, order);
+        const sign = order.indexOf('x') < order.indexOf('y') ? 1 : -1;
+        if (![.5, .5, sign*.5, .5].every((v,i) => Math.abs(v-pose.rot[4+i]!) < 1e-6))
+          return {ok:false,detail:`quarter turns in ${order}`};
+      }
+      return {ok:true,detail:'three hinge axes and two ordered quarter turns in all six orders'};
+    },
+  },
+  {
     name: 'blend-mask',
     run() {
       const sk = chain3();

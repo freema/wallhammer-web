@@ -115,6 +115,10 @@ The memory budget (`memoryBudgetBytes`) counts the CPU and GPU bytes of the cell
 
 A step plans only when something it reads changed (`StreamingConfig.replan`, default `'changed'`). It skips the plan, and returns no work, when all of these hold: the last step that planned changed nothing (no record made or dropped, no change of want or level, no action); the tickets equal those of that step, compared by value; no call since changed a cell (`complete`, `fail`, `resident`, `swapped`, `refresh`, `clearFailures`, `dropResident`, `invalidate`); `gpuReserveBytes` is the same; no retry falls due; and `eligible` is either unset or its owner calls `invalidate()` when one of its answers may change (`manager.eligibleSignals = true`; `StreamedWorld` does). What a skipped step would have decided is what the last step decided, so its results, the request log and every counter are those of a step that plans. `counters()` and `refreshes()` are kept until a cell changes.
 
+- Set `manager.preferRootChildren` to a callback returning the keys of wanted first-level children
+  to request first during a covered transition. Its arguments are the split keys and the wanted map.
+  Return null for normal order. Missing cover, refreshes, eligibility, upload order and slot limits
+  retain their precedence. Call `manager.invalidate()` when external conditions affecting the hint change.
 - `manager.invalidate()`: the next step plans. Call it after a change of the config, or of what `eligible` answers.
 - `manager.planPasses()`: `{ planned, skipped }` since the manager was made.
 - `replan: 'always'` plans every step, as before; for comparisons.
@@ -167,6 +171,59 @@ const manager = new StreamingManager(config);
 const tickets = viewerTickets({ eye: [0, 300, 0], altitude: 300, forward: [0, 0, -1], pixelsPerRadian: pixelsPerRadian(1440, fovY) });
 const actions = manager.update(tickets);
 ```
+
+## Registering a procedural shape
+
+Use `engine.world.register` for a shared, synchronous pair of meshes. Keep using a hand-authored
+`StreamArchetype` for other level counts or explicit distance chains. The registry belongs to one
+engine, including a headless engine. A second registration with the same id throws.
+
+```ts
+import type { MeshData } from 'wallhammer-web/base';
+import type { Engine, StreamedWorldOptions } from 'wallhammer-web/runtime';
+import { pixelsPerRadian } from 'wallhammer-web/core';
+
+declare const engine: Engine;
+declare function generateOak(seed: number, detail: 0 | 1): MeshData;
+
+engine.world.register({
+  id: 'oak-tree',
+  generate: (seed, detail) => generateOak(seed, detail),
+  bounds: { radius: 8, height: 24 },
+  preserveSilhouette: true,
+  importance: 0.8,
+});
+const tree = engine.world.archetype('oak-tree', { seed: 7, material: 'prop', detailPixels: 32 });
+const instanceOptions: Pick<StreamedWorldOptions, 'archetypes' | 'instanceProjection'> = {
+  archetypes: { tree },
+  instanceProjection: () => pixelsPerRadian(engine.canvas.height, 50 * Math.PI / 180),
+};
+```
+
+Spread `instanceOptions` into the existing `new StreamedWorld({ ... })` options. Here the camera has a
+50 degree vertical field of view. Supply the live angle if it changes. The stream needs a material
+called `prop` that reads both mesh layouts and the provider's instance records. The cell provider
+still chooses positions, transforms, stable IDs, collision data and cell bounds. Its batches use the
+key `tree`. The recipe id `oak-tree` is local to the registry, so existing cell files need no edits.
+
+- **Seed and variants.** Call `archetype` once per shared shape. It calls the generator twice with the
+  same application seed, first for fine (0), then coarse (1). Both must return nonempty meshes.
+  Each call generates both meshes again. Reuse the result across frames. To vary the geometry,
+  bind another seed to a different batch key.
+- **Size and importance.** Register a stable envelope in metres covering both variants after scaling.
+  The registry snapshots the larger of diameter and height and multiplies it by `importance` (default 1).
+  This weights projected size only. It has no effect on job priority or residency. At 1,000 pixels per
+  radian the example's split is 24 × 0.8 × 1,000 / 32 = 600 m. The existing stream scales that distance
+  with projection and selects by cell, so this is an estimate for a batch. Registration does not expand
+  cell bounds or measure the mesh. Without a projection callback the reference distances stay fixed.
+- **Silhouette.** With `preserveSilhouette: true`, the last level has no distance cutoff while its
+  cell is resident and its batch is drawn. The generator supplies the outline. Culling and eviction
+  still apply. Combining this option with a finite cutoff throws.
+  Otherwise provide a finite `maxDistance` in metres beyond the reference split. For independently
+  arriving groups use the readiness check in [Projected instance levels](#projected-instance-levels).
+
+Try `/endless/#seed=7&x=10000000&dist=110&fade=1&oak=1` in the examples server. Switch **Oak detail**
+between Auto, LOD 0 and LOD 1. The seed and camera stay fixed while the submitted levels change.
 
 ## Projected instance levels
 
@@ -790,7 +847,9 @@ The mesh is drawn by any material of a height field mesh passed through `packedM
 
 ## A cache in the browser's storage
 
-`CachedCellProvider` (module `world`) stands in front of another provider and keeps every finished cell as bytes of the cell format. A cell asked for a second time, in this visit or a later one, is decoded from the store instead of being built. The store is a port (`CellStore`: `get` and `put`); in a browser it is `openByteStore` of `platform`, which keeps byte arrays in IndexedDB.
+`CachedCellProvider` (module `world`) stands in front of another provider and stores finished cells as bytes of the cell format. A cell asked for a second time, in this visit or a later one, is decoded from the store instead of being built. The store is a port (`CellStore`: `get` and `put`); in a browser it is `openByteStore` of `platform`, which keeps byte arrays in IndexedDB.
+
+For mutable worlds pass the same `CellEdits` callback to the worker provider and as the fourth argument of `new CachedCellProvider(workers, store, version, edits)`. A nonempty edit bypasses the base cache, including when it appears during a read. Removing the edit makes the original entry usable again. Call `world.refresh(changedCells)` when editing to invalidate work already in flight and replace resident meshes. Keep blocking generators outside this asynchronous wrapper so their work stays inside the frame budget.
 
 The third argument is a version: a text that names everything the cells depend on (a fingerprint of the data, the generator's version, the world seed). It is the prefix of every key, so cells made from other data are never read, and `keepOnly(prefix)` deletes what older versions left behind.
 

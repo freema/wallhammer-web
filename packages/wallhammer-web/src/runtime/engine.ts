@@ -10,6 +10,7 @@
 // `HeadlessEngine` is the same object without canvas and GPU: it steps the simulation and the environment clocks,
 // for tests and tools in plain Node. The simulation never reads anything the image side owns.
 
+import { WorldRegistry } from './world-registry.ts';
 import type { RGB } from '../base/math.ts';
 import type { View } from '../base/view.ts';
 import type { EnvSlot } from '../base/env-slot.ts';
@@ -115,6 +116,7 @@ export interface EngineOptions<V extends EngineView> extends HeadlessEngineOptio
 }
 
 export class HeadlessEngine {
+  readonly world = new WorldRegistry();
   readonly sim: Simulation;
   readonly env: Environment;
   private readonly inputs: (() => void)[] = [];

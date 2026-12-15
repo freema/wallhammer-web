@@ -17,6 +17,15 @@ A 3D engine for the browser where the whole world is written in code: no model f
 
 Wallhammer Web draws with plain WebGL2 and no graphics library, and it loads no images: every mesh and texture comes from code, from generators that are pure functions of their input and a seed, so the same seed always gives the same world. Its simulation runs on integer ticks and millimetres, so the same commands give the same state hash on every machine. World streaming takes a scene from one house up to a solar system, where the camera flies from orbit to a few metres above a surface in one shot, without a loading screen. It is written in strict TypeScript, and its only runtime dependency is `earcut`.
 
+## Try a procedural oak from source
+
+Run `docker compose up -d` and open [Registered oak](http://localhost:5281/endless/#seed=7&x=10000000&dist=110&fade=1&oak=1).
+Switch **Oak detail** between Auto, LOD 0 and LOD 1 at the same camera position.
+[Endless](examples/endless/src/main.ts) registers [two seeded meshes](examples/endless/src/shapes.ts)
+with `engine.world.register` and binds them to its existing tree batches.
+See [Registering a procedural shape](packages/wallhammer-web/docs/streaming.md#registering-a-procedural-shape)
+for the TypeScript example. This API is available in this source checkout.
+
 ## Install
 
 ```sh

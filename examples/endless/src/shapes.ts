@@ -59,6 +59,30 @@ function cap(b: Builder, r: P[], apex: P, inward: P): void {
   for (let k = 0; k < r.length; k++) b.tri(r[k]!, r[(k + 1) % r.length]!, apex, inward);
 }
 
+/** The same broad crown at both levels. Every other fine spoke is a coarse spoke. */
+export function generateOak(seed: number, detail: 0 | 1): MeshData {
+  const b = new Builder();
+  const fine = detail === 0;
+  const n = fine ? 12 : 6;
+  const reach = (k: number) => 0.84 + 0.16 * unit(hashInts(seed, 0x6f616b, fine ? k : 2 * k));
+  const trunk = fine ? 7 : 4;
+  band(b, ring(trunk, 0.095, 0), ring(trunk, 0.065, 0.48));
+  const skirt = ring(n, 0.66, 0.39, 0, reach);
+  const crown = ring(n, 0.94, 0.63, 0, reach);
+  cap(b, skirt, [0, 0.32, 0], [0, 0.6, 0]);
+  band(b, skirt, crown);
+  const top = ring(n, 0.68, 0.89, 0, reach);
+  if (fine) {
+    const shoulder = ring(n, 0.87, 0.79, 0, reach);
+    band(b, crown, shoulder);
+    band(b, shoulder, top);
+  } else {
+    band(b, crown, top);
+  }
+  cap(b, top, [0, 1, 0], [0, 0.63, 0]);
+  return b.mesh();
+}
+
 /** Conifer: trunk and two (fine) or one (coarse) cone. */
 export function treeMesh(fine: boolean): MeshData {
   const b = new Builder();

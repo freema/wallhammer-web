@@ -11,6 +11,8 @@ export { SKY_FS, SKY_VS, SkyLayer } from './sky.ts';
 export { ATMOSPHERE_FS, ATMOSPHERE_SKY_TABLE, ATMOSPHERE_TABLE_FS, AtmosphereLayer } from './atmosphere.ts';
 export { Engine, HeadlessEngine, createEngine, createHeadlessEngine } from './engine.ts';
 export type { EngineOptions, EngineView, HeadlessEngineOptions } from './engine.ts';
+export { WorldRegistry } from './world-registry.ts';
+export type { WorldRegistration, WorldArchetypeOptions } from './world-registry.ts';
 export { StreamedWorld, materialDrawOrder, preloadTickets, viewTickets, viewerTickets } from './streaming.ts';
 export { WorkerCellProvider, serveCellGenerator } from './worker-cells.ts';
 export type { CellJobMessage } from './worker-cells.ts';

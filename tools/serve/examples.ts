@@ -58,7 +58,7 @@ export function indexPage(): string {
     .map((e) => {
       const more = e.pages.map((p) => ` · <a href="${e.name}/${esc(p)}">${esc(p)}</a>`).join('');
       const demo = e.name === 'system' ? ' · <a href="system/?arrival=1">Meadow · Fade / Hard cut</a>'
-        : e.name === 'endless' ? ' · <a href="endless/#seed=7&amp;x=10000000&amp;dist=110&amp;fade=1">Trees · Auto / LOD 0 / LOD 1</a>' : '';
+        : e.name === 'endless' ? ' · <a href="endless/#seed=7&amp;x=10000000&amp;dist=110&amp;fade=1">Trees · Auto / LOD 0 / LOD 1</a> · <a href="endless/#seed=7&amp;x=10000000&amp;dist=110&amp;fade=1&amp;oak=1">Registered oak</a>' : '';
       return `<li><a href="${e.name}/"><b>${esc(e.name)}</b></a> <span>${esc(e.title)}</span>${more}${demo}<p>${esc(e.description)}</p></li>`;
     })
     .join('\n');

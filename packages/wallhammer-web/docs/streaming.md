@@ -168,6 +168,57 @@ const tickets = viewerTickets({ eye: [0, 300, 0], altitude: 300, forward: [0, 0,
 const actions = manager.update(tickets);
 ```
 
+## Registering a procedural shape
+
+Use `engine.world.register` for a shared, synchronous pair of meshes. Keep using a hand-authored
+`StreamArchetype` for other level counts or explicit distance chains. The registry belongs to one
+engine, including a headless engine. A second registration with the same id throws.
+
+```ts
+import type { MeshData } from 'wallhammer-web/base';
+import type { Engine, StreamedWorldOptions } from 'wallhammer-web/runtime';
+import { pixelsPerRadian } from 'wallhammer-web/core';
+
+declare const engine: Engine;
+declare function generateOak(seed: number, detail: 0 | 1): MeshData;
+
+engine.world.register({
+  id: 'oak-tree',
+  generate: (seed, detail) => generateOak(seed, detail),
+  bounds: { radius: 8, height: 24 },
+  preserveSilhouette: true,
+  importance: 0.8,
+});
+const tree = engine.world.archetype('oak-tree', { seed: 7, material: 'prop', detailPixels: 32 });
+const instanceOptions: Pick<StreamedWorldOptions, 'archetypes' | 'instanceProjection'> = {
+  archetypes: { tree },
+  instanceProjection: () => pixelsPerRadian(engine.canvas.height, 50 * Math.PI / 180),
+};
+```
+
+Spread `instanceOptions` into the existing `new StreamedWorld({ ... })` options. Here the camera has a
+50 degree vertical field of view. Supply the live angle if it changes. The stream needs a material
+called `prop` that reads both mesh layouts and the provider's instance records. The cell provider
+still chooses positions, transforms, stable IDs, collision data and cell bounds. Its batches use the
+key `tree`. The recipe id `oak-tree` is local to the registry, so existing cell files need no edits.
+
+- **Seed and variants.** Call `archetype` once per shared shape. It calls the generator twice with the
+  same application seed, first for fine (0), then coarse (1). Both must return nonempty meshes.
+  To vary the geometry, bind another seed to a different batch key. No mesh is generated per frame.
+- **Size and importance.** Register a stable envelope in metres covering both variants after scaling.
+  The registry snapshots the larger of diameter and height and multiplies it by `importance` (default 1).
+  This weights projected size only. It has no effect on job priority or residency. At 1,000 pixels per
+  radian the example's split is 24 × 0.8 × 1,000 / 32 = 600 m. The existing stream scales that distance
+  with projection and selects by cell, so this is an estimate for a batch. Registration does not expand
+  cell bounds or measure the mesh. Without a projection callback the reference distances stay fixed.
+- **Silhouette.** With `preserveSilhouette: true`, the last level has no distance cutoff while its
+  batch is drawn. The author supplies its outline. Culling, missing cells and eviction still apply.
+  Otherwise provide a finite `maxDistance` in metres beyond the reference split. For independently
+  arriving groups use the readiness check in [Projected instance levels](#projected-instance-levels).
+
+Try `/endless/#seed=7&x=10000000&dist=110&fade=1&oak=1` in the examples server. Switch **Oak detail**
+between Auto, LOD 0 and LOD 1. The seed and camera stay fixed while the submitted levels change.
+
 ## Projected instance levels
 
 In Endless, **Tree detail** opens in Auto. Select LOD 0 or LOD 1 to inspect one tree mesh across

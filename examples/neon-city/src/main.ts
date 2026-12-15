@@ -29,7 +29,7 @@ import type { WorldPos } from 'wallhammer-web/gen-core';
 import { FreeRig } from 'wallhammer-web/camera';
 import { atmosphereFor } from 'wallhammer-web/env';
 import { bindFreeInput, workersAvailable } from 'wallhammer-web/platform';
-import { DEFAULT_STREAMING, GeneratorCellProvider, pixelsPerRadian } from 'wallhammer-web/world';
+import { DEFAULT_STREAMING, GeneratorCellProvider, streamingProjectionScale } from 'wallhammer-web/world';
 import type { CellProvider, StreamingConfig } from 'wallhammer-web/world';
 import { MeshLayer, PointLightSet } from 'wallhammer-web/render';
 import type { PointLight } from 'wallhammer-web/render';
@@ -524,7 +524,7 @@ engine.canvas.addEventListener('wheel', (e) => {
 let scripted = false;
 function ticketPixels(): number {
   const se = config.screenError!;
-  return Math.max(pixelsPerRadian(engine.canvas.clientHeight || engine.canvas.height, (FOV_DEG * Math.PI) / 180), (MIN_SPLIT_EDGES * se.maxErrorPx) / se.errorPerEdge);
+  return streamingProjectionScale(engine.canvas.clientHeight || engine.canvas.height, (FOV_DEG * Math.PI) / 180, MIN_SPLIT_EDGES, se.maxErrorPx, se.errorPerEdge);
 }
 renderer.beforeFrame.unshift(() => {
   const now = performance.now();

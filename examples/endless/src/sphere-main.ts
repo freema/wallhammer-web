@@ -25,7 +25,7 @@ import { FreeRig } from 'wallhammer-web/camera';
 import { atmosphereFor, sphereSunDirection } from 'wallhammer-web/env';
 import type { Material } from 'wallhammer-web/render';
 import { bindFreeInput, workersAvailable } from 'wallhammer-web/platform';
-import { DEFAULT_STREAMING, GeneratorCellProvider, pixelsPerRadian } from 'wallhammer-web/world';
+import { DEFAULT_STREAMING, GeneratorCellProvider, streamingProjectionScale } from 'wallhammer-web/world';
 import type { CellProvider, StreamingConfig } from 'wallhammer-web/world';
 import { StreamedWorld, WorkerCellProvider, createEngine, viewerTickets } from 'wallhammer-web/runtime';
 import { pillarMesh, treeMesh } from './shapes.ts';
@@ -150,7 +150,7 @@ let scripted = false;
 /** Pixels one radian covers, never less than what splits a cell at `MIN_SPLIT_EDGES` edges (the blend needs the room). */
 function ticketPixels(): number {
   const se = config.screenError!;
-  return Math.max(pixelsPerRadian(engine.canvas.clientHeight || engine.canvas.height, FOV_DEG * DEG), (MIN_SPLIT_EDGES * se.maxErrorPx) / se.errorPerEdge);
+  return streamingProjectionScale(engine.canvas.clientHeight || engine.canvas.height, FOV_DEG * DEG, MIN_SPLIT_EDGES, se.maxErrorPx, se.errorPerEdge);
 }
 // Before the streaming step: move, then hand the camera to the world. The rig's position is in world metres and its
 // `origin` follows the render origin.

@@ -30,7 +30,7 @@
 
 import { cellKey, filterGridQuads } from 'wallhammer-web/gen-core';
 import type { CellContent, CellId, CellMesh } from 'wallhammer-web/gen-core';
-import { decodeCell, encodeCell, pixelsPerRadian } from 'wallhammer-web/world';
+import { decodeCell, encodeCell, streamingProjectionScale } from 'wallhammer-web/world';
 import { DEFAULT_FLIGHT, flightDuration, flightPose, wholeSphereHeight } from '../src/flight.ts';
 import { checkFlight } from '../src/flight-check.ts';
 import { planMovie } from '../src/movie.ts';
@@ -193,7 +193,7 @@ const gpuBytesOf = (c: CellContent): number => {
   for (const i of c.instances) b += i.data.data.byteLength;
   return b;
 };
-const px = Math.max(pixelsPerRadian(viewH, (FOV_DEG * Math.PI) / 180), (MIN_SPLIT_EDGES * SELECTION.maxErrorPx) / SELECTION.errorPerEdge);
+const px = streamingProjectionScale(viewH, (FOV_DEG * Math.PI) / 180, MIN_SPLIT_EDGES, SELECTION.maxErrorPx, SELECTION.errorPerEdge);
 const t0 = performance.now();
 let generated = 0;
 try {

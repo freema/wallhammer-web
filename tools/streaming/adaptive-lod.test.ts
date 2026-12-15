@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { AdaptiveLod, selectLodCover } from '../../packages/wallhammer-web/src/core/adaptive-lod.ts';
+
+import { streamingProjectionScale } from '../../packages/wallhammer-web/src/world/streaming-projection.ts';
+
+assert.equal(streamingProjectionScale(100, Math.PI / 2, 20, 4, 0.25), 320);
+assert.ok(Math.abs(streamingProjectionScale(1000, Math.PI / 2, 20, 4, 0.25) - 500) < 1e-8);
+const group = new AdaptiveLod(100, 80);
+const view = (height: number, ready: boolean, fov = Math.PI / 2) => group.update(1, 10, height, fov, ready);
+assert.equal(view(900, true), false);
+assert.equal(view(1100, false), false);
+assert.equal(group.wantsDetail, true);
+assert.equal(view(1100, true), true);
+assert.equal(view(900, true), true);
+assert.equal(view(900, false), false);
+assert.equal(view(900, true), true);
+assert.equal(view(700, true), false);
+assert.equal(view(700, true, Math.PI / 4), true);
+assert.equal(view(700, false), false);
+assert.equal(group.wantsDetail, false);
+assert.equal(selectLodCover(false, false, true), 'children');
+assert.equal(selectLodCover(true, false, false), 'missing');
+assert.equal(selectLodCover(true, true, false), 'parent');
+assert.throws(() => new AdaptiveLod(8, 10), RangeError);
+// A stationary group gains a final child, reverses and loses a child again.
+const ready = [true, true, false, true];
+const grove = new AdaptiveLod(100, 80);
+const drawFine = (height: number) => grove.update(1, 10, height, Math.PI / 2, ready.every(Boolean));
+assert.equal(drawFine(1100), false);
+assert.equal(grove.wantsDetail, true);
+ready[2] = true;
+assert.equal(drawFine(1100), true);
+assert.equal(drawFine(900), true);
+ready[3] = false;
+assert.equal(drawFine(900), false);
+assert.equal(drawFine(700), false);
+ready[3] = true;
+assert.equal(drawFine(900), false);
+assert.equal(selectLodCover(false, true, true), 'parent');
+assert.equal(selectLodCover(true, false, true), 'children');
+console.log('adaptive LOD: projection, hysteresis, readiness, eviction and reverse cover passed');

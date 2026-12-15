@@ -36,3 +36,4 @@ export type { SolidCellListener, SolidHit, SolidIndexOptions } from './solid-ind
 export { SolidFeed } from './solid-feed.ts';
 export { attachFromWalker, releaseToWalker } from './seat-walker.ts';
 export type { SolidFeedOptions } from './solid-feed.ts';
+export { streamingProjectionScale } from './streaming-projection.ts';

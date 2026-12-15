@@ -43,7 +43,7 @@ import { WorkerPool, bindFreeInput, workersAvailable } from 'wallhammer-web/plat
 import type { Material, SceneBounds } from 'wallhammer-web/render';
 import { CloudShellLayer, StreamedWorld, createEngine, viewerTickets } from 'wallhammer-web/runtime';
 import type { StreamArchetype } from 'wallhammer-web/runtime';
-import { DEFAULT_STREAMING, GeneratorCellProvider, decodeCell, pixelsPerRadian } from 'wallhammer-web/world';
+import { DEFAULT_STREAMING, GeneratorCellProvider, decodeCell, streamingProjectionScale } from 'wallhammer-web/world';
 import type { CellProvider, CellResult, SphereWorld, StreamingConfig, Ticket } from 'wallhammer-web/world';
 import { CLOCK_HZ, SUN, SURFACES, bodyDefs } from './bodies.ts';
 import type { SurfaceSpec } from './bodies.ts';
@@ -1042,7 +1042,7 @@ let covered = false;
 
 /** Pixels one radian covers, never less than what splits a cell at `MIN_SPLIT_EDGES` edges (the blend needs the room). */
 function ticketPixels(): number {
-  return Math.max(pixelsPerRadian(engine.canvas.clientHeight || engine.canvas.height, FOV_DEG * DEG), (MIN_SPLIT_EDGES * maxErrorPx) / SELECTION.errorPerEdge);
+  return streamingProjectionScale(engine.canvas.clientHeight || engine.canvas.height, FOV_DEG * DEG, MIN_SPLIT_EDGES, maxErrorPx, SELECTION.errorPerEdge);
 }
 
 /**

@@ -19,3 +19,4 @@ export type { DitherSide } from './dither-fade.ts';
 export { MEDIUM_GLSL, mediumClearDistance, mediumFresnel, mediumPath, mediumThrough } from './medium.ts';
 export { CONTACT_TRAIL_FADE_FROM, CONTACT_TRAIL_FLOATS, CONTACT_TRAIL_GLSL, ContactStreaks, ContactTrail, contactTrailFade } from './contact-trail.ts';
 export type { ContactMark, ContactStreakOptions } from './contact-trail.ts';
+export { AdaptiveLod, pixelsPerRadian, selectLodCover } from './adaptive-lod.ts';

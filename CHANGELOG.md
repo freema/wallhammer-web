@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.10.0
+
+### Added
+
+- **Projected detail** for streamed instances. Set a reference projection on each participating archetype and supply the live projection to `StreamedWorld`. Interior levels, blend bands and shadows follow the camera while the last level keeps its reach. `setInstanceLod` and `onDrawLevel` support inspecting the actual meshes in Endless.
+- **Group cover** in `core`. `AdaptiveLod` combines projected diameter, hysteresis and readiness. `selectLodCover` shares the quadtree's fallback rule. `streamingProjectionScale` in `world` applies a minimum terrain split distance.
+- **Independent vegetation arrival** in `NearDetailStream`. A positive `arrivalFadeS` grows each incoming square without suppressing its neighbours. Zero and omitted durations keep the original layout. Compare Fade and Hard cut in the System meadow.
+
 ## 0.9.6
 
 ### Added

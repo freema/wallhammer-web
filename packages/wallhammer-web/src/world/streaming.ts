@@ -36,6 +36,8 @@
 //   content never goes onto the GPU again: a refreshing cell that leaves the GPU first is forgotten. Without a call
 //   of `refresh` nothing here behaves differently.
 
+import { selectLodCover } from '../core/adaptive-lod.ts';
+export { pixelsPerRadian } from '../core/adaptive-lod.ts';
 import type { CellId, WorldPos, WorldShape } from '../gen-core/cell.ts';
 import { cellKey, compareCells } from '../gen-core/cell.ts';
 import { inTicketOrder, ticketsHold, ticketsSnapshot } from './plan-skip.ts';
@@ -99,11 +101,6 @@ export interface ScreenErrorConfig {
    * whole (the split distance shrinks in steps of 2^¼) until it fits; it comes back when there is room again.
    */
   maxCells?: number;
-}
-
-/** Pixels that one radian covers at the middle of a perspective view: `viewportHeightPx / (2 · tan(fovY / 2))`. */
-export function pixelsPerRadian(viewportHeightPx: number, fovYRad: number): number {
-  return viewportHeightPx / (2 * Math.tan(fovYRad / 2));
 }
 
 export interface StreamingConfig {
@@ -1314,10 +1311,9 @@ export class StreamingManager {
     const visit = (c: CellId): void => {
       const kids = c.level < this.config.leafLevel ? this.config.shape.children(c) : [];
       const kidsReady = kids.length > 0 && kids.every(resident);
-      if (plan.split.has(cellKey(c)) && kidsReady) for (const k of kids) visit(k);
-      else if (resident(c)) out.push(c);
-      // Only after a jump: the cell itself is missing but finer cells from before still cover it.
-      else if (kidsReady) for (const k of kids) visit(k);
+      const cover = selectLodCover(plan.split.has(cellKey(c)), resident(c), kidsReady);
+      if (cover === 'children') for (const k of kids) visit(k);
+      else if (cover === 'parent') out.push(c);
       else holes++;
     };
     for (const r of plan.roots) visit(r);

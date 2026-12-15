@@ -185,6 +185,13 @@ Call `world.setInstanceLod(name, index)` to inspect a zero-based level, then pas
 Auto. An archetype's optional `onDrawLevel` reports each submitted colour batch. Keep this callback
 small, since it runs in the draw loop.
 
+For an independently generated group, keep one `AdaptiveLod` from `wallhammer-web/core` per identity.
+Pass the group's radius, distance, viewport height, vertical field of view in radians and readiness
+of the complete replacement to `update`. Schedule missing work when `wantsDetail` is true. Draw the
+resident parent until `update` returns true and keep it available for eviction or reversal. The cell
+quadtree uses the same `selectLodCover` rule, including the fallback to complete children while a
+parent is missing.
+
 ## Blending between levels
 
 Off by default. Without it a level-of-detail change is a visible jump and only the skirt hides the cracks. The blend has three parts:

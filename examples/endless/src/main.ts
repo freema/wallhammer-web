@@ -49,7 +49,8 @@ import type { Material } from 'wallhammer-web/render';
 import { bindFreeInput, fetchBytes, trackHeldKeys, workersAvailable } from 'wallhammer-web/platform';
 import { cellId, cellKey, shapeHash } from 'wallhammer-web/gen-core';
 import type { CellContent, CellId } from 'wallhammer-web/gen-core';
-import { DEFAULT_STREAMING, FileCellProvider, GeneratorCellProvider, encodeCell, pixelsPerRadian } from 'wallhammer-web/world';
+import { pixelsPerRadian } from 'wallhammer-web/core';
+import { DEFAULT_STREAMING, FileCellProvider, GeneratorCellProvider, encodeCell, streamingProjectionScale } from 'wallhammer-web/world';
 import type { CellEdits, CellProvider, StreamingConfig, Ticket } from 'wallhammer-web/world';
 import { StreamedWorld, WorkerCellProvider, createEngine, heightPick, installEngineMarking, viewTickets } from 'wallhammer-web/runtime';
 import { CellStates, applyEventToAll, decodeCellStates, raycastParts } from 'wallhammer-web/sim/destruction';
@@ -186,7 +187,7 @@ const [terrain, prop] = (smooth ? [TERRAIN_MORPH_MATERIAL, PROP_MORPH_MATERIAL] 
 const screenTickets = (t: Ticket[]): Ticket[] => {
   const se = config.screenError;
   if (!smooth || !se) return t;
-  const px = Math.max(pixelsPerRadian(engine.canvas.clientHeight || engine.canvas.height, (50 * Math.PI) / 180), (SMOOTH_MIN_SPLIT_EDGES * se.maxErrorPx) / se.errorPerEdge);
+  const px = streamingProjectionScale(engine.canvas.clientHeight || engine.canvas.height, (50 * Math.PI) / 180, SMOOTH_MIN_SPLIT_EDGES, se.maxErrorPx, se.errorPerEdge);
   return t.map((k) => ({ ...k, pixelsPerRadian: px, ...(k.kind === 'predict' ? { preload: true } : {}) }));
 };
 // The placements count the uploads of their mesh by the renderer, before the world uploads anything.

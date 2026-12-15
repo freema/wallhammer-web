@@ -249,6 +249,17 @@ resident parent until `update` returns true and keep it available for eviction o
 quadtree uses the same `selectLodCover` rule, including the fallback to complete children while a
 parent is missing.
 
+For a fixed group of mesh layers use `new MeshLodGroup(proxy, children, lod)` from `wallhammer-web/render`.
+Add the layers to the renderer, keep the proxy resident and give every child the same visible passes as
+the proxy. The group takes over the child pass masks. Only the proxy keeps its shadow pass. In
+`renderer.beforeFrame`, call `group.update(radiusM, distanceM, view.height, fovYRad)` even when the
+camera is still. It switches all visible passes together once every child has a mesh and its programs
+have completed. A pending program may still fail its link check on first use. Set an evicted child's
+mesh to null before updating. The application owns upload scheduling and disposal. Use `lod.wantsDetail`
+to schedule work, `group.readyCount` for progress and `group.pendingPrograms` for the number of uploaded
+children still waiting on programs. Request another frame when work completes. The island towers in
+`examples/minimal-3d/src/towers.ts` exercise a held child, reversal and eviction.
+
 ## Blending between levels
 
 Off by default. Without it a level-of-detail change is a visible jump and only the skirt hides the cracks. The blend has three parts:

@@ -6,14 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
-## 0.12.1
-
-The first version of the 0.12 line on npm. The tag `v0.12.0` exists, but its release run was cancelled before the publish step, so 0.12.0 never reached the registry. The package is the one described under 0.12.0 below; only the version differs.
-
-### Repository
-
-- The release workflow no longer runs the shader check: on a runner's software renderer it took over 17 minutes and held the publish back. It is run locally before every release (`docker compose run --rm shaders --variants`); `checks.yml` keeps every other check.
-
 ## 0.12.0
 
 ### Added

@@ -1,6 +1,6 @@
 {
   "name": "wallhammer-web",
-  "version": "0.12.1",
+  "version": "0.12.0",
   "type": "module",
   "license": "MIT",
   "description": "Small general-purpose WebGL2 engine: plain WebGL2, layered modules, stateless randomness, all graphics from code.",

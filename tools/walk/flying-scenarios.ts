@@ -19,7 +19,7 @@ import type { Scenario } from './scenario.ts';
 
 const HZ = 60;
 /** The default setup's trim speed (the glide's settled speed). */
-const DEFAULT_TRIM = DEFAULT_FLYING_BODY.trimSpeed;
+const DEFAULT_TRIM = DEFAULT_FLYING_BODY.trimSpeedMps;
 
 function flat(): CollisionWorld {
   return new CollisionWorld({ heightAt: () => 0, baseMinY: 0, baseMaxY: 0 });
@@ -94,7 +94,7 @@ function t90(b: FlyingBody, from: number, to: number, i: number, at: { t: number
 }
 
 /** An assisted flight from the ground: a crawl, the leap, a climb, faster, a turn, slower, a descent to the ground. */
-function assistedScript(b: FlyingBody, a: FlightAssist): void {
+function assistedScript(a: FlightAssist): void {
   const it = intent();
   const go = (seconds: number, o: Partial<FlightAssistInput>, forward = 0, takeOff = false): void => {
     const inp = input(o);
@@ -127,7 +127,7 @@ export const FLYING_SCENARIOS: Scenario[] = [
       const grounded = b.grounded;
       let top = 0;
       run(b, 4, intent({ forward: 1, beat: 1, takeOff: true }), () => (top = Math.max(top, b.position[1]!)));
-      const ok = grounded && crawl > 1 && crawl <= b.setup.groundSpeed + 1e-9 && b.takeOffs === 1 && !b.grounded && top > 5 && b.speed > b.setup.stallSpeed;
+      const ok = grounded && crawl > 1 && crawl <= b.setup.groundSpeedMps + 1e-9 && b.takeOffs === 1 && !b.grounded && top > 5 && b.speed > b.setup.stallSpeedMps;
       return verdict(ok, `crawl ${f(crawl, 2)} m/s, take-offs ${b.takeOffs}, top ${f(top, 2)} m after 4 s of beats, speed ${f(b.speed, 2)} m/s`);
     },
   },
@@ -139,7 +139,7 @@ export const FLYING_SCENARIOS: Scenario[] = [
       const v = b.velocity;
       const along = Math.hypot(v[0]!, v[2]!);
       const ratio = along / -v[1]!;
-      const ok = Math.abs(ratio / b.setup.glideRatio - 1) < 0.2 && Math.abs(b.speed / b.setup.trimSpeed - 1) < 0.2 && !b.stalled;
+      const ok = Math.abs(ratio / b.setup.glideRatio - 1) < 0.2 && Math.abs(b.speed / b.setup.trimSpeedMps - 1) < 0.2 && !b.stalled;
       return verdict(ok, `level glide settles at ${f(b.speed, 2)} m/s, sinking ${f(-v[1]!, 2)} m/s: ratio ${f(ratio, 2)} against ${b.setup.glideRatio}`);
     },
   },
@@ -154,7 +154,7 @@ export const FLYING_SCENARIOS: Scenario[] = [
         fall = Math.min(fall, b.velocity[1]!);
       });
       run(b, 8, intent());
-      const recovered = !b.stalled && b.speed > b.setup.stallSpeed;
+      const recovered = !b.stalled && b.speed > b.setup.stallSpeedMps;
       return verdict(stalled && fall < -3 && recovered, `stalled ${stalled}, falling ${f(-fall, 2)} m/s, after 8 s ${f(b.speed, 2)} m/s and ${recovered ? 'flying' : 'still stalled'}`);
     },
   },
@@ -177,7 +177,7 @@ export const FLYING_SCENARIOS: Scenario[] = [
       const V = Math.hypot(b.velocity[0]!, b.velocity[2]!);
       const r = V / Math.abs(turned / T);
       const theory = (V * V) / (b.setup.gravity * Math.tan(b.bank));
-      const ok = turned < 0 && Math.abs(r / theory - 1) < 0.3 && Math.abs(b.bank - b.setup.maxBank) < 0.05;
+      const ok = turned < 0 && Math.abs(r / theory - 1) < 0.3 && Math.abs(b.bank - b.setup.maxBankRad) < 0.05;
       return verdict(ok, `bank ${f(b.bank, 3)} rad, radius ${f(r, 1)} m against ${f(theory, 1)} m of a level turn at ${f(V, 2)} m/s (right turns the heading down)`);
     },
   },
@@ -198,7 +198,7 @@ export const FLYING_SCENARIOS: Scenario[] = [
     run() {
       const w = flat();
       // A wall 40 m high across the way at z −40, 0.5 m thick.
-      w.addBox(0, -40, 20, 0.25, 0, 0, 40);
+      w.addBox({ x: 0, z: -40, halfX: 20, halfZ: 0.25, minY: 0, maxY: 40 });
       const b = launched(w, 3, 14);
       let far = 0;
       let low = Infinity;
@@ -224,7 +224,7 @@ export const FLYING_SCENARIOS: Scenario[] = [
     run() {
       const w = flat();
       // A flat roof 3 m up that is not standable ground: the body comes to rest on it, held by its hull.
-      w.addBox(0, -6, 4, 4, 0, 0, 3, { standable: false });
+      w.addBox({ x: 0, z: -6, halfX: 4, halfZ: 4, minY: 0, maxY: 3, standable: false });
       const b = new FlyingBody(w);
       b.teleport(0, 4.2, -6, 0);
       run(b, 3, intent());
@@ -272,7 +272,7 @@ export const FLYING_SCENARIOS: Scenario[] = [
   {
     name: 'flying-assist-hold',
     run() {
-      const { b, a } = assisted(a0().cruiseSpeed);
+      const { b, a } = assisted(a0().cruiseSpeedMps);
       const it = intent();
       let lo = Infinity, hi = 0, ylo = Infinity, yhi = -Infinity;
       fly(a, 20, input(), it, (i) => {
@@ -291,9 +291,9 @@ export const FLYING_SCENARIOS: Scenario[] = [
     name: 'flying-assist-speeds',
     run() {
       const d = a0();
-      const { b, a } = assisted(d.cruiseSpeed);
+      const { b, a } = assisted(d.cruiseSpeedMps);
       const it = intent();
-      const slow = a.safeSpeed, cruise = d.cruiseSpeed, fast = d.maxSpeed;
+      const slow = a.safeSpeed, cruise = d.cruiseSpeedMps, fast = d.maxSpeedMps;
       const parts: string[] = [];
       let ok = true, dev = 0;
       for (const to of [slow, fast, cruise, fast, slow]) {
@@ -321,25 +321,25 @@ export const FLYING_SCENARIOS: Scenario[] = [
       const parts: string[] = [];
       let ok = true;
       for (const c of [1, -1, 0.5]) {
-        const { b, a } = assisted(d.cruiseSpeed);
+        const { b, a } = assisted(d.cruiseSpeedMps);
         const it = intent();
         let vy = 0, n = 0, dv = 0;
         fly(a, 6, input({ climb: c }), it, (i) => {
-          dv = Math.max(dv, Math.abs(b.speed - d.cruiseSpeed));
+          dv = Math.max(dv, Math.abs(b.speed - d.cruiseSpeedMps));
           if (i >= 3 * HZ) (vy += b.velocity[1]!), n++;
         });
         vy /= n;
-        const want = c > 0 ? c * d.climbRate : c * d.descentRate;
+        const want = c > 0 ? c * d.climbRateMps : c * d.descentRateMps;
         ok &&= Math.abs(vy - want) < 0.15 && dv < 0.6;
         parts.push(`climb ${c}: ${f(vy, 2)} m/s against ${f(want, 2)}, speed within ${f(dv, 2)} m/s`);
       }
-      return verdict(ok, `at ${d.cruiseSpeed} m/s: ${parts.join('; ')}`);
+      return verdict(ok, `at ${d.cruiseSpeedMps} m/s: ${parts.join('; ')}`);
     },
   },
   {
     name: 'flying-assist-turn',
     run() {
-      const { b, a } = assisted(a0().cruiseSpeed);
+      const { b, a } = assisted(a0().cruiseSpeedMps);
       const it = intent();
       fly(a, 1, input(), it);
       let turned = 0, last = b.yaw, t = 0, dv = 0, dy = 0;
@@ -366,7 +366,7 @@ export const FLYING_SCENARIOS: Scenario[] = [
     name: 'flying-assist-no-stall',
     run() {
       // Asked to fly too slow and to climb, then to turn and climb at once: it never stalls.
-      const { b, a } = assisted(a0().cruiseSpeed);
+      const { b, a } = assisted(a0().cruiseSpeedMps);
       const it = intent();
       let low = Infinity, stalled = false;
       const watch = (): void => {
@@ -379,10 +379,10 @@ export const FLYING_SCENARIOS: Scenario[] = [
       const s = assisted(4);
       let back = -1;
       fly(s.a, 8, input(), it, (i) => {
-        if (back < 0 && s.b.speed >= s.a.safeSpeed - 0.5 * s.a.setup.stallMargin) back = (i + 1) / HZ;
+        if (back < 0 && s.b.speed >= s.a.safeSpeed - 0.5 * s.a.setup.stallMarginMps) back = (i + 1) / HZ;
       });
-      const ok = !stalled && low >= b.setup.stallSpeed && back > 0 && !s.b.stalled && s.b.speed > s.b.setup.stallSpeed;
-      return verdict(ok, `20 s of asking slower and up (and a turn): slowest ${f(low, 2)} m/s against a stall at ${b.setup.stallSpeed}, ${stalled ? 'stalled' : 'never stalled'}; from 4 m/s back over the guard in ${f(back, 2)} s, then ${f(s.b.speed, 2)} m/s`);
+      const ok = !stalled && low >= b.setup.stallSpeedMps && back > 0 && !s.b.stalled && s.b.speed > s.b.setup.stallSpeedMps;
+      return verdict(ok, `20 s of asking slower and up (and a turn): slowest ${f(low, 2)} m/s against a stall at ${b.setup.stallSpeedMps}, ${stalled ? 'stalled' : 'never stalled'}; from 4 m/s back over the guard in ${f(back, 2)} s, then ${f(s.b.speed, 2)} m/s`);
     },
   },
   {
@@ -401,7 +401,7 @@ export const FLYING_SCENARIOS: Scenario[] = [
         low = Math.min(low, lowestHull(b));
       }
       const ok = b.grounded && b.touchDowns === 1 && b.touchDownSpeed < 1.5 && low > -0.02;
-      return verdict(ok, `a descent from 12 m at 8 m/s: down after ${f(t, 1)} s at ${f(b.touchDownSpeed, 2)} m/s down (it eases to ${a.setup.landingSink}), hull lowest ${f(low, 3)} m`);
+      return verdict(ok, `a descent from 12 m at 8 m/s: down after ${f(t, 1)} s at ${f(b.touchDownSpeed, 2)} m/s down (it eases to ${a.setup.landingSinkMps}), hull lowest ${f(low, 3)} m`);
     },
   },
   {
@@ -409,8 +409,8 @@ export const FLYING_SCENARIOS: Scenario[] = [
     run() {
       // Flown at its cruise into a wall 40 m high, hands off: it stops beating against it and comes down at its foot.
       const w = flat();
-      w.addBox(0, -40.3, 8, 0.3, 0, 0, 40);
-      const b = launched(w, 10, a0().cruiseSpeed);
+      w.addBox({ x: 0, z: -40.3, halfX: 8, halfZ: 0.3, minY: 0, maxY: 40 });
+      const b = launched(w, 10, a0().cruiseSpeedMps);
       const a = new FlightAssist(b);
       a.reset();
       const it = intent();
@@ -433,7 +433,7 @@ export const FLYING_SCENARIOS: Scenario[] = [
         const b = new FlyingBody(flat());
         b.teleport(0, 0, 0, 0.3);
         const a = new FlightAssist(b);
-        assistedScript(b, a);
+        assistedScript(a);
         return { s: b.saveState(), w: a.wantedSpeed, h: a.holdY, b };
       });
       const r0 = runs[0]!, r1 = runs[1]!;

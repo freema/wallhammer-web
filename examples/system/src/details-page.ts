@@ -120,7 +120,7 @@ export function createDetails(o: { engine: Engine; pool: WorkerPool | null; pack
       const dir: Vec3 = [eye[0] / l, eye[1] / l, eye[2] / l];
       const height = l - R - planSurface(scope, dir[0] * R, dir[1] * R, dir[2] * R);
       const lift = 1 - smooth(200, DETAIL_OFF_M, height);
-      stream.frame({ eye, dir, heightM: height, timeS, lift, windDir: windAt(eye), windStrength: Math.min(1, HEARTH_WIND.speedMs / FULL_WIND_MS) });
+      stream.frame({ eye, dir, heightM: height, timeS, lift, windDir: windAt(eye), windStrength: Math.min(1, HEARTH_WIND.speedMps / FULL_WIND_MS) });
     },
     settled: () => stream.settled(),
     stats() {

@@ -6,9 +6,9 @@
 /** The blend of a streamed world (`StreamedWorldOptions.fade`). Every part is optional. */
 export interface StreamFadeOptions {
   /**
-   * Width of the band at every `maxDistance` of an archetype, in metres. Overrides `bandShare`. A form change is
+   * Width of the band at every `maxDistanceM` of an archetype, in metres. Overrides `bandShare`. A form change is
    * centred on its distance (the old form goes out and the new one comes in from `d − w/2` to `d + w/2`); the end of
-   * the last form lies before it (the form goes out from `d − w` to `d`, so nothing reaches beyond `maxDistance`).
+   * the last form lies before it (the form goes out from `d − w` to `d`, so nothing reaches beyond `maxDistanceM`).
    * Bands are narrowed where neighbouring distances leave no room. 0 switches every copy on its own at the distance.
    */
   bandM?: number;
@@ -85,8 +85,8 @@ function f32Below(v: number): number {
 }
 
 /**
- * The bands of a level-of-detail chain (`maxDistance` per form, ascending; `Infinity` for a form without an end).
- * Form k comes in over the band at `maxDistance[k − 1]` and goes out over the band at `maxDistance[k]`; the two forms
+ * The bands of a level-of-detail chain (`maxDistanceM` per form, ascending; `Infinity` for a form without an end).
+ * Form k comes in over the band at `maxDistanceM[k − 1]` and goes out over the band at `maxDistanceM[k]`; the two forms
  * that meet at a distance get the same numbers there.
  */
 export function formBands(maxDistances: readonly number[], o: { bandM: number | null; bandShare: number }): FormBand[] {

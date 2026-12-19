@@ -51,7 +51,7 @@ function rayMesh(p: SpherePatch, stride: number, dir: readonly [number, number, 
 
 /** The top triangle (index of its first index) the ray along `dir` meets, and where; t −1 and r NaN for none. */
 function rayHit(p: SpherePatch, stride: number, dir: readonly [number, number, number]): { t: number; r: number } {
-  const idx = p.mesh.indices;
+  const idx = p.mesh.indices!;
   for (let t = 0; t < Q * Q * 6; t += 3) {
     const A = position(p, stride, idx[t]!);
     const B = position(p, stride, idx[t + 1]!);
@@ -98,7 +98,7 @@ export const SPHERE_PATCH_CASES: [string, () => Result][] = [
     const b = spherePatchMesh({ ...o, split: 'fixed' });
     const c = spherePatchMesh({ ...o, extraAt });
     const d = spherePatchMesh({ ...o, extraAt, coarseExtra: 'blend' });
-    const ok = sameBytes(a.mesh.vertices, b.mesh.vertices) && sameBytes(a.mesh.indices, b.mesh.indices) && sameBytes(c.mesh.vertices, d.mesh.vertices) && sameBytes(c.mesh.indices, d.mesh.indices);
+    const ok = sameBytes(a.mesh.vertices as Uint8Array, b.mesh.vertices as Uint8Array) && sameBytes(a.mesh.indices!, b.mesh.indices!) && sameBytes(c.mesh.vertices as Uint8Array, d.mesh.vertices as Uint8Array) && sameBytes(c.mesh.indices!, d.mesh.indices!);
     return { ok, detail: `split 'fixed' and coarseExtra 'blend' given = left out: ${ok ? 'same bytes' : 'differ'}` };
   }],
   ['sphere-split-shorter-borders', () => {
@@ -120,9 +120,9 @@ export const SPHERE_PATCH_CASES: [string, () => Result][] = [
         if (border && !sameBytes(va.subarray(v * S, v * S + S), vb.subarray(v * S, v * S + S))) problems.push(`border vertex ${v} differs`);
       }
       // Skirt triangles: the same indices.
-      if (!sameBytes(fixed.mesh.indices.subarray(Q * Q * 6), short.mesh.indices.subarray(Q * Q * 6))) problems.push('skirt indices differ');
+      if (!sameBytes(fixed.mesh.indices!.subarray(Q * Q * 6), short.mesh.indices!.subarray(Q * Q * 6))) problems.push('skirt indices differ');
       // Each quad: cut along the diagonal of the rule; the two triangles hold the quad's four corners.
-      const ib = short.mesh.indices;
+      const ib = short.mesh.indices!;
       for (let jq = 0; jq < Q; jq++) {
         for (let iq = 0; iq < Q; iq++) {
           const t = (jq * Q + iq) * 6;
@@ -155,7 +155,7 @@ export const SPHERE_PATCH_CASES: [string, () => Result][] = [
         }
         return out;
       };
-      const ea = edges(fixed.mesh.indices);
+      const ea = edges(fixed.mesh.indices!);
       const eb = edges(ib);
       borderEdges += eb.size;
       if (ea.size !== 4 * Q || eb.size !== 4 * Q || [...ea].some((e) => !eb.has(e))) problems.push(`border edges: fixed ${ea.size}, shorter ${eb.size}, want ${4 * Q} each and the same`);

@@ -91,8 +91,8 @@ export class FigureMotion {
   readonly arm = new Float64Array(2);
   readonly spread = new Float64Array(2);
 
-  private readonly jumpSpeed: number;
-  private readonly runSpeed: number;
+  private readonly jumpSpeedMps: number;
+  private readonly runSpeedMps: number;
   private air = false;
   private jumped = false;
   private lead = 0;
@@ -106,9 +106,9 @@ export class FigureMotion {
   private readonly left = new Float64Array(KEPT);
   private readonly landed = new Float64Array(KEPT);
 
-  constructor(setup: { jumpSpeed: number; runSpeed: number }) {
-    this.jumpSpeed = setup.jumpSpeed > 0 ? setup.jumpSpeed : 1;
-    this.runSpeed = setup.runSpeed > 0 ? setup.runSpeed : 1;
+  constructor(setup: { jumpSpeedMps: number; runSpeedMps: number }) {
+    this.jumpSpeedMps = setup.jumpSpeedMps > 0 ? setup.jumpSpeedMps : 1;
+    this.runSpeedMps = setup.runSpeedMps > 0 ? setup.runSpeedMps : 1;
   }
 
   /** Whether the last sample was in the air, and whether that flight began with a jump. */
@@ -132,9 +132,9 @@ export class FigureMotion {
     if (!s.grounded) {
       if (!this.air) {
         this.air = true;
-        this.jumped = s.vy > 0.5 * this.jumpSpeed;
+        this.jumped = s.vy > 0.5 * this.jumpSpeedMps;
         this.lead = Math.sin(phase) >= 0 ? 0 : 1;
-        this.running = Math.min(1, s.speed / this.runSpeed);
+        this.running = Math.min(1, s.speed / this.runSpeedMps);
         this.leftAt = s.time;
         this.keep(this.left);
       }
@@ -142,7 +142,7 @@ export class FigureMotion {
       const t = s.time - this.leftAt;
       if (this.jumped) {
         // The phase of the jump from the vertical speed: 1 at take-off, 0 at the top, −1 back at the take-off height.
-        const u = s.vy / this.jumpSpeed;
+        const u = s.vy / this.jumpSpeedMps;
         if (u >= 0.6) this.blend(TUCK, PUSH, smooth(0.6, 0.9, u));
         else this.blend(REACH, TUCK, smooth(-0.7, 0.2, u));
         this.mixFrom(this.left, 1 - smooth(0, 0.05, t));
@@ -163,7 +163,7 @@ export class FigureMotion {
       this.keep(this.landed);
     }
     const t = s.time - this.landedAt;
-    this.stride(phase, amp, Math.min(1, s.speed / this.runSpeed));
+    this.stride(phase, amp, Math.min(1, s.speed / this.runSpeedMps));
     // From the pose it touched down with into the stride over 0.2 s, squatting by the impact.
     this.mixFrom(this.landed, 1 - smooth(0, 0.2, t));
     this.toward(SQUAT, this.squat(t));

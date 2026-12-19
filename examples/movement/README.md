@@ -6,12 +6,6 @@ driving a car and flying. It exercises the engine's collision world (`CollisionW
 `WheeledGroup`) and its flying body (`FlyingBody`). The figure walks the course on foot ([Walking](#walking) below), gets on a long-legged runner
 ([Riding](#riding)) or into one of two compact cars ([Driving](#driving)) or onto a large flying animal ([Gliding](#gliding)) with `E`.
 
-## Water crossing
-
-Run `node examples/movement/water-crossing.ts` from the repository root to step a walker from
-dry ground into deep water and back. The trace includes speed limits, flotation and an arm blend.
-The example uses a scripted depth profile and runs without a browser.
-
 ## Walking
 
 Nine pads, each trying one ability of the walker; the HUD names the pad under the feet:
@@ -142,8 +136,8 @@ when a solid or a drop blocks it; the figure's walker is put down there, on free
 - The tail lamps brighten while braking and white reversing lamps light while going backward. A wheel that slides
   faster than 2.5 m/s lays a dark tyre mark (fading over 8 s), and one rolling on loose ground a rut (14 s), both on
   the page's contact trail (Traces, below).
-- The camera follows the car with a boom 2.5 m longer and a pivot 0.2 m higher (the rig's `extraBoom` and
-  `extraPivot`, kept apart from the wheel's zoom), its yaw eased toward the car's `renderHeading` (`followHeading`,
+- The camera follows the car with a boom 2.5 m longer and a pivot 0.2 m higher (the rig's `extraBoomM` and
+  `extraPivotM`, kept apart from the wheel's zoom), its yaw eased toward the car's `renderHeading` (`followHeading`,
   95 % in 1.2 s) and waiting 1.2 s after the view is turned; the boom is cleared against the world as on foot, and the
   follow eases between the setups on foot, riding and driving.
 
@@ -295,7 +289,7 @@ Then open <http://localhost:5281/movement/>. Another port: `EXAMPLES_PORT=5291 d
 
 ## Script interface
 
-`window.__wh` after `await __wh.ready`:
+`window.__wh` (the engine's `exposeScriptApi`; `__wh.help()` lists every member) after `await __wh.ready`:
 
 | Member | Meaning |
 | --- | --- |
@@ -314,9 +308,10 @@ Then open <http://localhost:5281/movement/>. Another port: `EXAMPLES_PORT=5291 d
 | `traces(clear?)` | The traces: marks laid in all and still `visible`, `prints` of feet and hooves, the `dust` bursts and particles fired and alive, the `time` they are drawn at; `clear` forgets them first. |
 | `freeze(on)` | Stops the page's own stepping and the keyboard, so `hold` alone moves the figure (for pictures of a pose). |
 | `teleport(x, y?, z, yawDeg?)` | Puts the feet there (`y` omitted or `NaN`: on the ground). |
-| `setView({ at?, yawDeg?, pitchDeg?, distance?, ride?, drive? })`, `getView()`, `presets()` | The view; `at: [x, z, yawDeg?]` puts the figure there first, `ride` a riding scene (as the `ride-*` presets), `drive` a driving scene (as the `car-*` presets), `glide` a gliding scene (as the `glide-*` presets). One preset per pad, then the riding, driving and gliding presets. `distance` is the user's own boom in both: riding and driving add `extraBoom` (in `getView()` too) on top. |
+| `setView({ at?, yawDeg?, pitchDeg?, distance?, ride?, drive?, glide? })` (or a preset's name), `getView()`, `presets()` | The view; `at: [x, z, yawDeg?]` puts the figure there first, `ride` a riding scene (as the `ride-*` presets), `drive` a driving scene (as the `car-*` presets), `glide` a gliding scene (as the `glide-*` presets). One preset per pad, then the riding, driving and gliding presets. `distance` is the user's own boom in both: riding and driving add `extraBoomM` (in `getView()` too) on top. |
 | `stats()`, `profile(frames?)`, `profileText(frames?)` | Draw statistics and measured frame times; the engine's frame profile while the figure walks in a circle. |
 | `hud()`, `hash()`, `settled()`, `stations()`, `setWire(on)` | For the screenshot tool and scripts. |
+| `setTime(s)`, `setTimeOfDay(h)`, `measureFrame(n)`, `shaders()` | The engine's: the animation time, the hour, the cost of a frame, the shaders' faults. |
 
 Screenshots: `docker compose run --rm shot --url http://dev:5281/movement/ --presets start,pillars`. Frame times from a
 container's software renderer say nothing about a real graphics card; measure in Chrome with `__wh.profileText()`.

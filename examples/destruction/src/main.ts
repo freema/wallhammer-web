@@ -15,8 +15,8 @@
 // a click then pins a note instead of blasting; marks=1 turns the marks on in a page driven by a script, marks=0 hides
 // the pins).
 
-import { DEFAULT_WEATHER, PerspectiveOrbitRig, heightFieldMesh } from 'wallhammer-web';
-import type { MeshData, StructureDesc, StructureState, WeatherState } from 'wallhammer-web';
+import { PerspectiveOrbitRig, WEATHER_PRESETS, bindKeys, heightFieldMesh } from 'wallhammer-web';
+import type { MeshData, StructureDesc, StructureState, WeatherTable } from 'wallhammer-web';
 import { hashInts } from 'wallhammer-web/gen-core';
 import { MeshLayer, TransientLayer } from 'wallhammer-web/render';
 import type { DustPuff } from 'wallhammer-web';
@@ -24,6 +24,9 @@ import type { Mesh } from 'wallhammer-web/gpu';
 import type { Material } from 'wallhammer-web/render';
 import { createEngine, installEngineMarking } from 'wallhammer-web/runtime';
 import type { MarkPick } from 'wallhammer-web/runtime';
+import { pageParams } from 'wallhammer-web/platform';
+import type { MarkingApi } from 'wallhammer-web/platform';
+import { exposeScriptApi } from 'wallhammer-web/tools';
 import {
   applyEventToAll,
   compileStructure,
@@ -42,39 +45,34 @@ import { Debris } from './debris.ts';
 import type { DebrisSource } from './debris.ts';
 import { DIMS, GROUND_MATERIAL, GROUND_Y, PALETTE, SCENARIOS, SIZE, groundAt, groundField, structures } from './scene.ts';
 
-const q = new URLSearchParams(location.hash.slice(1));
-const num = (k: string, d: number): number => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
-const WEATHER: Record<string, Partial<WeatherState>> = {
-  clear: {},
-  clouds: { cloudCover: 0.45 },
-  rain: { cloudCover: 0.8, precipitation: 0.7, precipitationKind: 'rain', wetness: 0.8, fog: 0.25 },
-  snow: { cloudCover: 0.7, precipitation: 0.6, precipitationKind: 'snow', snowCover: 0.8, fog: 0.2 },
-};
+// The parameters of the URL hash, read once at the start (`q.text(name)`: the raw text or null, `q.given(name)`).
+const q = pageParams({});
+const num = (k: string, d: number): number => (q.given(k) && Number.isFinite(Number(q.text(k))) ? Number(q.text(k)) : d);
+/** The weathers of w= and of setWeather: the engine's presets. */
+const WEATHER: WeatherTable = WEATHER_PRESETS;
 
 // --- Engine -------------------------------------------------------------------------------------------------------
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
 const hud = document.querySelector<HTMLDivElement>('#hud')!;
-const engine = createEngine({
+const engine = createEngine<PerspectiveOrbitRig>({
   canvas,
-  view: new PerspectiveOrbitRig({ fovYDeg: 40, minDistance: 12, maxDistance: 220 }, { yawDeg: num('yaw', 35), pitchDeg: num('pitch', 24), distance: num('dist', 95) }),
+  view: new PerspectiveOrbitRig({ fovYDeg: 40, minDistanceM: 12, maxDistanceM: 220 }, { state: { yawDeg: num('yaw', 35), pitchDeg: num('pitch', 24), distance: num('dist', 95) } }),
   palette: PALETTE,
-  background: PALETTE.color('sky'),
+  bounds: { min: [0, GROUND_Y - 2, 0], max: [SIZE, GROUND_Y + 30, SIZE] },
   slots: [snowSlot(), windowLightSlot()],
-  renderer: { shadowSoftnessM: 0.3 },
-  environment: { mode: 'day', site: { latitudeDeg: 50.7, longitudeDeg: 14, dayOfYear: num('day', 250), utcOffsetHours: 2 }, hour: num('hour', 14), hoursPerSecond: 0.5, weather: WEATHER[q.get('w') ?? 'clear'] ?? {}, wind: { fromDeg: 230, speedMs: 4 } },
+  renderer: { shadows: { softnessM: 0.3 } },
+  environment: { mode: 'day', site: { latitudeDeg: 50.7, longitudeDeg: 14, dayOfYear: num('day', 250), utcOffsetHours: 2 }, hour: num('hour', 14), hoursPerSecond: 0.5, weather: WEATHER[q.text('w') ?? 'clear'] ?? {}, wind: { fromDeg: 230, speedMps: 4 } },
   orbitControls: true,
   precipitation: true,
 });
 const { renderer, env, view } = engine;
-env.day.pause();
 view.target = [num('tx', SIZE / 2), num('ty', 4), num('tz', SIZE / 2)];
-renderer.bounds = { min: [0, GROUND_Y - 2, 0], max: [SIZE, GROUND_Y + 30, SIZE] };
 
 // --- Scene: ground, one layer per structure, rubble, debris ------------------------------------------------------
 const groundMat = renderer.material(GROUND_MATERIAL);
 engine.add(new MeshLayer({ material: groundMat, mesh: renderer.createMesh(heightFieldMesh(groundField(), GROUND_Y - 3), groundMat), uniforms: { u_albedo: { vec3: PALETTE.color('ground') } } }));
 
-const SPECS = structures(q.get('roofs') === 'shed');
+const SPECS = structures(q.text('roofs') === 'shed');
 const DESCS: StructureDesc[] = buildBuildingMesh(SPECS, [], groundAt, DIMS, { describe: true }).structures;
 const COMPILED = DESCS.map((d) => compileStructure(d));
 const structMat: Material = renderer.material(structureMaterial(DIMS, { damage: true }));
@@ -104,7 +102,7 @@ let states = new Map<number, StructureState>();
 let tick = Math.max(0, Math.round(num('t', 0)));
 let radius = Math.min(8, Math.max(0.5, num('r', 3)));
 let energy = Math.min(5000, Math.max(50, num('e', 900)));
-let showHud = q.get('hud') !== '0';
+let showHud = q.text('hud') !== '0';
 let debrisOn = true;
 /** Present events (falling pieces, staged rubble)? Off while scripted scenarios load without `at`. */
 let presentOn = true;
@@ -129,8 +127,8 @@ function newInstant(at: number): void {
 }
 let lastEventMs = 0;
 let lastChanges = 0;
-if (q.has('d')) {
-  const r = decodeStates(q.get('d') ?? '');
+if (q.given('d')) {
+  const r = decodeStates(q.text('d') ?? '');
   states = r.states;
   if (r.errors.length) console.warn('destruction: ignored parts of the state', r.errors);
 }
@@ -345,12 +343,13 @@ const KEYS: Record<string, () => void> = {
   d: () => ((debrisOn = !debrisOn), debrisOn || debris.clear()),
   ' ': () => env.day.toggle(),
 };
-window.addEventListener('keydown', (e) => {
-  const f = KEYS[e.key.toLowerCase()];
-  if (!f) return;
-  f();
-  writeHash();
-  engine.invalidate();
+bindKeys(window, KEYS, {
+  by: 'key',
+  repeat: true,
+  afterKey: () => {
+    writeHash();
+    engine.invalidate();
+  },
 });
 
 // Debris and falling pieces follow the engine clock; frames are requested while anything is in flight.
@@ -376,94 +375,20 @@ requestAnimationFrame(tickPresent);
 rebuild(SPECS.map((b) => b.id));
 // Scripted events from the URL (only when no state is given): `#s=corner,collapse`.
 // With `at=<seconds>` the events are presented (pieces, staged rubble) and the clock stops that long after the last one.
-if (!q.has('d') && q.has('s')) {
+if (!q.given('d') && q.given('s')) {
   debrisOn = false;
-  presentOn = q.has('at');
-  for (const name of (q.get('s') ?? '').split(',')) for (const ev of SCENARIOS[name] ?? []) blast(ev.at[0], ev.at[1], ev.at[2], ev.r, ev.e);
+  presentOn = q.given('at');
+  for (const name of (q.text('s') ?? '').split(',')) for (const ev of SCENARIOS[name] ?? []) blast(ev.at[0], ev.at[1], ev.at[2], ev.r, ev.e);
   debrisOn = true;
   presentOn = true;
-  if (q.has('at')) {
-    env.time.pause();
-    env.time.set(lastEventAt + num('at', 0));
-  }
+  if (q.given('at')) engine.setTime(lastEventAt + num('at', 0));
 }
-
-// --- Script interface (screenshots, tests) ----------------------------------------------------------------------------
-const now = <T>(f: () => T): T => {
-  const r = f();
-  engine.renderNow();
-  return r;
-};
-(window as unknown as { __wh: unknown }).__wh = {
-  kind: 'orbit',
-  ready: new Promise<void>((resolve) => requestAnimationFrame(() => (engine.renderNow(), resolve()))),
-  presets: () => [
-    { name: 'overview', yawDeg: 35, pitchDeg: 26, distance: 95 },
-    { name: 'corner', yawDeg: 140, pitchDeg: 14, distance: 42 },
-    { name: 'low', yawDeg: 320, pitchDeg: 9, distance: 55 },
-  ],
-  setView: (v: { yawDeg?: number; pitchDeg?: number; distance?: number; target?: [number, number, number] }) =>
-    now(() => {
-      if (v.target) view.target = v.target;
-      view.setState(v);
-    }),
-  getView: () => ({ ...view.state(), target: view.target }),
-  setTimeOfDay: (h: number) => now(() => (env.day.pause(), env.day.set(h))),
-  setTime: (s: number) => now(() => (env.time.pause(), env.time.set(s))),
-  setWeather: (name: string) => now(() => (env.weather = { ...DEFAULT_WEATHER, ...(WEATHER[name] ?? {}) })),
-  blast: (x: number, y: number, z: number, r?: number, e?: number) => now(() => blast(x, y, z, r, e)),
-  blastAtScreen: (x: number, y: number) => now(() => blastAtScreen(x, y)),
-  reset: () => now(reset),
-  setState: (text: string) =>
-    now(() => {
-      const ids = new Set([...states.keys()]);
-      states = decodeStates(text).states;
-      newInstant(NaN);
-      for (const k of states.keys()) ids.add(k);
-      rebuild(ids);
-    }),
-  /** Debris at a fixed age in seconds (null lets it run again). */
-  debrisAt: (age: number | null) => now(() => ((debrisFrozen = age), age !== null && debris.update(0, age))),
-  /** Freezes the clock `t` seconds after the last presented event (null plays it again). */
-  collapseAt: (t: number | null) => now(() => (t === null ? env.time.play() : (env.time.pause(), env.time.set(lastEventAt + t)))),
-  /** Pieces in flight, over-budget pieces and dust puffs, and the clock time of the last event. */
-  falling: () => ({ ...transient.stats(env.time.time), fallen, fallenDust, presentMs: lastPresentMs, lastEventAt, now: env.time.time, busy: transient.busy(env.time.time) }),
-  hud: (on: boolean) => now(() => ((showHud = on), drawHud())),
-  structures: () => DESCS.map((d) => ({ id: d.id, parts: d.parts.length, bonds: d.bonds.length, cx: d.cx / 100, cz: d.cz / 100 })),
-  /** Regenerates one structure `n` times and returns the mean time in ms (the cost of one damaged re-upload). */
-  regenCost: (id: number, n = 20): number => {
-    const t0 = performance.now();
-    for (let k = 0; k < n; k++) rebuild([id]);
-    return (performance.now() - t0) / n;
-  },
-  stats: () => ({
-    ...renderer.lastStats,
-    renderer: engine.device.name,
-    tick,
-    radius,
-    energy,
-    state: stateHash([...states.values()]),
-    encoded: encodeStates(states.values()),
-    damaged: [...states.values()].reduce((n, s) => n + s.parts.size, 0),
-    regenMs: lastRegenMs,
-    eventMs: lastEventMs,
-  }),
-  /** Average frame time over `n` frames; with `dt` the clock steps by `dt` per frame (and is restored after). */
-  benchmark: (n: number, dt = 0): number => {
-    const t = env.time.time;
-    const ms = renderer.benchmark(view, n, () => {
-      if (dt) env.time.set(env.time.time + dt);
-    });
-    env.time.set(t);
-    return ms;
-  },
-};
 
 // Marks (key N): notes pinned to points of the structures or the ground. The pick is the blast's: the standing parts
 // (`raycastParts`, gone ones left out), else the ground plane; rubble, debris and falling pieces are not in it. The
 // page's hash holds the state of every structure, so a mark's view shows the same ruin. Only in the dev server (the
 // live demos have none); `__wh.marks` is the script interface.
-if (import.meta.env.DEV) {
+function installMarks(): MarkingApi | null {
   const r2 = (v: number): number => Math.round(v * 100) / 100;
   const pick: MarkPick = (ray, pixelGrowth) => {
     const hit = raycastParts(DESCS, ray.origin, ray.dir, (st, part) => {
@@ -485,7 +410,84 @@ if (import.meta.env.DEV) {
       },
     };
   };
-  const marks = installEngineMarking(engine, { pick });
-  Object.assign((window as unknown as { __wh: object }).__wh, { marks });
+  return installEngineMarking(engine, { pick });
 }
+const marks = import.meta.env.DEV ? installMarks() : null;
+
+// --- Script interface (screenshots, tests) ----------------------------------------------------------------------------
+// `window.__wh` (the engine's `exposeScriptApi`), made last so its members follow the finished setup: the orbit's views,
+// the clocks, the weathers, the numbers and the frame's cost, and the page's own commands below.
+const now = <T>(f: () => T): T => {
+  const r = f();
+  engine.renderNow();
+  return r;
+};
+exposeScriptApi(engine, {
+  presets: [
+    { name: 'overview', yawDeg: 35, pitchDeg: 26, distance: 95 },
+    { name: 'corner', yawDeg: 140, pitchDeg: 14, distance: 42 },
+    { name: 'low', yawDeg: 320, pitchDeg: 9, distance: 55 },
+  ],
+  weathers: true,
+  stats: () => ({
+    tick,
+    radius,
+    energy,
+    state: stateHash([...states.values()]),
+    encoded: encodeStates(states.values()),
+    damaged: [...states.values()].reduce((n, s) => n + s.parts.size, 0),
+    regenMs: lastRegenMs,
+    eventMs: lastEventMs,
+  }),
+  marks,
+  commands: {
+    blast: { run: (x: number, y: number, z: number, r?: number, e?: number) => now(() => blast(x, y, z, r, e)), description: 'Sends one destruction event at a point (metres) and draws; returns the number of changed parts.', args: 'x, y, z, radius?, energy?' },
+    blastAtScreen: { run: (x: number, y: number) => now(() => blastAtScreen(x, y)), description: 'A blast at the point under a pixel of the canvas (CSS pixels), as a click.', args: 'x, y' },
+    reset: { run: () => now(reset), description: 'Puts every structure back and draws.' },
+    setState: {
+      run: (text: string) =>
+        now(() => {
+          const ids = new Set([...states.keys()]);
+          states = decodeStates(text).states;
+          newInstant(NaN);
+          for (const k of states.keys()) ids.add(k);
+          rebuild(ids);
+        }),
+      description: 'Sets the state of every structure from its text (the d= of the hash, stats().encoded) and draws.',
+      args: 'text',
+    },
+    debrisAt: { run: (age: number | null) => now(() => ((debrisFrozen = age), age !== null && debris.update(0, age))), description: 'Holds the debris at a fixed age in seconds (null lets it run again) and draws.', args: 'age | null' },
+    collapseAt: {
+      run: (t: number | null) => now(() => (t === null ? env.time.play() : engine.setTime(lastEventAt + t))),
+      description: 'Freezes the clock t seconds after the last presented event (null plays it again) and draws.',
+      args: 't | null',
+    },
+    falling: {
+      run: () => ({ ...transient.stats(env.time.time), fallen, fallenDust, presentMs: lastPresentMs, lastEventAt, now: env.time.time, busy: transient.busy(env.time.time) }),
+      description: 'Pieces in flight, over-budget pieces and dust puffs, the presentation time and the clock time of the last event.',
+    },
+    hud: { run: (): string => hud.textContent ?? '', description: 'The text of the panel.' },
+    showHud: { run: (on: boolean) => now(() => ((showHud = on), drawHud())), description: 'Shows (true) or hides (false) the panel, as the key H.', args: 'on' },
+    structures: { run: () => DESCS.map((d) => ({ id: d.id, parts: d.parts.length, bonds: d.bonds.length, cx: d.cx / 100, cz: d.cz / 100 })), description: 'Every structure: id, parts, bonds and its centre in metres.' },
+    regenCost: {
+      run: (id: number, n = 20): number => {
+        const t0 = performance.now();
+        for (let k = 0; k < n; k++) rebuild([id]);
+        return (performance.now() - t0) / n;
+      },
+      description: 'Regenerates one structure n times; the mean ms (the cost of one damaged re-upload).',
+      args: 'id, n = 20',
+    },
+    measureStepped: {
+      run: (n = 30, dt = 1 / 60): number => {
+        const t = env.time.time;
+        const ms = renderer.benchmark(view, n, () => env.time.set(env.time.time + dt));
+        env.time.set(t);
+        return ms;
+      },
+      description: 'Milliseconds of one frame with the clock stepping dt seconds per frame (falling pieces move), restored after. Blocks.',
+      args: 'frames = 30, dt = 1/60',
+    },
+  },
+});
 engine.start();

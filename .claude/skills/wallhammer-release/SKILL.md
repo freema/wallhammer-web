@@ -16,26 +16,26 @@ Publishing is npm trusted publishing (OIDC) from `.github/workflows/publish.yml`
    ```sh
    git status -sb                                             # "## main...origin/main" and no file lines
    git pull --ff-only                                         # up to date with origin/main
-   gh run list --workflow checks.yml --branch main --limit 1  # the last CI run on main is green
    ```
 
-2. **All checks**, `check:pack` included (skill `wallhammer-verify`). Report the result before going on.
+2. **All checks, locally**, `check:pack` and the shader check included (skill `wallhammer-verify`). No workflow checks a push to `main`, so this run is the only one before the release; `publish.yml` runs the checks again before it publishes. Report the result before going on.
 
 3. **Set the version** `X.Y.Z` (from `OLD`):
    - `"version"` in `packages/wallhammer-web/package.json` and in the root `package.json` (kept equal);
    - `"version"` in `plugins/wallhammer/.claude-plugin/plugin.json`, the users' Claude Code plugin, to the same `X.Y.Z` (`pnpm check:docs` fails with a `[plugin]` finding while it differs; the marketplace entry in `.claude-plugin/marketplace.json` carries no version);
-   - `README.md`, the two mentions of the current version: `gh release create vOLD` (section "Release") and `(now OLD)` (section "By hand"). Find them with `grep -n 'OLD' README.md`; leave the historical `0.4.0` of "Origin" and "Copy in the city repository" alone;
+   - `ENGINE_VERSION` in `packages/wallhammer-web/src/base/version.ts`, the version a page reports (`__wh.version`), to the same `X.Y.Z` (`pnpm check:docs` fails with a `[version]` finding while it differs);
+   - `README.md`, the two mentions of the current version: `gh release create vOLD` (section "Release") and `(now OLD)` (section "By hand"). Find them with `grep -n 'OLD' README.md`; leave the historical `0.4.0` of "Origin" (where this repository began) and the `0.4.1` and `0.4.0` of "Copy in the city repository" (the source that copy holds and its label there) alone;
    - `CHANGELOG.md`: a heading `## X.Y.Z` (no date) right under `## Unreleased`, every Unreleased entry moved under it, `## Unreleased` left empty.
 
 4. **Commit and push.** The message is English, `Release X.Y.Z`, a body of one or two sentences on what the version brings, and the attribution trailer the session prescribes.
 
    ```sh
-   git add package.json packages/wallhammer-web/package.json plugins/wallhammer/.claude-plugin/plugin.json README.md CHANGELOG.md
+   git add package.json packages/wallhammer-web/package.json packages/wallhammer-web/src/base/version.ts plugins/wallhammer/.claude-plugin/plugin.json README.md CHANGELOG.md
    git commit    # "Release X.Y.Z" + body + trailer
    git push origin main
    ```
 
-   The push also starts Checks and Pages (the live demos).
+   The push also starts Pages (the live demos); it starts no checks.
 
 5. **Create the release.** The tag must be `v` + the version of `packages/wallhammer-web/package.json` at the tagged commit. `gh` creates the tag on the remote `main`, so push first. Notes: a picture for each main new feature, the version's CHANGELOG section and a link to the changelog, as for v0.4.1; write the file in the scratchpad.
 

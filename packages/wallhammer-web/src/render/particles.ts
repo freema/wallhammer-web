@@ -20,7 +20,7 @@
 // `TransientLayer` dust is kept apart: its puffs are one-shot events at absolute clock times that come and go with
 // batches (the mesh is rebuilt then), while these sources loop with no start or end.
 
-import type { MaterialDesc, MeshData, VertexLayout } from '../base/index.ts';
+import type { Disposer, MaterialDesc, MeshData, VertexLayout } from '../base/index.ts';
 import { PARTICLE_FLOATS, ParticleBurstRing } from '../gen-core/index.ts';
 import type { ParticleBurst } from '../gen-core/index.ts';
 import type { InstanceBuffer, Mesh, Program } from '../gpu/index.ts';
@@ -249,6 +249,7 @@ export class ParticleLayer implements Layer {
   private readonly bursts: [BurstDraw | null, BurstDraw | null] = [null, null];
   /** Instance buffer of each mesh the layer made, deleted with it. */
   private readonly owned = new Map<Mesh, InstanceBuffer>();
+  private readonly stopUpload: Disposer;
 
   constructor(renderer: Renderer, sources: readonly ParticleSource[] = [], o: ParticleLayerOptions = {}) {
     this.renderer = renderer;
@@ -265,7 +266,7 @@ export class ParticleLayer implements Layer {
       new ParticleDraw({ material: renderer.material(PARTICLE_ADD_MATERIAL), bind }),
     ];
     this.setSources(sources);
-    renderer.beforeFrame.push(() => this.uploadBursts());
+    this.stopUpload = renderer.onBeforeFrame(() => this.uploadBursts());
   }
 
   /**
@@ -375,6 +376,23 @@ export class ParticleLayer implements Layer {
       if (inst) this.renderer.device.deleteInstances(inst);
       this.owned.delete(old);
     }
+  }
+
+  /**
+   * Stops the per-frame upload of the bursts and deletes every mesh and instance buffer of the layer; it draws nothing
+   * afterwards (take it out of the renderer). Calling it again does nothing.
+   */
+  dispose(): void {
+    this.stopUpload();
+    const device = this.renderer.device;
+    for (const [mesh, instances] of this.owned) {
+      device.deleteMesh(mesh);
+      device.deleteInstances(instances);
+    }
+    this.owned.clear();
+    this.layers[0].mesh = null;
+    this.layers[1].mesh = null;
+    for (const b of this.bursts) if (b) b.draw.mesh = null;
   }
 
   draw(ctx: DrawContext): void {

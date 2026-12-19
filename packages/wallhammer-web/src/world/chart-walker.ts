@@ -18,6 +18,8 @@ import { SurfaceChart } from '../base/chart.ts';
 import type { Mat34 } from '../base/mat34.ts';
 import { detAtan2, detSinCos } from '../base/trig.ts';
 import { FixedSteps } from '../core/fixed-steps.ts';
+import { bodySimState } from './body.ts';
+import type { BodySimState, StepHooks } from './body.ts';
 import { CollisionWorld } from './collide.ts';
 import type { CollisionWorldOptions } from './collide.ts';
 import { WALKER_STATE_BYTES, WALKER_TUNING_KEYS, Walker, newWalkIntent } from './walker.ts';
@@ -82,6 +84,10 @@ export class ChartWalker {
   private _walker: Walker;
   private readonly fixed: FixedSteps;
   private pendingJump = false;
+  /** The caller's intent and hooks during `advance`, and the number of the next step of that call. */
+  private dueIntent: WalkIntent | null = null;
+  private dueHooks: StepHooks<WalkIntent> | null = null;
+  private dueIndex = 0;
   private readonly scratch: WalkIntent = newWalkIntent();
   private readonly f = new Float64Array(WALKER_STATE_BYTES / 8);
   private readonly bytes = new Uint8Array(this.f.buffer);
@@ -117,7 +123,11 @@ export class ChartWalker {
     return this._chart;
   }
 
-  /** The current chart's collision world (a new one at every rechart). */
+  /**
+   * The current chart's collision world. A rechart (a step past `rechartM`, `teleport`, `setDown`, `loadState` of
+   * another chart) replaces it, so read this getter when you query, never keep the object: one kept from before a
+   * rechart answers in the old chart's coordinates. `boomClearance` reads it on every call.
+   */
   get world(): CollisionWorld {
     return this._world;
   }
@@ -139,6 +149,25 @@ export class ChartWalker {
 
   get stepSeconds(): number {
     return this._walker.stepSeconds;
+  }
+
+  /** Fixed steps per second (the walker's `stepHz`). */
+  get stepHz(): number {
+    return this._walker.setup.stepHz;
+  }
+
+  /** Bytes of one saved state (`CHART_WALKER_STATE_BYTES`). */
+  get stateBytes(): number {
+    return CHART_WALKER_STATE_BYTES;
+  }
+
+  /**
+   * A camera boom's clearance in the current chart, with a sphere of `radiusM` (`CollisionWorld.boomClearance`): pass
+   * it to a `FollowRig` that follows this walker in chart coordinates. It reads the current `world` on every call, so
+   * it stays right across recharts. Make it once; it allocates nothing when called.
+   */
+  boomClearance(radiusM: number): (ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxDist: number) => number {
+    return (ox, oy, oz, dx, dy, dz, maxDist) => this._world.clearance(ox, oy, oz, dx, dy, dz, maxDist, radiusM);
   }
 
   get grounded(): boolean {
@@ -235,27 +264,53 @@ export class ChartWalker {
   }
 
   /**
-   * Advances by real seconds in fixed steps; returns the number of steps taken. The same rules as `Walker.advance`
-   * (leftover time carries over, a jump asked between steps waits for the next one, at most `maxStepsPerAdvance`
-   * steps), and a rechart may follow any step. `intent` is in the current chart's x and z, as a following view in the
-   * same chart turns its input (`FollowRig.forward`).
+   * Puts the feet on the ground in the direction `dir` from the centre, as `teleportDirection` does, but on the highest
+   * surface there: the ground or a standable top of the solids `onRechart` adds to the new chart (`topAt` with the
+   * walker's radius). `facing` as for `teleport`.
    */
-  advance(dt: number, intent: WalkIntent): number {
-    if (intent.jump) this.pendingJump = true;
-    if (!(dt > 0)) return 0;
-    const sc = this.scratch;
-    sc.moveX = intent.moveX;
-    sc.moveZ = intent.moveZ;
-    sc.run = intent.run;
-    return this.fixed.advance(dt, this.stepDue, this._walker.setup.maxStepsPerAdvance);
+  setDown(dir: readonly [number, number, number], facing?: readonly [number, number, number]): void {
+    this.teleportDirection(dir, 0, facing);
+    const w = this._walker;
+    w.setDown(0, 0, w.yaw);
   }
 
-  /** One step due in `advance`: the intent in the scratch, a pending jump on its first step. */
+  /**
+   * Advances by real seconds in fixed steps; returns the number of steps taken. The same rules as `Walker.advance`
+   * (leftover time carries over, a jump asked between steps waits for the next one, at most `maxStepsPerAdvance`
+   * steps, the same `hooks`), and a rechart may follow any step, before `afterStep`. `intent` is in the current chart's
+   * x and z, as a following view in the same chart turns its input (`FollowRig.forward`).
+   */
+  advance(dt: number, intent: WalkIntent, hooks?: StepHooks<WalkIntent>): number {
+    if (intent.jump) this.pendingJump = true;
+    if (!(dt > 0)) return 0;
+    this.dueIntent = intent;
+    this.dueHooks = hooks ?? null;
+    this.dueIndex = 0;
+    const n = this.fixed.advance(dt, this.stepDue, this._walker.setup.maxStepsPerAdvance);
+    this.dueIntent = null;
+    this.dueHooks = null;
+    return n;
+  }
+
+  /** One step due in `advance`: the caller's intent as `beforeStep` leaves it, a pending jump on its first step. */
   private readonly stepDue = (): void => {
+    const it = this.dueIntent!;
+    const hooks = this.dueHooks;
+    const i = this.dueIndex++;
+    let jump = this.pendingJump;
+    if (hooks?.beforeStep) {
+      const asked = it.jump;
+      hooks.beforeStep(it, i);
+      if (it.jump && !asked) jump = true;
+    }
     const sc = this.scratch;
-    sc.jump = this.pendingJump;
+    sc.moveX = it.moveX;
+    sc.moveZ = it.moveZ;
+    sc.run = it.run;
+    sc.jump = jump;
     this.pendingJump = false;
     this.step(sc);
+    if (hooks?.afterStep) hooks.afterStep(i);
   };
 
   /** One fixed step and, when the walker has gone farther than `rechartM`, a rechart. */
@@ -459,5 +514,14 @@ export class ChartWalker {
     } else this._walker.loadState(bytes, at);
     this.fixed.leftover = acc;
     this.pendingJump = jump;
+  }
+
+  /**
+   * This walker as a part of a simulation's state, for `sim.addState(walker.simState('walker', sim))`, as
+   * `Walker.simState`: step it from a system of that simulation (`step` once per tick) and draw it with the
+   * simulation's `alpha`. Throws unless `sim.hz` equals `stepHz`. A restored state in another chart calls `onRechart`.
+   */
+  simState(name: string, sim: { readonly hz: number }): BodySimState {
+    return bodySimState('ChartWalker', name, sim, this.stepHz, CHART_WALKER_STATE_BYTES, (out) => this.saveState(out), (b) => this.loadState(b));
   }
 }

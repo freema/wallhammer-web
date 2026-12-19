@@ -7,8 +7,11 @@
 //              (an error inside the package source itself is reported too, marked as such: fix the package first)
 //   [link]     a relative link points to a file that does not exist, or to a heading that the target does not have
 //   [subpath]  the text names `wallhammer-web/<subpath>` that is not an export of the package
-//   [reference] a name exported by an entry of the package (the `export { … }` lists of its index.ts) is not named in
-//              docs/reference.md
+//   [reference] per entry of the package, both ways against its section of docs/reference.md (the heading
+//              ## `wallhammer-web/<entry>`): a name the entry exports (the `export { … }` lists of its index.ts) is not
+//              named in a code span of that section; a name in the first column of the section's tables is not exported
+//              by that entry (`Owner.member` checks the owner; a lower-case name after it in the same part, up to `;`,
+//              is another member of that owner); an entry has no section
 //   [plugin]   the Claude Code marketplace (.claude-plugin/marketplace.json) or a plugin it lists is malformed: missing
 //              name, owner.name or plugins; a plugin source that is not a relative path starting with `./` or a folder
 //              without .claude-plugin/plugin.json; a version in the marketplace entry; plugin.json without name,
@@ -16,6 +19,11 @@
 //              the package's; a SKILL.md (of a plugin or of .claude/skills) without `name` (lower case, digits and
 //              hyphens, equal to its folder) and `description` in its front matter, with description and when_to_use
 //              together over 1536 characters, or with a body over 200 lines. No network.
+//   [version]  `ENGINE_VERSION` of packages/wallhammer-web/src/base/version.ts differs from the package's "version"
+//              (bump both together)
+//   [entries]  packages/wallhammer-web/docs/entries.json (the machine-readable list of the entries: layer, pure or
+//              render-side, purpose) is missing or differs from what tools/docs/entries.ts generates from the package
+//              exports, the layer table and the imports; write it with `node tools/docs/entries.ts --write`
 //
 //   node tools/docs/check.ts            check (run from the repository root, e.g. `pnpm check:docs`)
 //   node tools/docs/check.ts --keep     keep the generated TypeScript files and print where they are
@@ -34,6 +42,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ENTRIES_FILE, entriesFinding } from './entries.ts';
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const PKG = path.join(WEB, 'packages/wallhammer-web');
@@ -41,7 +50,7 @@ const TSC = path.join(PKG, 'node_modules/.bin/tsc');
 const keep = process.argv.includes('--keep');
 
 interface Finding {
-  rule: 'code' | 'link' | 'subpath' | 'reference' | 'plugin';
+  rule: 'code' | 'link' | 'subpath' | 'reference' | 'plugin' | 'version' | 'entries';
   file: string;
   line: number;
   message: string;
@@ -264,22 +273,105 @@ function checkCode(blocks: Block[]): number {
 
 // --- Exports in the reference ----------------------------------------------------------------------------------------
 
-/** Every name in the `export { … }` and `export type { … }` lists of an entry's index.ts must be named in reference.md. */
+/** The names of the `export { … }` and `export type { … }` lists of an index.ts, each with the line of its list. */
+function exportsOf(text: string): { name: string; line: number }[] {
+  const out: { name: string; line: number }[] = [];
+  for (const m of text.matchAll(/export\s+(type\s+)?\{([^}]*)\}/g)) {
+    const line = text.slice(0, m.index).split('\n').length;
+    for (const part of m[2]!.split(',')) {
+      const name = part.replace(/\/\/.*$/gm, '').trim().split(/\s+as\s+/).pop()!.replace(/^type\s+/, '').trim();
+      if (name) out.push({ name, line });
+    }
+  }
+  return out;
+}
+
+/** The sections of reference.md by entry: from a heading ``## `wallhammer-web/<entry>` …`` to the next `## ` heading. */
+function referenceSections(text: string): Map<string, { start: number; lines: string[] }> {
+  const out = new Map<string, { start: number; lines: string[] }>();
+  let current: { start: number; lines: string[] } | null = null;
+  text.split('\n').forEach((line, i) => {
+    if (/^##\s/.test(line)) {
+      const m = /^##\s+`([^`]+)`/.exec(line);
+      current = m ? { start: i + 1, lines: [] } : null;
+      if (m) out.set(m[1]!, current!);
+      return;
+    }
+    current?.lines.push(line);
+  });
+  return out;
+}
+
+/** The inline code spans of a piece of Markdown. */
+const codeSpans = (s: string): string[] => [...s.matchAll(/`([^`]+)`/g)].map((m) => m[1]!);
+
+/** Words of a code span that are never a name of the package. */
+const NOT_NAMES = new Set(['true', 'false', 'null', 'undefined', 'new', 'this']);
+
+/**
+ * The first cell of every table row of a section, split into parts at `;` outside code spans, each part a list of its
+ * code spans. A row's first cell lists names: exports (`Walker`, `newWalkIntent(…)`), members of an export
+ * (`Walker.saveState(…)`), and after a member the owner's further members without the owner (`loadState(…)`).
+ */
+function firstCellParts(line: string): string[][] {
+  const cells = line.split(/(?<!\\)\|/);
+  const cell = cells[1] ?? '';
+  const parts: string[][] = [];
+  let code = false;
+  let from = 0;
+  for (let i = 0; i <= cell.length; i++) {
+    const c = cell[i];
+    if (c === '`') code = !code;
+    if (i === cell.length || (c === ';' && !code)) {
+      parts.push(codeSpans(cell.slice(from, i)));
+      from = i + 1;
+    }
+  }
+  return parts;
+}
+
+/**
+ * Both ways between the entries and reference.md, per entry: every name an entry's index.ts exports is named in a code
+ * span of that entry's section, and every name a table of the section lists in its first column is exported by that
+ * entry. In the first column, `Owner.member` checks the owner; a later name of the same part (up to `;`) that starts
+ * with a lower-case letter is taken for another member of that owner and not checked.
+ */
 function checkReference(): void {
   const refFile = path.join(PKG, 'docs/reference.md');
   if (!fs.existsSync(refFile)) return;
-  const words = new Set(fs.readFileSync(refFile, 'utf8').match(/[A-Za-z_$][A-Za-z0-9_$]*/g) ?? []);
+  const sections = referenceSections(fs.readFileSync(refFile, 'utf8'));
   for (const [entry, source] of Object.entries(pkg.exports)) {
     const index = path.join(PKG, source);
     if (entry === '.' || !fs.existsSync(index)) continue; // the root entry only re-exports other entries
-    const text = fs.readFileSync(index, 'utf8');
-    for (const m of text.matchAll(/export\s+(type\s+)?\{([^}]*)\}/g)) {
-      const line = text.slice(0, m.index).split('\n').length;
-      for (const part of m[2]!.split(',')) {
-        const name = part.replace(/\/\/.*$/gm, '').trim().split(/\s+as\s+/).pop()!.replace(/^type\s+/, '').trim();
-        if (name && !words.has(name)) findings.push({ rule: 'reference', file: index, line, message: `export ${name} of ${pkg.name}/${entry.slice(2)} is not in docs/reference.md` });
-      }
+    const id = `${pkg.name}/${entry.slice(2)}`;
+    const exported = exportsOf(fs.readFileSync(index, 'utf8'));
+    const section = sections.get(id);
+    if (!section) {
+      findings.push({ rule: 'reference', file: refFile, line: 0, message: `no section ## \`${id}\` for the entry` });
+      continue;
     }
+    const named = new Set(section.lines.flatMap((l) => codeSpans(l).flatMap((s) => s.match(/[A-Za-z_$][\w$]*/g) ?? [])));
+    for (const { name, line } of exported) {
+      if (!named.has(name)) findings.push({ rule: 'reference', file: index, line, message: `export ${name} of ${id} is not named in its section of docs/reference.md` });
+    }
+    const names = new Set(exported.map((e) => e.name));
+    section.lines.forEach((l, k) => {
+      if (!/^\|/.test(l) || /^\|\s*:?-{3}/.test(l)) return;
+      const line = section.start + 1 + k;
+      for (const spans of firstCellParts(l)) {
+        let member = false;
+        for (const span of spans) {
+          const s = span.trim().replace(/^new\s+/, '');
+          const owned = /^([A-Za-z_$][\w$]*)\.[A-Za-z_$]/.exec(s);
+          const bare = /^([A-Za-z_$][\w$]*)\s*(?:\(.*\))?$/s.exec(s);
+          const name = owned?.[1] ?? bare?.[1];
+          if (!name || NOT_NAMES.has(name)) continue;
+          if (!owned && member && /^[a-z]/.test(name)) continue;
+          if (owned) member = true;
+          if (!names.has(name)) findings.push({ rule: 'reference', file: refFile, line, message: `\`${name}\` in the first column of the ${id} section is not exported by ${id}` });
+        }
+      }
+    });
   }
 }
 
@@ -406,6 +498,22 @@ function checkMarketplace(): void {
   }
 }
 
+// --- The engine's own version ------------------------------------------------------------------------------------------
+
+/** `ENGINE_VERSION` in base/version.ts must equal the package's version, so a page reports the engine it runs on. */
+function checkVersion(): void {
+  const file = path.join(PKG, 'src/base/version.ts');
+  if (!fs.existsSync(file)) {
+    findings.push({ rule: 'version', file, line: 0, message: 'file missing' });
+    return;
+  }
+  const text = fs.readFileSync(file, 'utf8');
+  const m = /export const ENGINE_VERSION = '([^']*)';/.exec(text);
+  const line = m ? text.slice(0, m.index).split('\n').length : 0;
+  if (!m) findings.push({ rule: 'version', file, line, message: "no `export const ENGINE_VERSION = '…';`" });
+  else if (m[1] !== pkg.version) findings.push({ rule: 'version', file, line, message: `ENGINE_VERSION ${JSON.stringify(m[1])} differs from the package version ${pkg.version} (bump both together)` });
+}
+
 // --- Run -------------------------------------------------------------------------------------------------------------
 
 const files = markdownFiles();
@@ -431,6 +539,9 @@ for (const f of plugin) {
 }
 checkReference();
 checkMarketplace();
+checkVersion();
+const stale = entriesFinding();
+if (stale !== null) findings.push({ rule: 'entries', file: ENTRIES_FILE, line: 0, message: stale });
 
 for (const f of findings) console.log(`[${f.rule}] ${rel(f.file)}:${f.line}  ${f.message}`);
 console.log(`docs: ${files.length} files (and ${linkOnly.length + plugin.length} more for links), ${checked} code blocks type-checked, ${findings.length} finding(s)`);

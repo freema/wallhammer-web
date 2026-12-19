@@ -17,14 +17,16 @@
 // offscreen too and chooses the colour format of the target: `'rgba16f'` keeps colours above 1 for a pass after the
 // scene (bloom of render), handed to `present` as a `PresentPass`.
 
+import type { Disposer } from '../base/dispose.ts';
 import { texelBytes } from '../base/data.ts';
 import type { InstanceData, MeshData, ScalarType, TextureData, TextureFormat, TextureSampling, VertexLayout } from '../base/data.ts';
 import type { BlendFactor, BlendSpec, CullMode, DrawState, Uniforms } from '../base/material.ts';
 import type { DepthMode } from '../base/view.ts';
 import { TEXTURE_UNITS } from '../base/texture-units.ts';
-import type { GL, GpuBuffer, MainSamples, Mesh, Texture } from './gl.ts';
+import type { GL, GpuBuffer, MainSamples, Mesh, ProgramFault, SourceStretch, Texture } from './gl.ts';
 import { Program, bindAttribs, createBuffer, createTexture, drawMesh, forgetContextExtensions, rendererName, tryCreateTexture } from './gl.ts';
 import type { AttribSpec } from './gl.ts';
+import type { DisplayGrade } from '../core/display-grade.ts';
 
 /** A per-instance buffer shared by several meshes; culling rewrites its start. */
 export interface InstanceBuffer {
@@ -53,6 +55,9 @@ export interface BakeInput {
   sampler: string;
   texture: TextureData;
 }
+
+/** Line maps of expanded sources a device keeps for programs not made yet (`Device.noteSourceOrigins`). */
+const SOURCE_ORIGINS_KEPT = 256;
 
 /** Full-screen triangle without vertex data, built from `gl_VertexID`. */
 export const FULLSCREEN_VS = /* glsl */ `#version 300 es
@@ -217,24 +222,9 @@ void main() {
   o_color = vec4(texelFetch(u_src, ivec2(gl_FragCoord.xy), 0).rgb, 1.0);
 }`;
 
-/**
- * A grade of the finished picture, applied to every pixel when the offscreen main target is copied to the canvas
- * (`Device.grade`). In this order: `exposure` multiplies the colour; `lift` raises the dark end toward a colour
- * (`c + lift × (1 − c)`) and `gain` multiplies the result; `gamma` bends the middle (`c ^ (1 / gamma)`, above 1
- * brighter); `saturation` moves the colour away from its grey (0 grey, 1 unchanged); `contrast` moves it away from the
- * middle grey 0.5. The result is clamped to 0–1.
- */
-export interface DisplayGrade {
-  exposure: number;
-  contrast: number;
-  saturation: number;
-  lift: readonly [number, number, number];
-  gamma: readonly [number, number, number];
-  gain: readonly [number, number, number];
-}
-
-/** The grade that changes nothing. */
-export const DEFAULT_DISPLAY_GRADE: DisplayGrade = { exposure: 1, contrast: 1, saturation: 1, lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1] };
+// The grade of the finished picture (`Device.grade`): its type, default and CPU twin live in core.
+export { DEFAULT_DISPLAY_GRADE } from '../core/display-grade.ts';
+export type { DisplayGrade } from '../core/display-grade.ts';
 
 /**
  * The uniforms of a `DisplayGrade` in a program that copies the main target to the canvas (`PRESENT_GRADE_FS`, or the
@@ -433,11 +423,16 @@ export class Device {
    */
   retainUploads = false;
   private readonly programs: Program[] = [];
+  /** Line maps of the sources expanded last (`noteSourceOrigins`), by their text, the oldest dropped first. */
+  private readonly sourceOrigins = new Map<string, readonly SourceStretch[]>();
   private readonly blocks: (() => void)[] = [];
   private readonly depthTargets = new Set<DepthTargetImpl>();
   private readonly colorTargets = new Set<ColorTargetImpl>();
   private readonly layeredTargets = new Set<VolumeTargetImpl | CubeTargetImpl>();
   private readonly meshRecipes = new Map<Mesh, MeshRecipe>();
+  /** The vertex arrays of the meshes made (`createMesh`, `shareMesh`) and not deleted, for `dispose`. */
+  private readonly vaos = new Set<WebGLVertexArrayObject>();
+  private disposed = false;
   /** Vertex buffer → the mesh that owns it, for `writeBuffer`. */
   private readonly vertexOwner = new Map<GpuBuffer, Mesh>();
   private readonly instanceRecipes = new Map<InstanceBuffer, InstanceData>();
@@ -858,7 +853,7 @@ export class Device {
    * owners of GPU objects the device could not make again itself (everything uploaded without `retainUploads`) and
    * for whatever depends on GPU contents that are gone (a rendered shadow map). Returns a function that unregisters.
    */
-  onRestored(fn: () => void): () => void {
+  onRestored(fn: () => void): Disposer {
     this.restoredListeners.push(fn);
     return () => {
       const i = this.restoredListeners.indexOf(fn);
@@ -899,6 +894,8 @@ export class Device {
     }
     this.boundFbo = null;
     this.current = null;
+    // The vertex arrays of the old context are gone; the meshes made again below add theirs.
+    this.vaos.clear();
     // A fresh context selects unit 0; what the objects made again below leave bound is not followed: every unit is
     // unknown and every hold forgotten, until the holders hold their units again.
     this.activeUnit = 0;
@@ -1553,10 +1550,23 @@ export class Device {
    * programs. The status is checked on first use; programs made together compile in parallel in the driver.
    */
   program(label: string, vs: string, fs: string, attribs: Record<string, number> = {}): Program {
-    const p = new Program(this.gl, label, vs, fs, attribs, this.shareShaderStages);
+    const p = new Program(this.gl, label, vs, fs, attribs, this.shareShaderStages, { vs: this.sourceOrigins.get(vs), fs: this.sourceOrigins.get(fs) });
     this.compilingPrograms.push(p);
     this.programs.push(p);
     return p;
+  }
+
+  /**
+   * Notes where the lines of an expanded source came from (the renderer's include expansion calls it for every source
+   * it expands). A program made later from exactly this text keeps the map, and its faults (`checkPrograms`, the
+   * error of its first use) name the include and the include's own line of every line the driver's log names. The
+   * device keeps the maps of the last `SOURCE_ORIGINS_KEPT` sources.
+   */
+  noteSourceOrigins(text: string, stretches: readonly SourceStretch[]): void {
+    const kept = this.sourceOrigins;
+    kept.delete(text);
+    kept.set(text, stretches);
+    while (kept.size > SOURCE_ORIGINS_KEPT) kept.delete(kept.keys().next().value!);
   }
 
   /**
@@ -1566,6 +1576,95 @@ export class Device {
   compiling(): number {
     this.compilingPrograms = this.compilingPrograms.filter((p) => !p.isComplete());
     return this.compilingPrograms.length;
+  }
+
+  /**
+   * Checks every program made so far (made again after a context restore as well) without throwing: waits for the
+   * driver where it still compiles, reads the compile and link status with their logs and returns what failed, one
+   * fault per program, in the order they were made. A program that failed is reported again by every call; its first
+   * use still throws, as without the check. Empty while the context is lost. Programs a bake makes and deletes at
+   * once are not among them (a broken bake throws where it runs).
+   */
+  checkPrograms(): ProgramFault[] {
+    if (this.gl.isContextLost()) return [];
+    const faults: ProgramFault[] = [];
+    for (const p of this.programs) {
+      const f = p.check();
+      if (f) faults.push(f);
+    }
+    return faults;
+  }
+
+  /**
+   * Deletes a program this device made (`program`) on the graphics card: it is no longer checked (`checkPrograms`),
+   * counted (`compiling`) or made again after a context restore, and a use afterwards throws. For a layer that drops
+   * its own programs in its `dispose`; a program a material shares (`Renderer.material`) is not the layer's to delete.
+   */
+  deleteProgram(p: Program): void {
+    const i = this.programs.indexOf(p);
+    if (i >= 0) this.programs.splice(i, 1);
+    this.compilingPrograms = this.compilingPrograms.filter((q) => q !== p);
+    if (this.current === p) {
+      this.gl.useProgram(null);
+      this.current = null;
+    }
+    if (this.presentProgram === p) this.presentProgram = null;
+    if (this.gradeProgram === p) this.gradeProgram = null;
+    p.delete();
+  }
+
+  /**
+   * Deletes everything the device made on the graphics card: every program, uniform block, buffer, vertex array,
+   * texture and target (the main offscreen target too), and forgets its restore listeners and what it kept for a
+   * restore. The device is unusable afterwards; the context itself stays with the canvas. `Engine.dispose` does not
+   * call it: call `engine.device.dispose()` after it when the canvas is dropped for good. Calling it again does nothing.
+   */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    const gl = this.gl;
+    this.dropScene();
+    for (const t of [...this.colorTargets]) this.deleteColorTarget(t);
+    for (const t of [...this.layeredTargets]) this.deleteLayeredTarget(t);
+    for (const t of this.depthTargets) {
+      if (t.fbo) gl.deleteFramebuffer(t.fbo);
+      if (t.texture) gl.deleteTexture(t.texture);
+    }
+    this.depthTargets.clear();
+    // What is left in the count: buffers (meshes, instances, uniform blocks) and textures (uploads, bakes, pixels).
+    for (const [obj, a] of this.allocated) {
+      if (a.kind === 'buffers') gl.deleteBuffer(obj as WebGLBuffer);
+      else if (a.kind === 'textures') {
+        const live = this.liveTexture.get(obj as Texture);
+        gl.deleteTexture(live === undefined ? (obj as Texture) : live);
+      }
+    }
+    this.allocated.clear();
+    this.totals.buffers = 0;
+    this.totals.textures = 0;
+    this.totals.targets = 0;
+    gl.bindVertexArray(null);
+    for (const vao of this.vaos) gl.deleteVertexArray(vao);
+    this.vaos.clear();
+    gl.deleteVertexArray(this.emptyVao);
+    gl.useProgram(null);
+    this.current = null;
+    for (const p of this.programs) p.delete();
+    this.programs.length = 0;
+    this.sourceOrigins.clear();
+    this.compilingPrograms = [];
+    this.presentProgram = null;
+    this.gradeProgram = null;
+    this.blocks.length = 0;
+    this.restoredListeners.length = 0;
+    this.meshRecipes.clear();
+    this.vertexOwner.clear();
+    this.instanceRecipes.clear();
+    this.textureRecipes.clear();
+    this.bakeOf.clear();
+    this.liveTexture.clear();
+    this.unitBinds.fill(UNKNOWN_BINDING);
+    this.heldList.length = 0;
   }
 
   use(p: Program): void {
@@ -1681,6 +1780,7 @@ export class Device {
       buffers.push(ib);
     }
     gl.bindVertexArray(null);
+    this.vaos.add(vao);
     const lines = data.primitive === 'lines';
     const indexType = data.indices ? (data.indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT) : null;
     const mode = lines ? { mode: gl.LINES } : {};
@@ -1718,6 +1818,7 @@ export class Device {
     if (instances) bindAttribs(gl, instances.buffer, instances.layout.stride, this.attribSpecs(instances.layout, locations, 1));
     if (src.indices) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, src.indices);
     gl.bindVertexArray(null);
+    if (vao) this.vaos.add(vao);
     return {
       vao: vao as WebGLVertexArrayObject,
       count: src.count,
@@ -1747,6 +1848,7 @@ export class Device {
   }
 
   deleteMesh(m: Mesh): void {
+    this.vaos.delete(m.vao);
     this.gl.deleteVertexArray(m.vao);
     for (const b of m.buffers ?? []) {
       this.untrack(b);
@@ -1860,7 +1962,7 @@ export class Device {
     gl.drawBuffers(outs.map((_, i) => gl.COLOR_ATTACHMENT0 + i));
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error(`Bake target of ${label} is incomplete`);
 
-    const prog = new Program(gl, label, FULLSCREEN_VS, fs);
+    const prog = new Program(gl, label, FULLSCREEN_VS, fs, {}, false, { fs: this.sourceOrigins.get(fs) });
     prog.use();
     // The bake program is used behind the device's back and deleted below.
     this.current = null;

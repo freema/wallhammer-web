@@ -314,7 +314,7 @@ const cases: [string, () => Result][] = [
     const key = (i: number): string => `${Math.round(P[i * 3]! * 1000)},${Math.round(P[i * 3 + 1]! * 1000)},${Math.round(P[i * 3 + 2]! * 1000)}`;
     for (let i = 0; i < b.vertexCount; i++) {
       const s = sum.get(key(i)) ?? [0, 0, 0];
-      for (let k = 0; k < 3; k++) s[k] += N[i * 3 + k]!;
+      for (let k = 0; k < 3; k++) s[k] = s[k]! + N[i * 3 + k]!;
       sum.set(key(i), s);
     }
     b.edit((_p, _n, v, i) => ({ ...v, dir: sum.get(key(i))! }));
@@ -358,7 +358,7 @@ const cases: [string, () => Result][] = [
   }],
   ['format-24-normal-bytes', () => {
     const b = new MeshBuilder(FORMAT_B);
-    b.with(mat34Scaling(2, 1, 1), () => revolve(b, [[1, 0], [1, 1]], (s) => ({ rgb: [s.u, s.v, 0], ao: 1, flags: [0, 0, 1, 0] }), { segments: 12 }));
+    b.with(mat34Scaling(2, 1, 1), () => revolve(b, [[1, 0], [1, 1]], (s) => ({ rgb: [s.u, s.v, 0] as const, ao: 1, flags: [0, 0, 1, 0] as const }), { segments: 12 }));
     const mesh = b.build({ index: 32 });
     const view = new DataView((mesh.vertices as Uint8Array).buffer);
     let ok = mesh.indices instanceof Uint32Array;
@@ -397,7 +397,7 @@ const cases: [string, () => Result][] = [
   ['deterministic', () => {
     const make = (): Uint8Array => {
       const b = new MeshBuilder(FORMAT_B);
-      sweep(b, [[0, 0, 0], [1, 2, 0], [3, 2, 1]], [[0.2, 0], [0, 0.2], [-0.2, 0]], (s) => ({ rgb: [s.u, s.v, 0.5], ao: 1, flags: [s.i, s.j, 0, 0] }), { subdivide: 5, caps: true });
+      sweep(b, [[0, 0, 0], [1, 2, 0], [3, 2, 1]], [[0.2, 0], [0, 0.2], [-0.2, 0]], (s) => ({ rgb: [s.u, s.v, 0.5] as const, ao: 1, flags: [s.i, s.j, 0, 0] as const }), { subdivide: 5, caps: true });
       return b.vertices();
     };
     const a = make(), c = make();

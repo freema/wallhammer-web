@@ -2,3 +2,5 @@
 // A job posted before it has loaded must still be answered.
 await new Promise((r) => setTimeout(r, 300));
 await import('./cell-thread.ts');
+export {};
+

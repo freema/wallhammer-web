@@ -54,7 +54,7 @@ export function createLife(o: { engine: Engine; plan: WorldPlan; stage: number; 
   const renderer = engine.renderer;
   const R = plan.grid.radiusM;
   const layer = new RigLayer(renderer);
-  renderer.addBefore(layer, o.before);
+  engine.add(layer, { before: o.before });
   const kinds = creatureRigs().map((d, i) => layer.addKind(d, CREATURE_CAP[i] ?? 0));
   const looks: Map<number, CreatureLook>[] = kinds.map(() => new Map());
   const poses: LifePose[] = [];
@@ -133,7 +133,7 @@ export function createLife(o: { engine: Engine; plan: WorldPlan; stage: number; 
     stats: () => ({ near: layer.counts.near, far: layer.counts.far, hidden: layer.counts.hidden, made, capped: counts.capped, logicMs, sites: set.sites.length, routes: set.routes.length }),
     dispose: () => {
       layer.clear();
-      renderer.remove(layer);
+      engine.remove(layer);
     },
   };
 }

@@ -81,10 +81,10 @@ export function towerGroup(engine: Engine<PerspectiveOrbitRig>, material: Materi
     engine.invalidate();
   };
 
-  renderer.beforeFrame.push(() => {
+  renderer.onBeforeFrame(() => {
     const eye = view.eye();
     const distance = Math.hypot(eye[0] - x, eye[1] - centreY, eye[2] - z);
-    const detail = cover.update(radius, distance, view.height, view.setup.fovYDeg * Math.PI / 180);
+    const detail = cover.update({ radiusM: radius, distanceM: distance, viewportHeightPx: view.height, fovYRad: view.setup.fovYDeg * Math.PI / 180 });
     const ready = cover.readyCount;
     if (lod.wantsDetail && uploaded < group.length - Number(hold.checked)) {
       children[uploaded]!.mesh = renderer.createMesh(towers([group[uploaded]!], true), material);

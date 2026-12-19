@@ -44,7 +44,7 @@ export interface PrecisionOptions {
 }
 
 /** Reads `scene`, `depth` and `origin` from the URL hash. */
-export function precisionOptions(q: URLSearchParams): PrecisionOptions {
+export function precisionOptions(q: Pick<URLSearchParams, 'get' | 'has'>): PrecisionOptions {
   const scene = q.get('scene') === 'precision';
   const d = q.get('depth');
   const depth: DepthMode = d === 'standard' || d === 'reversed' || d === 'logarithmic' ? d : scene ? 'reversed' : 'standard';
@@ -224,7 +224,7 @@ export interface PrecisionSceneOptions {
 }
 
 /**
- * The test scene as a renderer layer. Add it after the streamed world: its `beforeFrame` hook widens the scene bounds
+ * The test scene as a renderer layer. Add it after the streamed world: its frame hook (`onBeforeFrame`) widens the scene bounds
  * the streamed world has just set, so the far object lies inside the depth range of the view.
  */
 export class PrecisionScene implements Layer {
@@ -250,7 +250,7 @@ export class PrecisionScene implements Layer {
     const drop = p[1] - PLATEAU_Y;
     const along = Math.sqrt(Math.max(FAR_M * FAR_M - drop * drop, (FAR_M * 0.2) ** 2));
     this.far.anchor = [p[0] + h[0] * along, PLATEAU_Y, p[2] + h[2] * along];
-    r.beforeFrame.push(() => this.widenBounds(r));
+    r.onBeforeFrame(() => this.widenBounds(r));
   }
 
   /** Puts the near object 1 m in front of the camera as it is now, a little left of and below the image centre. */

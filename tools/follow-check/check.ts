@@ -23,7 +23,7 @@ export interface FollowCase {
 const near = (a: number, b: number, eps: number): boolean => Math.abs(a - b) <= eps;
 
 function rig(clearance?: BoomClearance): FollowRig {
-  const r = new FollowRig({ followLag: 0.15, boomReturn: 0.3, pivotHeight: 1.5, minDistance: 0, maxDistance: 12 }, clearance ? { clearance } : {});
+  const r = new FollowRig({ followLagS: 0.15, boomReturnS: 0.3, pivotHeightM: 1.5, minDistanceM: 0, maxDistanceM: 12 }, clearance ? { clearance } : {});
   r.width = 1280;
   r.height = 720;
   r.distance = 6;
@@ -53,7 +53,7 @@ export function runFollowChecks(): FollowCase[] {
     const eyeDist = Math.hypot(eye[0] - r.pivot[0], eye[1] - r.pivot[1], eye[2] - r.pivot[2]);
     add('boom cut to clearance', r.boom === 2.5 && dirOk && fromPivot && asked.max === 6 && near(eyeDist, 2.5, 1e-9), `boom ${r.boom}, eye ${eyeDist.toFixed(6)} m from the pivot, asked max ${asked.max}`);
 
-    // 2. Freed again, the boom grows back smoothly: not at once, 95 % of the gap in boomReturn, all of it later.
+    // 2. Freed again, the boom grows back smoothly: not at once, 95 % of the gap in boomReturnS, all of it later.
     limit = Infinity;
     r.update(1 / 60);
     const first = r.boom;
@@ -68,7 +68,7 @@ export function runFollowChecks(): FollowCase[] {
     add('boom grows back smoothly', smoothOk, `after 1 frame ${first.toFixed(3)} m, after 0.3 s ${at03.toFixed(3)} m (${(((at03 - 2.5) / 3.5) * 100).toFixed(1)} % of the gap), after 1.3 s ${r.boom} m`);
   }
 
-  // 3. The pivot reaches its target: 95 % of a jump in followLag, all of it later, the same at 30 and 120 frames/s.
+  // 3. The pivot reaches its target: 95 % of a jump in followLagS, all of it later, the same at 30 and 120 frames/s.
   {
     const a = rig();
     const b = rig();
@@ -81,18 +81,18 @@ export function runFollowChecks(): FollowCase[] {
     const rateSame = rateDiff < 1e-9;
     for (let i = 0; i < 300; i++) a.update(1 / 60);
     const there = near(a.pivot[0], 20, 1e-9) && near(a.pivot[1], 3.5, 1e-9) && near(a.pivot[2], -4, 1e-9);
-    add('pivot reaches the target', near(share, 0.95, 1e-3) && rateSame && there, `95 % in followLag: ${(share * 100).toFixed(3)} %, 60 vs 120 frames/s differ by ${rateDiff.toExponential(1)} m, settled at ${a.pivot.map((v) => v.toFixed(6)).join(', ')}`);
-    const rigid = new FollowRig({ followLag: 0 });
+    add('pivot reaches the target', near(share, 0.95, 1e-3) && rateSame && there, `95 % in followLagS: ${(share * 100).toFixed(3)} %, 60 vs 120 frames/s differ by ${rateDiff.toExponential(1)} m, settled at ${a.pivot.map((v) => v.toFixed(6)).join(', ')}`);
+    const rigid = new FollowRig({ followLagS: 0 });
     rigid.follow(0, 0, 0);
     rigid.follow(5, 1, 5);
     rigid.update(1 / 60);
-    add('followLag 0 follows rigidly', rigid.pivot[0] === 5 && rigid.pivot[1] === 1 + rigid.setup.pivotHeight && rigid.pivot[2] === 5, `pivot ${rigid.pivot.join(', ')}`);
+    add('followLagS 0 follows rigidly', rigid.pivot[0] === 5 && rigid.pivot[1] === 1 + rigid.setup.pivotHeightM && rigid.pivot[2] === 5, `pivot ${rigid.pivot.join(', ')}`);
   }
 
   // 4. forward() matches yawDeg and the view's heading; a drag to the right turns it toward screen right.
   {
     const r = rig();
-    const fw = [0, 0, 0];
+    const fw: [number, number, number] = [0, 0, 0];
     let worst = 0;
     for (const yaw of [0, 30, 90, -90, 180, -135, 271]) {
       r.yawDeg = yaw;
@@ -139,12 +139,12 @@ export function runFollowChecks(): FollowCase[] {
   }
 
   // 7. Defaults unchanged: extras of 0, no heading and a zero turn step exactly as an untouched rig; the pivot is
-  //    the followed point raised by pivotHeight, eased as before.
+  //    the followed point raised by pivotHeightM, eased as before.
   {
     const a = rig();
     const b = rig();
-    b.extraBoom = 0;
-    b.extraPivot = 0;
+    b.extraBoomM = 0;
+    b.extraPivotM = 0;
     b.followHeading(null);
     b.turnPixels(0, 0);
     let same = true;
@@ -165,8 +165,8 @@ export function runFollowChecks(): FollowCase[] {
   //    distance; the sum stays within the limits; first person takes the pivot extra only.
   {
     const r = rig();
-    r.extraBoom = 2.5;
-    r.extraPivot = 0.2;
+    r.extraBoomM = 2.5;
+    r.extraPivotM = 0.2;
     r.snap();
     const added = r.boom === 8.5 && r.wantedBoom === 8.5 && r.distance === 6 && r.pivot[1] === 2 + (1.5 + 0.2);
     const st = r.state();
@@ -174,29 +174,29 @@ export function runFollowChecks(): FollowCase[] {
     const zoomed = r.distance === 3 && r.wantedBoom === 5.5;
     r.setState(st);
     const restored = r.distance === 6 && r.boom === 8.5 && st.distance === 6;
-    r.extraBoom = 10;
+    r.extraBoomM = 10;
     const capped = r.wantedBoom === 12;
-    r.extraBoom = -20;
+    r.extraBoomM = -20;
     const floored = r.wantedBoom === 0.5;
-    r.extraBoom = 0;
-    r.extraPivot = 0;
+    r.extraBoomM = 0;
+    r.extraPivotM = 0;
     for (let i = 0; i < 300; i++) r.update(1 / 60);
     const removed = r.boom === 6 && r.wantedBoom === 6 && near(r.pivot[1], 3.5, 1e-9);
     const offBoom = r.boom;
     r.distance = 0;
-    r.extraBoom = 3;
-    r.extraPivot = 0.4;
+    r.extraBoomM = 3;
+    r.extraPivotM = 0.4;
     r.snap();
     const e = r.eye();
     const first = r.boom === 0 && r.wantedBoom === 0 && e[1] === r.pivot[1] && r.pivot[1] === 2 + (1.5 + 0.4);
     add('framing extras add and come off', added && zoomed && restored && capped && floored && removed && first, `added ${added}, zoom scales the user's own ${zoomed}, state ${restored}, capped at max ${capped}, floor ${floored}, off again ${removed} (boom ${offBoom} m), first person ${first}`);
   }
 
-  // 9. Heading follow: 95 % of the gap in headingLag, the same at 60 and 120 frames/s, the short way across ±180°,
-  //    paused for headingPause after a user turn, stopped by null.
+  // 9. Heading follow: 95 % of the gap in headingLagS, the same at 60 and 120 frames/s, the short way across ±180°,
+  //    paused for headingPauseS after a user turn, stopped by null.
   {
     const make = (yaw: number): FollowRig => {
-      const r = new FollowRig({ headingLag: 0.6, headingPause: 1 });
+      const r = new FollowRig({ headingLagS: 0.6, headingPauseS: 1 });
       r.yawDeg = yaw;
       r.follow(0, 0, 0);
       return r;
@@ -229,7 +229,7 @@ export function runFollowChecks(): FollowCase[] {
     const at = p.yawDeg;
     for (let i = 0; i < 60; i++) p.update(1 / 60);
     const stopped = p.yawDeg === at;
-    add('heading follow', near(share, 0.95, 1e-3) && rateSame && shortWay && wrapped && held && moves && stopped, `95 % in headingLag: ${(share * 100).toFixed(3)} %, 60 vs 120 frames/s ${Math.abs(a.yawDeg - b.yawDeg).toExponential(1)}°, 170° to −170° the short way ${shortWay} (at ${w.yawDeg.toFixed(4)}°), paused after a turn ${held}, then eases ${moves}, null stops ${stopped}`);
+    add('heading follow', near(share, 0.95, 1e-3) && rateSame && shortWay && wrapped && held && moves && stopped, `95 % in headingLagS: ${(share * 100).toFixed(3)} %, 60 vs 120 frames/s ${Math.abs(a.yawDeg - b.yawDeg).toExponential(1)}°, 170° to −170° the short way ${shortWay} (at ${w.yawDeg.toFixed(4)}°), paused after a turn ${held}, then eases ${moves}, null stops ${stopped}`);
   }
 
   // Processor time of one frame of the rig with a clearance (update + matrix + corner rays into the caller's arrays).

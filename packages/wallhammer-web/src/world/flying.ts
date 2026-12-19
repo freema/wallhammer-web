@@ -2,21 +2,21 @@
 // point mass with a heading, a drawn attitude (pitch and bank) and a hull of spheres turned with that attitude.
 //
 // On the ground it moves along its heading at a crawl (its own speed, run-up, braking and turn rate), follows the
-// ground under it (steps up to `maxStepUp`, leaves the ground over a drop deeper than `maxStepDown`), is held back by
+// ground under it (steps up to `maxStepUpM`, leaves the ground over a drop deeper than `maxStepDownM`), is held back by
 // solids (the hull's spheres, sideways only) and leaves the ground with a leap (`takeOff`): an upward speed and a
 // forward speed added to its own.
 //
 // In the air it is a glider with a polar of one parameter (the lift coefficient, 1 at trim):
-//   lift  = g · (V / trimSpeed)² · cl, along the path's up turned by the bank (lift equals the weight at trimSpeed, cl 1)
-//   drag  = g / glideRatio · (V / trimSpeed)² · (1 + cl²) / 2, plus the flare's share, against the velocity (so L/D is
+//   lift  = g · (V / trimSpeedMps)² · cl, along the path's up turned by the bank (lift equals the weight at trimSpeedMps, cl 1)
+//   drag  = g / glideRatio · (V / trimSpeedMps)² · (1 + cl²) / 2, plus the flare's share, against the velocity (so L/D is
 //           glideRatio at cl 1, the best glide; a steeper or a flatter attitude costs height)
 // The pitch input moves cl between `minLift` and `maxLift`; a bank asks extra lift to hold the turn level
-// (`turnLift`), the most is `maxLoad` × the weight; below `stallSpeed` the lift falls to `stallLift` of itself (a stall)
+// (`turnLift`), the most is `maxLoad` × the weight; below `stallSpeedMps` the lift falls to `stallLift` of itself (a stall)
 // and the drag stays. The lift's horizontal share in a bank turns the path (r = V² / (g tan φ) in a level turn), and
 // the heading follows the path. Beats of the body (`beat`) push along the path and up, eased in and out, in a cycle of
-// `beatRate` a second (`beatPhase`; `beatPulse` makes the push follow the down stroke; with `softBeatRate` light beats
+// `beatHz` a second (`beatPhase`; `beatPulse` makes the push follow the down stroke; with `softBeatHz` light beats
 // are slower). A flare (`brake`) raises the drag and the lift; `fastDrag` adds drag above the trim speed.
-// `pathDamping` damps the slow swing of a glider between climbing and diving. Over `ceilingY` the lift fades out (thin
+// `pathDamping` damps the slow swing of a glider between climbing and diving. Over `ceilingM` the lift fades out (thin
 // air), so the body cannot climb past it. Height and speed are traded honestly: no speed is set,
 // only forces act.
 //
@@ -24,7 +24,7 @@
 // spheres out of the base surface and every solid (`CollisionWorld.sphereContacts`), taking the velocity into the
 // contact away (with `restitution` and `scrapeFriction`), so no wall or floor is passed, however thin. A body in the
 // air touches down when its position comes to the ground under it while it does not rise; it then keeps the speed
-// along its heading and brakes it at `landingDeceleration` down to its crawl. A body that comes to rest in the air held
+// along its heading and brakes it at `landingDecelerationMps2` down to its crawl. A body that comes to rest in the air held
 // up by a sphere of its hull (on top of a solid that is not ground, or on the ground at a slant) is put down there too
 // (`perched`): it levels out, sinking with the levelling so the hull stays on the hold (or comes down on the ground),
 // and stands on that hold until the hold is gone from under its hull.
@@ -40,9 +40,10 @@
 import type { Mat34 } from '../base/mat34.ts';
 import { detAtan2, detSinCos, detSinCosTurns } from '../base/trig.ts';
 import { FixedSteps } from '../core/fixed-steps.ts';
+import { bodySimState } from './body.ts';
+import type { BodySimState, StepHooks } from './body.ts';
 import { newSphereContacts } from './collide.ts';
 import type { CollisionWorld } from './collide.ts';
-import type { WalkerSimState } from './walker.ts';
 
 export interface FlyingBodySetup {
   /**
@@ -61,27 +62,27 @@ export interface FlyingBodySetup {
 
   // --- On the ground ---
   /** Top speed of the crawl forward and backward, m/s. */
-  groundSpeed: number;
-  groundBackSpeed: number;
+  groundSpeedMps: number;
+  groundBackSpeedMps: number;
   /** Speeding up and braking of the crawl, m/s². */
-  groundAcceleration: number;
-  groundDeceleration: number;
+  groundAccelerationMps2: number;
+  groundDecelerationMps2: number;
   /** Braking of a speed above the crawl's (after a touch-down), m/s². */
-  landingDeceleration: number;
+  landingDecelerationMps2: number;
   /** Turn rate of the heading at full `turn` on the ground, rad/s. */
-  groundTurnSpeed: number;
+  groundTurnSpeedRadPerS: number;
   /** The highest step it crawls up, m. */
-  maxStepUp: number;
+  maxStepUpM: number;
   /** A drop deeper than this under it ends the ground: it is in the air, m. */
-  maxStepDown: number;
+  maxStepDownM: number;
   /** Upward speed of a leap off the ground, m/s. */
-  leapSpeed: number;
+  leapSpeedMps: number;
   /** Forward speed a leap adds, m/s. */
-  leapForwardSpeed: number;
+  leapForwardSpeedMps: number;
 
   // --- In the air ---
   /** Speed at which the lift equals the weight at cl 1 (the trim of a level glide), m/s. */
-  trimSpeed: number;
+  trimSpeedMps: number;
   /** Lift over drag at cl 1, the best glide: metres forward per metre of height lost. */
   glideRatio: number;
   /** The lift coefficient at full pitch down (−1) and full pitch up (+1); 1 at pitch 0. */
@@ -95,9 +96,9 @@ export interface FlyingBodySetup {
    */
   turnLift: number;
   /** Below this speed the lift falls (a stall), m/s. */
-  stallSpeed: number;
-  /** Width of the fall of the lift about `stallSpeed`, m/s. */
-  stallBand: number;
+  stallSpeedMps: number;
+  /** Width of the fall of the lift about `stallSpeedMps`, m/s. */
+  stallBandMps: number;
   /** Share of the lift left in a full stall. */
   stallLift: number;
   /**
@@ -107,39 +108,39 @@ export interface FlyingBodySetup {
    */
   pathDamping: number;
   /** Most bank, radians, and its fastest change, rad/s. */
-  maxBank: number;
-  bankRate: number;
+  maxBankRad: number;
+  bankRadPerS: number;
   /** The drawn nose's pitch above the path per unit of cl above 1, radians (an angle of attack). */
-  noseAngle: number;
+  noseAngleRad: number;
   /** Rate at which the drawn pitch follows the path, 1/s. */
-  attitudeRate: number;
-  /** Beat cycles a second while beating (at full effort when `softBeatRate` is set). */
-  beatRate: number;
+  attitudePerS: number;
+  /** Beat cycles a second while beating (at full effort when `softBeatHz` is set). */
+  beatHz: number;
   /**
-   * Beat cycles a second at the lightest effort: the rate then grows with the effort up to `beatRate` at full effort,
-   * so harder beats are also faster. NaN (default): always `beatRate`.
+   * Beat cycles a second at the lightest effort: the rate then grows with the effort up to `beatHz` at full effort,
+   * so harder beats are also faster. NaN (default): always `beatHz`.
    */
-  softBeatRate: number;
+  softBeatHz: number;
   /** Push along the path and up at full `beat`, m/s². */
-  beatThrust: number;
-  beatLift: number;
+  beatThrustMps2: number;
+  beatLiftMps2: number;
   /** Share of the push that follows the down stroke (0: a steady push; 1: none on the up stroke). */
   beatPulse: number;
   /** Seconds over which the beat's effort and the flare ease in and out. */
-  beatEase: number;
+  beatEaseS: number;
   /** Drag added at full `brake` in the air, as a multiple of the drag at cl 1. */
   flareDrag: number;
   /** Lift coefficient added at full `brake` in the air. */
   flareLift: number;
   /**
    * Drag that rises above the trim speed, as a body not built for speed: g / glideRatio · fastDrag · (q − 1)² with
-   * q = (V / trimSpeed)², added while q > 1 (it grows with the fourth power of the speed, a soft top speed). 0
+   * q = (V / trimSpeedMps)², added while q > 1 (it grows with the fourth power of the speed, a soft top speed). 0
    * (default): none.
    */
   fastDrag: number;
   /** Height (world y) at which the lift has faded out, and the height over which it fades, m. */
-  ceilingY: number;
-  ceilingBand: number;
+  ceilingM: number;
+  ceilingBandM: number;
 
   // --- Contacts ---
   /** Share of the speed into a contact given back (0–1). */
@@ -148,7 +149,25 @@ export interface FlyingBodySetup {
   scrapeFriction: number;
   /** Tag of solids the hull does not touch; NaN (default): none. */
   skipTag: number;
+  /**
+   * A contact whose unit normal points up by more than this (its y, 0–1) is a floor that holds a grounded body, not a
+   * side. Default 0.7 (about 45°). Fixed at construction.
+   */
+  floorNormalY: number;
+  /** A body within this above the ground under it, not rising faster than 0.5 m/s, touches down, metres. Default 0.03. Fixed at construction. */
+  landGapM: number;
+  /** Slower than this in the air, held up by a contact from below, the body is put down there (perched), m/s. Default 1. Fixed at construction. */
+  perchSpeedMps: number;
 }
+
+/**
+ * The numbers of a setup that may change while a body lives (`FlyingBody.retune`): the crawl, the leap, the glide, the
+ * beats, the flare, the ceiling and the contacts. The hulls, gravity, the step rate and the step limits are fixed.
+ */
+export type FlyingTuning = Pick<FlyingBodySetup, 'groundSpeedMps' | 'groundBackSpeedMps' | 'groundAccelerationMps2' | 'groundDecelerationMps2' | 'landingDecelerationMps2' | 'groundTurnSpeedRadPerS' | 'leapSpeedMps' | 'leapForwardSpeedMps' | 'trimSpeedMps' | 'glideRatio' | 'minLift' | 'maxLift' | 'maxLoad' | 'turnLift' | 'stallSpeedMps' | 'stallBandMps' | 'stallLift' | 'pathDamping' | 'maxBankRad' | 'bankRadPerS' | 'noseAngleRad' | 'attitudePerS' | 'beatHz' | 'softBeatHz' | 'beatThrustMps2' | 'beatLiftMps2' | 'beatPulse' | 'beatEaseS' | 'flareDrag' | 'flareLift' | 'fastDrag' | 'ceilingM' | 'ceilingBandM' | 'restitution' | 'scrapeFriction' | 'skipTag'>;
+
+/** The fields of `FlyingTuning`. */
+export const FLYING_TUNING_KEYS: readonly (keyof FlyingTuning)[] = ['groundSpeedMps', 'groundBackSpeedMps', 'groundAccelerationMps2', 'groundDecelerationMps2', 'landingDecelerationMps2', 'groundTurnSpeedRadPerS', 'leapSpeedMps', 'leapForwardSpeedMps', 'trimSpeedMps', 'glideRatio', 'minLift', 'maxLift', 'maxLoad', 'turnLift', 'stallSpeedMps', 'stallBandMps', 'stallLift', 'pathDamping', 'maxBankRad', 'bankRadPerS', 'noseAngleRad', 'attitudePerS', 'beatHz', 'softBeatHz', 'beatThrustMps2', 'beatLiftMps2', 'beatPulse', 'beatEaseS', 'flareDrag', 'flareLift', 'fastDrag', 'ceilingM', 'ceilingBandM', 'restitution', 'scrapeFriction', 'skipTag'];
 
 /** What is asked of the body in a step. */
 export interface FlyingIntent {
@@ -162,7 +181,12 @@ export interface FlyingIntent {
   beat: number;
   /** 0..1: in the air a flare (drag and lift); on the ground a stop. */
   brake: number;
-  /** True in the step in which a leap off the ground is asked. */
+  /**
+   * A leap off the ground is asked. `FlyingBody.advance` takes it as an edge: seen once, it is kept inside the body
+   * until the next step runs (also when the call is too short for a step) and used by that step only, as `Walker`
+   * keeps a jump. The body never writes the intent: clear the flag yourself after the frame, or a held flag leaps
+   * again at every touch-down.
+   */
   takeOff: boolean;
 }
 
@@ -178,44 +202,47 @@ export const DEFAULT_FLYING_BODY: Readonly<FlyingBodySetup> = Object.freeze({
   gravity: 9.81,
   stepHz: 60,
   maxStepsPerAdvance: 15,
-  groundSpeed: 1.5,
-  groundBackSpeed: 0.6,
-  groundAcceleration: 3,
-  groundDeceleration: 5,
-  landingDeceleration: 6,
-  groundTurnSpeed: 1.5,
-  maxStepUp: 0.3,
-  maxStepDown: 0.4,
-  leapSpeed: 4,
-  leapForwardSpeed: 2,
-  trimSpeed: 10,
+  groundSpeedMps: 1.5,
+  groundBackSpeedMps: 0.6,
+  groundAccelerationMps2: 3,
+  groundDecelerationMps2: 5,
+  landingDecelerationMps2: 6,
+  groundTurnSpeedRadPerS: 1.5,
+  maxStepUpM: 0.3,
+  maxStepDownM: 0.4,
+  leapSpeedMps: 4,
+  leapForwardSpeedMps: 2,
+  trimSpeedMps: 10,
   glideRatio: 8,
   minLift: 0.3,
   maxLift: 1.8,
   maxLoad: 3,
   turnLift: 1,
-  stallSpeed: 6,
-  stallBand: 1,
+  stallSpeedMps: 6,
+  stallBandMps: 1,
   stallLift: 0.3,
   pathDamping: 1,
-  maxBank: 0.8,
-  bankRate: 1.5,
-  noseAngle: 0.25,
-  attitudeRate: 4,
-  beatRate: 2,
-  softBeatRate: Number.NaN,
-  beatThrust: 5,
-  beatLift: 4,
+  maxBankRad: 0.8,
+  bankRadPerS: 1.5,
+  noseAngleRad: 0.25,
+  attitudePerS: 4,
+  beatHz: 2,
+  softBeatHz: Number.NaN,
+  beatThrustMps2: 5,
+  beatLiftMps2: 4,
   beatPulse: 0,
-  beatEase: 0.25,
+  beatEaseS: 0.25,
   flareDrag: 3,
   flareLift: 0.6,
   fastDrag: 0,
-  ceilingY: Infinity,
-  ceilingBand: 10,
+  ceilingM: Infinity,
+  ceilingBandM: 10,
   restitution: 0,
   scrapeFriction: 0.3,
   skipTag: Number.NaN,
+  floorNormalY: 0.7,
+  landGapM: 0.03,
+  perchSpeedMps: 1,
 });
 
 /** Numbers of one saved state (`FlyingBody.saveState`). */
@@ -231,15 +258,10 @@ const PASSES = 2;
 const MAX_SUBSTEPS = 24;
 /** Below this speed in the air the path has no direction: no lift, the heading stays, m/s. */
 const MIN_AIR_SPEED = 0.5;
-/** A contact normal steeper than this up counts as a floor (the ground holds a grounded body), not a side. */
-const FLOOR_NY = 0.7;
-/** The position within this above the ground under it, not rising faster than `LAND_RISE`, touches down, m and m/s. */
-const LAND_GAP = 0.03;
+/** A body rising faster than this does not touch down (with `landGapM`), m/s. */
 const LAND_RISE = 0.5;
 /** Slower than this in the air the drawn pitch no longer follows the path but levels out, m/s. */
 const PITCH_SPEED = 2;
-/** Slower than this in the air, held up by a contact from below, the body is put down there (perched), m/s. */
-const PERCH_SPEED = 1;
 /** How far below the hull a perched body looks for its hold, m. */
 const PERCH_PROBE = 0.05;
 /** Farthest a perched body that levels out sinks in one step to stay on its hold, m. */
@@ -254,10 +276,10 @@ const clamp = (x: number, lo: number, hi: number): number => (x < lo ? lo : x > 
 /**
  * A body that crawls and flies over a `CollisionWorld` (see the file comment). Call `advance(dt, intent)` once per
  * frame (or `step` from a script) and draw at `renderPosition`, `renderYaw`, `renderPitch`, `renderBank` or
- * `renderMatrix`.
+ * `renderMatrix`. The setup is fixed at construction; `retune` changes the numbers of `FlyingTuning`.
  */
 export class FlyingBody {
-  readonly setup: FlyingBodySetup;
+  readonly setup: Readonly<FlyingBodySetup>;
   readonly world: CollisionWorld;
   /** The point under the middle of the body, metres. */
   readonly position = new Float64Array(3);
@@ -297,7 +319,10 @@ export class FlyingBody {
   private readonly dt: number;
   private readonly fixed: FixedSteps;
   private dueIntent: FlyingIntent | null = null;
-  private duePrepare: ((intent: FlyingIntent) => void) | null = null;
+  private dueHooks: StepHooks<FlyingIntent> | null = null;
+  private dueIndex = 0;
+  /** A `takeOff` seen by `advance` and not yet used by a step. */
+  private pendingTakeOff = false;
   /** A solid held the hull up from below in the last move through the air. */
   private held = false;
   private readonly prev = new Float64Array(3);
@@ -318,7 +343,7 @@ export class FlyingBody {
     this.setup = { ...DEFAULT_FLYING_BODY, ...setup };
     const s = this.setup;
     if (!(s.stepHz > 0)) throw new Error('FlyingBody: stepHz must be positive');
-    if (!(s.trimSpeed > 0) || !(s.glideRatio > 0)) throw new Error('FlyingBody: trimSpeed and glideRatio must be positive');
+    if (!(s.trimSpeedMps > 0) || !(s.glideRatio > 0)) throw new Error('FlyingBody: trimSpeedMps and glideRatio must be positive');
     let rmin = Infinity;
     for (const hull of [s.hull, s.groundHull ?? s.hull]) {
       if (hull.length < 4 || hull.length % 4 !== 0) throw new Error('FlyingBody: a hull is spheres of four numbers each');
@@ -343,6 +368,18 @@ export class FlyingBody {
     return this.fixed.alpha;
   }
 
+  /**
+   * Changes the numbers of `FlyingTuning` from the next step on; a field left out keeps its value. The state is kept.
+   * Make the object once and change its fields when it is called every step (a tag skipped while flown).
+   */
+  retune(o: Partial<FlyingTuning>): void {
+    const s = this.setup as FlyingBodySetup;
+    for (const k of FLYING_TUNING_KEYS) {
+      const v = o[k];
+      if (v !== undefined) s[k] = v;
+    }
+  }
+
   /** Length of the velocity, m/s. */
   get speed(): number {
     const v = this.velocity;
@@ -361,14 +398,14 @@ export class FlyingBody {
   }
 
   /**
-   * Puts the body at a point with heading `yaw` (left out: it keeps its heading, as `Walker.teleport`), still, on the ground when the ground there is within `maxStepUp`
+   * Puts the body at a point with heading `yaw` (left out: it keeps its heading, as `Walker.teleport`), still, on the ground when the ground there is within `maxStepUpM`
    * below `y` (it is set onto it), otherwise in the air.
    */
   teleport(x: number, y: number, z: number, yaw?: number): void {
     if (yaw === undefined) yaw = this.yaw;
     const p = this.position;
-    const g = this.world.groundAt(x, z, y, this.setup.maxStepUp);
-    this.grounded = y - g <= this.setup.maxStepUp;
+    const g = this.world.groundBelow(x, y, z, this.setup.maxStepUpM);
+    this.grounded = y - g <= this.setup.maxStepUpM;
     this.perched = false;
     this.held = false;
     p[0] = x;
@@ -388,6 +425,7 @@ export class FlyingBody {
     this.impactSpeed = 0;
     this.steps = 0;
     this.fixed.reset();
+    this.pendingTakeOff = false;
     this.prev.set(p);
     this.prevYaw = this.yaw;
     this.prevPitch = 0;
@@ -396,31 +434,55 @@ export class FlyingBody {
     this.updateAttitude();
   }
 
+  /** Puts the body on the ground at the column (x, z) with heading `yaw`, as `teleport` does: on the highest surface there (`topAt`). */
+  setDown(x: number, z: number, yaw?: number): void {
+    this.teleport(x, this.world.topAt(x, z), z, yaw);
+  }
+
   /**
    * Advances by real seconds in fixed steps; returns the number of steps taken. Leftover time carries to the next call,
-   * so one call of 1/30 s and two of 1/60 s end in the same place. A `takeOff` is seen by the first step only.
-   * `prepare`, when given, is called with `intent` before every step, so a controller can write the intent from the
-   * state of that step (`FlightAssist.advance` does); make it once, not per call.
+   * so one call of 1/30 s and two of 1/60 s end in the same place. A `takeOff` is kept for the next step, also when
+   * no step is due in this call, and used by that step only; `intent` is never written (clear the flag yourself).
+   * `hooks.beforeStep` may write the intent before every step from the state of that step (`FlightAssist.advance`
+   * does); a `takeOff` it turns on counts for that step. `hooks.afterStep` follows every step.
    */
-  advance(dt: number, intent: FlyingIntent, prepare?: (intent: FlyingIntent) => void): number {
+  advance(dt: number, intent: FlyingIntent, hooks?: StepHooks<FlyingIntent>): number {
+    if (intent.takeOff) this.pendingTakeOff = true;
     if (!(dt > 0)) return 0;
     this.dueIntent = intent;
-    this.duePrepare = prepare ?? null;
+    this.dueHooks = hooks ?? null;
+    this.dueIndex = 0;
     const n = this.fixed.advance(dt, this.stepDue, this.setup.maxStepsPerAdvance);
     this.dueIntent = null;
-    this.duePrepare = null;
+    this.dueHooks = null;
     return n;
   }
 
+  /** One step due in `advance`: the caller's intent as `beforeStep` leaves it, the kept take-off on the first step. */
   private readonly stepDue = (): void => {
-    const i = this.dueIntent!;
-    if (this.duePrepare) this.duePrepare(i);
-    this.step(i);
-    i.takeOff = false;
+    const it = this.dueIntent!;
+    const hooks = this.dueHooks;
+    const i = this.dueIndex++;
+    let leap = this.pendingTakeOff;
+    if (hooks?.beforeStep) {
+      const asked = it.takeOff;
+      hooks.beforeStep(it, i);
+      if (it.takeOff && !asked) leap = true;
+    }
+    this.pendingTakeOff = false;
+    this.stepWith(it, leap);
+    if (hooks?.afterStep) hooks.afterStep(i);
   };
 
-  /** One fixed step (for scripts and tests). */
+  /** One fixed step (for scripts and tests): `intent.takeOff`, or a take-off kept by `advance`, leaps in it. */
   step(intent: FlyingIntent): void {
+    const leap = intent.takeOff || this.pendingTakeOff;
+    this.pendingTakeOff = false;
+    this.stepWith(intent, leap);
+  }
+
+  /** One fixed step with `intent`; `leap` in the place of its `takeOff`. */
+  private stepWith(intent: FlyingIntent, leap: boolean): void {
     const s = this.setup;
     const dt = this.dt;
     const p = this.position;
@@ -432,42 +494,42 @@ export class FlyingBody {
     this.contacts = 0;
     this.impactSpeed = 0;
     // The beats' effort and the flare, eased; the cycle runs while there is effort.
-    const ease = s.beatEase > 0 ? dt / s.beatEase : 1;
+    const ease = s.beatEaseS > 0 ? dt / s.beatEaseS : 1;
     this.beatEffort += clamp(clamp(intent.beat, 0, 1) - this.beatEffort, -ease, ease);
     this.flare += clamp((this.grounded ? 0 : clamp(intent.brake, 0, 1)) - this.flare, -ease, ease);
     if (this.beatEffort > 1e-3) {
-      this.beatPhase += (!Number.isNaN(s.softBeatRate) ? s.softBeatRate + (s.beatRate - s.softBeatRate) * this.beatEffort : s.beatRate) * dt;
+      this.beatPhase += (!Number.isNaN(s.softBeatHz) ? s.softBeatHz + (s.beatHz - s.softBeatHz) * this.beatEffort : s.beatHz) * dt;
       this.beatPhase -= Math.floor(this.beatPhase);
     }
-    if (this.grounded) this.groundStep(intent);
+    if (this.grounded) this.groundStep(intent, leap);
     else this.airStep(intent);
     this.steps++;
   }
 
   // --- The ground -------------------------------------------------------------------------------------------------------
 
-  private groundStep(intent: FlyingIntent): void {
+  private groundStep(intent: FlyingIntent, leap: boolean): void {
     const s = this.setup;
     const dt = this.dt;
     const p = this.position;
     const v = this.velocity;
     this.held = false;
     // The heading: turned at the crawl's rate (positive turn to the right, which lowers the yaw).
-    this.yaw = wrap(this.yaw - clamp(intent.turn, -1, 1) * s.groundTurnSpeed * dt);
+    this.yaw = wrap(this.yaw - clamp(intent.turn, -1, 1) * s.groundTurnSpeedRadPerS * dt);
     const sc = detSinCos(this.yaw, this.sc);
     const fx = -sc[0], fz = -sc[1];
     // The speed along the heading, toward the wanted one.
     let u = v[0]! * fx + v[2]! * fz;
     const ask = clamp(intent.forward, -1, 1) * (1 - clamp(intent.brake, 0, 1));
-    const want = ask >= 0 ? ask * s.groundSpeed : ask * s.groundBackSpeed;
-    const over = u > s.groundSpeed || u < -s.groundBackSpeed;
-    const rate = over ? s.landingDeceleration : (want > 0 ? u < want : u > want) && Math.abs(want) > Math.abs(u) - 1e-9 ? s.groundAcceleration : s.groundDeceleration;
+    const want = ask >= 0 ? ask * s.groundSpeedMps : ask * s.groundBackSpeedMps;
+    const over = u > s.groundSpeedMps || u < -s.groundBackSpeedMps;
+    const rate = over ? s.landingDecelerationMps2 : (want > 0 ? u < want : u > want) && Math.abs(want) > Math.abs(u) - 1e-9 ? s.groundAccelerationMps2 : s.groundDecelerationMps2;
     u += clamp(want - u, -rate * dt, rate * dt);
     v[0] = fx * u;
     v[1] = 0;
     v[2] = fz * u;
     // Pitch and bank level out.
-    const k = clamp(s.attitudeRate * dt, 0, 1);
+    const k = clamp(s.attitudePerS * dt, 0, 1);
     const levelled = Math.abs(this.pitch * k) + Math.abs(this.bank * k);
     this.pitch -= this.pitch * k;
     this.bank -= this.bank * k;
@@ -475,11 +537,11 @@ export class FlyingBody {
     // Move, held back sideways by solids.
     this.move(dt, true);
     // The ground under it: stepped onto, or left over a drop.
-    const g = this.world.groundAt(p[0]!, p[2]!, p[1]!, s.maxStepUp);
+    const g = this.world.groundBelow(p[0]!, p[1]!, p[2]!, s.maxStepUpM);
     this.groundY = g;
     if (this.perched) {
       // On a hold: onto the ground when it is near, into the air when the hold is gone.
-      if (g >= p[1]! - s.maxStepDown) {
+      if (g >= p[1]! - s.maxStepDownM) {
         this.perched = false;
         p[1] = g;
       } else if (levelled > PERCH_LEVELLED && this.settle(g)) {
@@ -489,17 +551,17 @@ export class FlyingBody {
         this.perched = false;
         this.grounded = false;
       }
-    } else if (g < p[1]! - s.maxStepDown) {
+    } else if (g < p[1]! - s.maxStepDownM) {
       this.grounded = false;
     } else p[1] = g;
     this.liftCoefficient = 0;
     this.load = 0;
     this.stalled = false;
-    if (intent.takeOff && this.grounded) {
+    if (leap && this.grounded) {
       // UP: the leap is along the world's up.
-      v[0] = v[0]! + fx * s.leapForwardSpeed;
-      v[1] = v[1]! + s.leapSpeed;
-      v[2] = v[2]! + fz * s.leapForwardSpeed;
+      v[0] = v[0]! + fx * s.leapForwardSpeedMps;
+      v[1] = v[1]! + s.leapSpeedMps;
+      v[2] = v[2]! + fz * s.leapForwardSpeedMps;
       this.grounded = false;
       this.takeOffs++;
     }
@@ -513,8 +575,8 @@ export class FlyingBody {
     const p = this.position;
     const v = this.velocity;
     // The bank toward the asked one at its rate.
-    const wantBank = clamp(intent.turn, -1, 1) * s.maxBank;
-    this.bank += clamp(wantBank - this.bank, -s.bankRate * dt, s.bankRate * dt);
+    const wantBank = clamp(intent.turn, -1, 1) * s.maxBankRad;
+    this.bank += clamp(wantBank - this.bank, -s.bankRadPerS * dt, s.bankRadPerS * dt);
     const V = Math.sqrt(v[0]! * v[0]! + v[1]! * v[1]! + v[2]! * v[2]!);
     // The path's direction (the heading's when there is too little speed).
     let tx: number, ty: number, tz: number;
@@ -533,13 +595,13 @@ export class FlyingBody {
     let cl = 1 + (pitchIn >= 0 ? pitchIn * (s.maxLift - 1) : pitchIn * (1 - s.minLift)) + this.flare * s.flareLift;
     const cb = detSinCos(this.bank, this.sc)[1];
     if (cb > 0.05) cl *= 1 + s.turnLift * (1 / cb - 1);
-    const q = (V * V) / (s.trimSpeed * s.trimSpeed);
+    const q = (V * V) / (s.trimSpeedMps * s.trimSpeedMps);
     // Stall: the lift falls over the band about the stall speed.
-    const x = s.stallBand > 0 ? clamp((V - s.stallSpeed) / s.stallBand + 0.5, 0, 1) : V >= s.stallSpeed ? 1 : 0;
+    const x = s.stallBandMps > 0 ? clamp((V - s.stallSpeedMps) / s.stallBandMps + 0.5, 0, 1) : V >= s.stallSpeedMps ? 1 : 0;
     const share = s.stallLift + (1 - s.stallLift) * x * x * (3 - 2 * x);
-    this.stalled = V < s.stallSpeed;
+    this.stalled = V < s.stallSpeedMps;
     // Thin air under the ceiling.
-    const ceil = s.ceilingBand > 0 ? clamp((s.ceilingY - p[1]!) / s.ceilingBand, 0, 1) : p[1]! < s.ceilingY ? 1 : 0;
+    const ceil = s.ceilingBandM > 0 ? clamp((s.ceilingM - p[1]!) / s.ceilingBandM, 0, 1) : p[1]! < s.ceilingM ? 1 : 0;
     // The beats' push, pulsing with the stroke when `beatPulse` asks it.
     const pulse = 1 + s.beatPulse * detSinCosTurns(this.beatPhase - 0.25, this.sc)[1];
     const push = this.beatEffort * (pulse > 0 ? pulse : 0) * ceil;
@@ -568,9 +630,9 @@ export class FlyingBody {
     const sb = bsc[0], cbk = bsc[1];
     const lx = ux * cbk + px * sb, ly = uy * cbk + py * sb, lz = uz * cbk + pz * sb;
     // UP: gravity and the beats' lift along the world's up.
-    v[0] = v[0]! + (lift * lx - drag * tx + push * s.beatThrust * tx) * dt;
-    v[1] = v[1]! + (lift * ly - drag * ty + push * s.beatThrust * ty + push * s.beatLift - s.gravity) * dt;
-    v[2] = v[2]! + (lift * lz - drag * tz + push * s.beatThrust * tz) * dt;
+    v[0] = v[0]! + (lift * lx - drag * tx + push * s.beatThrustMps2 * tx) * dt;
+    v[1] = v[1]! + (lift * ly - drag * ty + push * s.beatThrustMps2 * ty + push * s.beatLiftMps2 - s.gravity) * dt;
+    v[2] = v[2]! + (lift * lz - drag * tz + push * s.beatThrustMps2 * tz) * dt;
     // The heading follows the path.
     // The heading follows the path, but never round through a stall: only while the path goes forward of it.
     const hx = v[0]!, hz = v[2]!;
@@ -578,10 +640,10 @@ export class FlyingBody {
     if (hx * hx + hz * hz > MIN_AIR_SPEED * MIN_AIR_SPEED && -(hx * hf[0] + hz * hf[1]) > 0) this.yaw = detAtan2(-hx, -hz);
     // The drawn pitch: the path's angle plus the nose above it; nearly without a path (at the top of a stall, dropping
     // off a hold) or while held up from below the body levels out.
-    const k = clamp(s.attitudeRate * dt, 0, 1);
+    const k = clamp(s.attitudePerS * dt, 0, 1);
     if (V > PITCH_SPEED && !this.held) {
       const h = Math.sqrt(hx * hx + hz * hz);
-      const nose = clamp(detAtan2(v[1]!, h) + s.noseAngle * (cl - 1), -1.2, 1.2);
+      const nose = clamp(detAtan2(v[1]!, h) + s.noseAngleRad * (cl - 1), -1.2, 1.2);
       this.pitch += (nose - this.pitch) * k;
     } else {
       this.pitch -= this.pitch * k;
@@ -590,9 +652,9 @@ export class FlyingBody {
     this.updateAttitude();
     this.move(dt, false);
     // Touch-down: the position at the ground under it, not rising.
-    const g = this.world.groundAt(p[0]!, p[2]!, p[1]! + LAND_GAP, 0);
+    const g = this.world.groundBelow(p[0]!, p[1]! + this.setup.landGapM, p[2]!, 0);
     this.groundY = g;
-    if (p[1]! <= g + LAND_GAP && v[1]! <= LAND_RISE) {
+    if (p[1]! <= g + this.setup.landGapM && v[1]! <= LAND_RISE) {
       this.touchDownSpeed = v[1]! < 0 ? -v[1]! : 0;
       p[1] = g;
       v[1] = 0;
@@ -603,7 +665,7 @@ export class FlyingBody {
       v[2] = -f[1] * u;
       this.grounded = true;
       this.touchDowns++;
-    } else if (this.held && v[0]! * v[0]! + v[1]! * v[1]! + v[2]! * v[2]! < PERCH_SPEED * PERCH_SPEED) {
+    } else if (this.held && v[0]! * v[0]! + v[1]! * v[1]! + v[2]! * v[2]! < this.setup.perchSpeedMps * this.setup.perchSpeedMps) {
       // At rest on a hold that is not ground: put down there.
       this.touchDownSpeed = 0;
       v[0] = 0;
@@ -617,14 +679,14 @@ export class FlyingBody {
 
   /**
    * A perched body levelling out sinks with it, by at most `PERCH_SETTLE` in this step, so the hull rests on its hold
-   * (perched there, touching) or the ground under the middle is within `maxStepDown` (down on it). Returns false, the
+   * (perched there, touching) or the ground under the middle is within `maxStepDownM` (down on it). Returns false, the
    * position unchanged, when neither is in reach.
    */
   private settle(g: number): boolean {
     const p = this.position, top = p[1]!;
     for (let d = 0; d <= PERCH_SETTLE + 1e-9; d += PERCH_PROBE) {
       p[1] = top - d;
-      if (g >= p[1]! - this.setup.maxStepDown) {
+      if (g >= p[1]! - this.setup.maxStepDownM) {
         p[1] = g;
         this.perched = false;
         return true;
@@ -655,7 +717,7 @@ export class FlyingBody {
       const cy = p[1]! + R[1]! * lx + R[4]! * ly + R[7]! * lz - PERCH_PROBE;
       const cz = p[2]! + R[2]! * lx + R[5]! * ly + R[8]! * lz;
       const m = this.world.sphereContacts(cx, cy, cz, r, c, s.skipTag);
-      for (let j = 0; j < m; j++) if (c.depth[j]! > deepest && c.ny[j]! > FLOOR_NY) deepest = c.depth[j]!;
+      for (let j = 0; j < m; j++) if (c.depth[j]! > deepest && c.ny[j]! > this.setup.floorNormalY) deepest = c.depth[j]!;
     }
     return deepest;
   }
@@ -697,7 +759,7 @@ export class FlyingBody {
             if (!(d > 0)) continue;
             if (onGround) {
               // The ground under a crawling body is its footing, not a contact: only sides push, sideways.
-              if (c.solid[j]! < 0 || ny > FLOOR_NY) continue;
+              if (c.solid[j]! < 0 || ny > this.setup.floorNormalY) continue;
               const l = Math.sqrt(nx * nx + nz * nz);
               if (!(l > 1e-6)) continue;
               d *= l;
@@ -709,7 +771,7 @@ export class FlyingBody {
             p[1] = p[1]! + ny * d;
             p[2] = p[2]! + nz * d;
             moved = true;
-            if (!onGround && ny > FLOOR_NY) this.held = true;
+            if (!onGround && ny > this.setup.floorNormalY) this.held = true;
             if (pass === 0) this.contacts++;
             const vn = v[0]! * nx + v[1]! * ny + v[2]! * nz;
             if (vn < 0) {
@@ -745,13 +807,14 @@ export class FlyingBody {
 
   // --- Drawing ----------------------------------------------------------------------------------------------------------
 
-  /** Position between the last two steps for drawing. `alpha`: default the body's own (from `advance`). */
-  renderPosition(out: Float64Array | number[], alpha?: number): void {
+  /** Position between the last two steps for drawing, written to `out` and returned. `alpha`: default the body's own (from `advance`). */
+  renderPosition<T extends Float64Array | number[]>(out: T, alpha?: number): T {
     const a = this.alphaOf(alpha);
     const p = this.position, q = this.prev;
     out[0] = q[0]! + (p[0]! - q[0]!) * a;
     out[1] = q[1]! + (p[1]! - q[1]!) * a;
     out[2] = q[2]! + (p[2]! - q[2]!) * a;
+    return out;
   }
 
   /** Heading between the last two steps for drawing, radians. */
@@ -800,9 +863,14 @@ export class FlyingBody {
 
   // --- State ------------------------------------------------------------------------------------------------------------
 
+  /** Bytes of one saved state (`FLYING_BODY_STATE_BYTES`). */
+  get stateBytes(): number {
+    return FLYING_BODY_STATE_BYTES;
+  }
+
   /**
    * Writes the whole moving state (position, velocity, attitude, ground contact, the beats, the previous step for
-   * drawing, leftover time, the counters) into `out` (at least `FLYING_BODY_STATE_BYTES` from `offset`; default a new
+   * drawing, leftover time, a kept take-off, the counters) into `out` (at least `FLYING_BODY_STATE_BYTES` from `offset`; default a new
    * array) and returns it. The setup and the collision world are not state.
    */
   saveState(out?: Uint8Array, offset = 0): Uint8Array {
@@ -835,7 +903,8 @@ export class FlyingBody {
     f[31] = this.fixed.leftover;
     f[32] = this.perched ? 1 : 0;
     f[33] = this.held ? 1 : 0;
-    for (let i = 34; i < STATE_FLOATS; i++) f[i] = 0;
+    f[34] = this.pendingTakeOff ? 1 : 0;
+    for (let i = 35; i < STATE_FLOATS; i++) f[i] = 0;
     const o = out ?? new Uint8Array(FLYING_BODY_STATE_BYTES);
     if (o.length < offset + FLYING_BODY_STATE_BYTES) throw new Error('FlyingBody.saveState: the output is too short');
     o.set(this.stateView, offset);
@@ -875,20 +944,13 @@ export class FlyingBody {
     this.fixed.leftover = f[31]!;
     this.perched = f[32] === 1;
     this.held = f[33] === 1;
+    this.pendingTakeOff = f[34] === 1;
     this.updateAttitude();
   }
 
-  /** This body as a part of a simulation's state (`Simulation.addState`), like `Walker.simState`. */
-  simState(name: string): WalkerSimState {
-    const buf = new Uint8Array(FLYING_BODY_STATE_BYTES);
-    return {
-      name,
-      save: (w) => w.bytes(this.saveState(buf)),
-      load: (r) => {
-        r.into(buf);
-        this.loadState(buf);
-      },
-    };
+  /** This body as a part of a simulation's state (`Simulation.addState`), like `Walker.simState`: throws unless `sim.hz` equals `stepHz`. */
+  simState(name: string, sim: { readonly hz: number }): BodySimState {
+    return bodySimState('FlyingBody', name, sim, this.setup.stepHz, FLYING_BODY_STATE_BYTES, (out) => this.saveState(out), (b) => this.loadState(b));
   }
 }
 

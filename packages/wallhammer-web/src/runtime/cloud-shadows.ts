@@ -9,6 +9,7 @@
 // eye on a flat world, with the cover, the cloud type and the precipitation. The volumetric clouds and the cloud shell
 // read it.
 
+import type { Disposer } from '../base/dispose.ts';
 import type { Vec3 } from '../base/math.ts';
 import type { View } from '../base/view.ts';
 import type { EnvSlot } from '../base/env-slot.ts';
@@ -50,6 +51,13 @@ export interface CloudShadowSource {
    */
   readonly shadowDepthGlsl: string;
   /**
+   * Brings what `bindShadowDepth` binds up to this frame, when the source makes it in its own `prepare`, which may
+   * come later in the frame than the draw of the texture (the volumetric clouds' weather map). Called before
+   * `bindShadowDepth` in every frame that draws the texture; the source must then not make it a second time in that
+   * frame. Optional: a source whose textures do not change needs none.
+   */
+  prepareShadowDepth?(device: Device, view: View): void;
+  /**
    * Binds the source's textures for a draw of the texture and returns its uniforms, or null when the pattern alone
    * should make this draw (the source is faded out or not ready).
    */
@@ -78,7 +86,8 @@ export class CloudShadowLayer implements Layer {
   source: CloudShadowSource | null = null;
   private readonly link: EnvironmentLink;
   private readonly renderer: Renderer;
-  private readonly target: ColorTarget | null;
+  /** The texture's target, or null where it cannot be made (or after `dispose`). */
+  private target: ColorTarget | null;
   private readonly program: Program | null;
   private readonly byPlace: boolean;
   /** The cover by place carries regions (`CloudCoverField.regions`). */
@@ -87,12 +96,19 @@ export class CloudShadowLayer implements Layer {
   private sourceProgram: { source: CloudShadowSource; program: Program } | null = null;
   private _enabled = true;
   private sinceDraw = Infinity;
+  /** `Environment.weatherChanges` at the last frame handed over. */
+  private weatherSeen: number;
+  private disposed = false;
+  private readonly stopFrame: Disposer;
+  /** Takes the listener of a context restore off the device. */
+  private readonly unlistenRestore: () => void;
 
   constructor(renderer: Renderer, link: EnvironmentLink, slot: EnvSlot<CloudShadowParams, CloudShadowValues>, o: CloudShadowOptions = {}) {
     this.slot = slot;
     this.link = link;
     this.renderer = renderer;
     this.interval = Math.max(1, o.interval ?? 4);
+    this.weatherSeen = link.env.weatherChanges;
     const p = slot.params;
     if (o.extentM !== undefined) p.extentM = o.extentM;
     if (o.size !== undefined) p.size = o.size;
@@ -103,18 +119,46 @@ export class CloudShadowLayer implements Layer {
     this.regions = fieldSlot !== undefined && cloudFieldHasRegions(fieldSlot);
     this.program = this.target ? renderer.device.program('cloud shadow', FILL_VS, renderer.resolve(cloudShadowFillFs(this.fillOptions()), 'other')) : null;
     // A fresh context holds an empty texture.
-    renderer.device.onRestored(() => (this.sinceDraw = Infinity));
+    this.unlistenRestore = renderer.device.onRestored(() => (this.sinceDraw = Infinity));
     // Before the environment is packed, so this frame's eye and draw decision go into this frame's block.
-    renderer.beforeFrame.unshift((view) => {
-      p.active = this._enabled && this.target !== null;
-      p.eye = viewEye(view);
-      const c = renderer.upCenter();
-      const wo = renderer.worldOrigin;
-      p.reference = c ?? [-wo[0], -wo[1], -wo[2]];
-      p.radiusM = c && renderer.radialUp ? renderer.radialUp.radiusM : null;
-      this.sinceDraw++;
-      p.redraw = this.sinceDraw >= this.interval || this.eyeLeft(p);
-    });
+    this.stopFrame = renderer.onBeforeFrame(this.handFrame, { early: true });
+  }
+
+  /** Hands this frame's eye, reference and draw decision to the slot. */
+  private readonly handFrame = (view: View): void => {
+    const p = this.slot.params;
+    const renderer = this.renderer;
+    p.active = this._enabled && this.target !== null;
+    p.eye = viewEye(view);
+    const c = renderer.upCenter();
+    const wo = renderer.worldOrigin;
+    p.reference = c ?? [-wo[0], -wo[1], -wo[2]];
+    p.radiusM = c && renderer.radialUp ? renderer.radialUp.radiusM : null;
+    // A weather set through `Environment.setWeather` is in the texture of the same frame.
+    const weatherChanges = this.link.env.weatherChanges;
+    if (weatherChanges !== this.weatherSeen) {
+      this.weatherSeen = weatherChanges;
+      this.sinceDraw = Infinity;
+    }
+    this.sinceDraw++;
+    p.redraw = this.sinceDraw >= this.interval || this.eyeLeft(p);
+  };
+
+  /**
+   * Deletes the texture's target, takes the layer's hooks out of the renderer's frame and of the device's restore,
+   * and turns the slot's texture off (`cloudLight` computes the share everywhere again, as with `enabled` false);
+   * `texture` is null afterwards. Its programs stay with the device, which keeps every program it made. Calling it
+   * again does nothing.
+   */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.stopFrame();
+    this.unlistenRestore();
+    this.slot.params.active = false;
+    this.slot.params.redraw = false;
+    if (this.target) this.renderer.device.deleteColorTarget(this.target);
+    this.target = null;
   }
 
   /** The options of the fill's program: the cover by place, and its regions only where the slot has them. */
@@ -159,13 +203,17 @@ export class CloudShadowLayer implements Layer {
     return Math.max(Math.abs(du), Math.abs(dv)) > last.extentM / 8;
   }
 
-  prepare(device: Device, _view: View): void {
+  prepare(device: Device, view: View): void {
+    if (this.disposed) return;
     const v = this.link.value(this.slot);
     if (v?.redraw && v.projection && this.target && this.program) {
       // The texture must not be read on its unit while it is drawn into.
       device.texture(CLOUD_SHADOW_UNIT, null);
       const texels = { u_cloudShadowTexels: { float: this.target.width } };
       const source = this.source;
+      // The source's layer is prepared after this one: what its shadows read must be this frame's already (a weather
+      // that was set is in the clouds and in their shadows in the same frame).
+      source?.prepareShadowDepth?.(device, view);
       const extra = source ? source.bindShadowDepth(device) : null;
       if (source && extra) {
         if (this.sourceProgram?.source !== source) {
@@ -187,6 +235,9 @@ export class CloudShadowLayer implements Layer {
   draw(_ctx: DrawContext): void {}
 }
 
+/** `CloudWeatherMap.madeFrom` of a map whose faces were drawn from several inputs; no text of `inputs` equals it. */
+const MIXED = 'mixed';
+
 export interface CloudWeatherMapOptions {
   /** Texels along each edge of a cube face (radial up) or of the tile (flat). Default 256 and 128. */
   size?: number;
@@ -203,7 +254,7 @@ export interface CloudWeatherMapOptions {
  * `cloudFieldSlot`'s cover by place when the block holds it, otherwise the frame's cover. Flat: a tile of `tileM`
  * around the eye with the frame's cover. It is made whole in the first frame and after a context loss; while its
  * inputs change it is refreshed every `interval` frames, one cube face per frame. Read it with `CLOUD_WEATHER_GLSL`
- * after `bind`.
+ * after `bind`. `dispose` deletes its target.
  */
 export class CloudWeatherMap implements Layer {
   readonly name: string = 'cloud-weather';
@@ -218,8 +269,9 @@ export class CloudWeatherMap implements Layer {
   draws = 0;
   /** Flat worlds: (centre x, centre z in render space, edge in metres, 0) of the tile, for `cloudWeatherTile`. */
   readonly tile: [number, number, number, number] = [0, 0, 0, 0];
+  /** The cube map (radial up), or null: on a flat world, where it cannot be made, and after `dispose`. */
   readonly cube: CubeTarget | null;
-  private readonly flat: ColorTarget | null;
+  private flat: ColorTarget | null;
   private readonly program: Program | null;
   private readonly size: number;
   private readonly tileM: number;
@@ -228,13 +280,24 @@ export class CloudWeatherMap implements Layer {
   private readonly renderer: Renderer;
   /** Faces still to draw in this refresh. */
   private pending: number[] = [];
+  /**
+   * The inputs every face of the map was drawn from, or is being drawn from in the refresh under way: '' before the
+   * first frame and after a context loss, `MIXED` once a face of the refresh under way was drawn from other inputs
+   * than the faces before it (the map then matches no inputs until it is drawn anew).
+   */
   private madeFrom = '';
   private sinceRefresh = Infinity;
+  /** `Environment.weatherChanges` at the last frame prepared. */
+  private weatherSeen: number;
+  private disposed = false;
+  /** Takes the listener of a context restore off the device. */
+  private readonly unlistenRestore: () => void;
 
   constructor(renderer: Renderer, link: EnvironmentLink, o: CloudWeatherMapOptions = {}) {
     this.renderer = renderer;
     this.link = link;
     this.interval = Math.max(1, o.interval ?? 30);
+    this.weatherSeen = link.env.weatherChanges;
     const radial = renderer.radialUp !== null;
     this.size = o.size ?? (radial ? 256 : 128);
     this.tileM = o.tileM ?? 64000;
@@ -244,7 +307,24 @@ export class CloudWeatherMap implements Layer {
     const byPlace = radial && this.fieldSlot !== null;
     const regions = byPlace && cloudFieldHasRegions(this.fieldSlot!);
     this.program = this.cube || this.flat ? renderer.device.program('cloud weather', FILL_VS, renderer.resolve(cloudWeatherFillFs(regions ? { cloudField: byPlace, cloudRegions: true } : { cloudField: byPlace }), 'other')) : null;
-    renderer.device.onRestored(() => (this.madeFrom = ''));
+    this.unlistenRestore = renderer.device.onRestored(() => (this.madeFrom = ''));
+  }
+
+  /**
+   * Deletes the map's target and takes its listener off the device's restore; `cube` is null afterwards, `bind` binds
+   * nothing and `prepare` does nothing. Its program stays with the device, which keeps every program it made. Calling
+   * it again does nothing.
+   */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.unlistenRestore();
+    const device = this.renderer.device;
+    if (this.cube) device.deleteLayeredTarget(this.cube);
+    if (this.flat) device.deleteColorTarget(this.flat);
+    (this as { cube: CubeTarget | null }).cube = null;
+    this.flat = null;
+    this.pending.length = 0;
   }
 
   /** What the map is made of in this frame, as text: a change starts a refresh. */
@@ -268,18 +348,28 @@ export class CloudWeatherMap implements Layer {
   }
 
   prepare(device: Device, view: View): void {
-    if (!this.program) return;
+    if (!this.program || this.disposed) return;
     this.sinceRefresh++;
     const now = this.inputs(view);
-    // First frame or a fresh context: every face in this frame. Later, while the inputs change, one face per frame.
+    // A weather set through `Environment.setWeather` that changes the map's inputs is in the whole map in this frame:
+    // the one frame the engine draws for the change must not leave old faces beside a new one. (A refresh whose faces
+    // are of several inputs matches none, so it is made whole as well.)
+    const weatherChanges = this.link.env.weatherChanges;
+    const jump = weatherChanges !== this.weatherSeen && now !== this.madeFrom;
+    this.weatherSeen = weatherChanges;
+    // First frame, a fresh context or a weather that was set: every face in this frame. Later, while the inputs
+    // change by themselves, one face per frame.
     const whole = this.madeFrom === '';
-    if (whole || (now !== this.madeFrom && this.pending.length === 0 && this.sinceRefresh >= this.interval)) {
+    if (whole || jump || (now !== this.madeFrom && this.pending.length === 0 && this.sinceRefresh >= this.interval)) {
       this.pending = this.cube ? [0, 1, 2, 3, 4, 5] : [0];
       this.madeFrom = now;
       this.sinceRefresh = 0;
       if (this.flat) this.placeTile(view);
     }
     if (this.pending.length === 0) return;
+    // The inputs moved on inside this refresh: its faces are of several inputs. Marked, so that the inputs coming back
+    // to those of its first face do not pass the map off as made from them; the next refresh makes it whole.
+    if (now !== this.madeFrom) this.madeFrom = MIXED;
     const k = this.rules;
     const uniforms = {
       u_weatherTexels: { float: this.size },
@@ -293,7 +383,7 @@ export class CloudWeatherMap implements Layer {
       this.draws++;
       return;
     }
-    const n = whole ? 6 : 1;
+    const n = whole || jump ? 6 : 1;
     for (let i = 0; i < n && this.pending.length > 0; i++) {
       const face = this.pending.shift()!;
       device.fillLayer(this.cube!, face, this.program, { ...uniforms, u_weatherFace: { int: face } });

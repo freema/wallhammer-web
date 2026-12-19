@@ -45,9 +45,9 @@ import { TRACE_KIND, TRACE_LIFE_S } from './trace-kinds.ts';
  */
 export const CAR_SETUP: Partial<WheeledBodySetup> = {
   mass: COMPACT_CAR.mass,
-  halfWidth: COMPACT_CAR.halfWidth,
-  halfHeight: COMPACT_CAR.halfHeight,
-  halfLength: COMPACT_CAR.halfLength,
+  halfWidthM: COMPACT_CAR.halfWidth,
+  halfHeightM: COMPACT_CAR.halfHeight,
+  halfLengthM: COMPACT_CAR.halfLength,
   hullY: 0.22,
 };
 /**
@@ -55,7 +55,7 @@ export const CAR_SETUP: Partial<WheeledBodySetup> = {
  * the centre of mass, springs of 26,000 N/m and dampers of 3,200 N·s/m, 0.35 m long with 0.22 m of travel, the rear
  * wheels gripping a little more than the front ones, driven at the rear.
  */
-export const CAR_WHEELS = { mountY: -0.06, restLength: 0.35, travel: 0.22, stiffness: 26000, damping: 3200, frontGrip: 1, rearGrip: 1.05, drive: 'rear' } as const;
+export const CAR_WHEELS = { mountY: -0.06, restLengthM: 0.35, travelM: 0.22, stiffness: 26000, damping: 3200, frontGrip: 1, rearGrip: 1.05, drive: 'rear' } as const;
 
 /** The figure at the wheel, kg: a load on the car at the seat, `DRIVER_RISE_M` over the cushion. */
 export const DRIVER_KG = 80;
@@ -200,7 +200,7 @@ export class Cars {
     this.riderWalker = riderWalker;
     const rs = riderWalker.setup;
     // Ground beside the car a little lower or higher than a step still counts (a car stands on its wheels' contacts).
-    this.stand = { radius: rs.radius, height: rs.height, maxStepUp: rs.maxStepUp, maxRise: rs.maxStepUp + 0.05 };
+    this.stand = { radiusM: rs.radiusM, heightM: rs.heightM, maxStepUpM: rs.maxStepUpM, maxRiseM: rs.maxStepUpM + 0.05 };
     const bodies = places.map(() => new WheeledBody(world, { ...CAR_SETUP, wheels: carWheels() }));
     this.bodies = bodies;
     this.restHeight = bodies[0]!.restHeight;
@@ -258,8 +258,7 @@ export class Cars {
   /** Puts car `i` at rest on the ground at (x, z) with the heading `yaw` (radians); a driver stays in. */
   put(i: number, x: number, z: number, yaw: number): void {
     const b = this.bodies[i]!;
-    const g = this.world.groundAt(x, z, 1e4, 0);
-    b.teleport(x, g + b.restHeight, z, yaw);
+    b.setDown(x, z, yaw);
     b.syncObstacle();
     this.synced[i] = true;
   }
@@ -330,7 +329,7 @@ export class Cars {
   doorSpot(i: number, side: number, out: Float64Array = new Float64Array(4)): Float64Array {
     const b = this.bodies[i]!;
     this.toWorld(i, side * COMPACT_CAR.doorSpot[0], 0, COMPACT_CAR.doorSpot[1], out);
-    out[1] = this.world.groundAt(out[0]!, out[2]!, b.position[1]! + 0.3, 0.6);
+    out[1] = this.world.groundBelow(out[0]!, b.position[1]! + 0.3, out[2]!, 0.6);
     out[3] = b.yaw;
     return out;
   }
@@ -349,7 +348,7 @@ export class Cars {
   private sideSpot(i: number, side: number, out: Float64Array, o: number): void {
     const b = this.bodies[i]!, r = this.riderWalker.setup;
     const d = this.doorSpot(i, side, this.p);
-    const s = this.toWorld(i, side * -(b.setup.halfWidth + r.radius + 0.03), 0, COMPACT_CAR.doorSpot[1], this.q);
+    const s = this.toWorld(i, side * -(b.setup.halfWidthM + r.radiusM + 0.03), 0, COMPACT_CAR.doorSpot[1], this.q);
     out[o] = s[0]!;
     out[o + 1] = s[2]!;
     out[o + 2] = d[0]!;
@@ -384,7 +383,7 @@ export class Cars {
     const d2 = this.doorSpot(i, 1, this.p);
     const y = p[1]!;
     // The way there: a slide that ends near the place (it may graze something on the way).
-    const out = this.world.slide(p[0]!, p[2]!, r.radius, y + r.maxStepUp, y + r.height, d2[0]! - p[0]!, d2[2]! - p[2]!, this.slide);
+    const out = this.world.slide(p[0]!, p[2]!, r.radiusM, y + r.maxStepUpM, y + r.heightM, d2[0]! - p[0]!, d2[2]! - p[2]!, this.slide);
     return Math.hypot(out.x - d2[0]!, out.z - d2[2]!) < 0.15;
   }
 
@@ -450,7 +449,7 @@ export class Cars {
   /** Where the figure stands beside the driven car's door on `side`: x, ground y, z and the car's heading. */
   private besideDoor(out: Float64Array): Float64Array {
     const d = this.doorSpot(this.car, this.side, out);
-    d[1] = this.world.groundAt(d[0]!, d[2]!, d[1]! + 0.4, 0.4);
+    d[1] = this.world.groundBelow(d[0]!, d[1]! + 0.4, d[2]!, 0.4);
     return d;
   }
 
@@ -474,7 +473,7 @@ export class Cars {
   /** Advances by `dt` seconds of frames in the group's fixed steps; returns the steps taken. */
   advance(dt: number): number {
     this.fillIntents();
-    return this.group.advance(dt, this.intents, this.afterGroupStep);
+    return this.group.advance(dt, this.intents, this.groupHooks);
   }
 
   /** Share of the way from the last step to the next one, 0–1: draw the cars, doors and the figure at it. */
@@ -488,9 +487,11 @@ export class Cars {
   }
 
   /** The group's hook: what follows a step, then the drivers of the next one. */
-  private readonly afterGroupStep = (): void => {
-    this.afterStep();
-    this.fillIntents();
+  private readonly groupHooks = {
+    afterStep: (): void => {
+      this.afterStep();
+      this.fillIntents();
+    },
   };
 
   /** What follows every step of the group: the obstacle boxes, the doors, the getting in or out, the tyre marks. */
@@ -592,7 +593,7 @@ export class Cars {
     const st = this.q;
     st[0] = m[0]! * spotX + m[6]! * spotZ + m[9]!;
     st[2] = m[2]! * spotX + m[8]! * spotZ + m[11]!;
-    st[1] = this.world.groundAt(st[0], st[2], m[10]! + 0.3, 0.6);
+    st[1] = this.world.groundBelow(st[0], m[10]! + 0.3, st[2], 0.6);
     st[3] = heading;
     const seatX = COMPACT_CAR.seat[0], seatZ = COMPACT_CAR.seat[2];
     const seatLy = COMPACT_CAR.seat[1] - this.restHeight;
@@ -689,5 +690,5 @@ export class Cars {
 
 /** The wheels of `fourWheels` where the compact car's mesh has them, with the cars' mounts, springs and dampers. */
 function carWheels() {
-  return fourWheels({ halfTrack: COMPACT_CAR.halfTrack, frontZ: COMPACT_CAR.frontAxleZ, rearZ: COMPACT_CAR.rearAxleZ, radius: COMPACT_CAR.wheelRadius, ...CAR_WHEELS });
+  return fourWheels({ halfTrackM: COMPACT_CAR.halfTrack, frontZ: COMPACT_CAR.frontAxleZ, rearZ: COMPACT_CAR.rearAxleZ, radiusM: COMPACT_CAR.wheelRadius, ...CAR_WHEELS });
 }

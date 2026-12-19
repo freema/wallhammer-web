@@ -33,8 +33,8 @@ Then open <http://127.0.0.1:5281/planet/>. Another port: `EXAMPLES_PORT=5291 doc
 - `G` drops to the ground under the camera and walks there, and back to the free camera (see
   [Walk mode](#walk-mode)). While walking, `E` greets the figure near the start and passes it the box, `T` waves,
   `J` reads and `X` sits (see [Acts](#acts)), `P` switches the movement profile (`default`, `heavy`, `light`).
-- `N` (dev server only, free camera) switches the mark mode: a click pins a note to the point under the cursor, kept
-  with the view, a picture and facts of the place in `internal/marks/` (see
+- `N` (dev server only, in the free camera and while walking) switches the mark mode: a click pins a note to the
+  point under the cursor, kept with the view, a picture and facts of the place in `internal/marks/` (see
   [Marks](../../packages/wallhammer-web/docs/marks.md)).
 - The line at the bottom always shows the height, the speed, the patches drawn, the time of a frame and the GPU
   memory; while walking, the figure's state and speed, whether it stands on the ground and the solids within 10 m in
@@ -67,7 +67,7 @@ URL hash (kept up to date while flying by hand):
 | `vol` | 1 | `0` keeps only the cloud shell: no volumetric clouds near the ground. |
 | `cover` | none | `0`–`1`: one cloud cover over the whole planet in place of the profile and its patches (rain from 0.6). |
 | `deck` | none | `1` lays a low deck (300–1300 m, under the heaped clouds) over the coast of the sea views, a region of the cover by place with its own cover, type and cloud layer; `fog` a sea fog from the water up to 500 m there instead. `K` and `__wh.setDeck(on)` take it away and bring it back; the views `deck-above`, `deck-edge`, `deck-below`, `deck-far` and `deck-fog` show it. |
-| `seaorder` | none | `after` draws the near sea after the clouds (`moveCloudsBefore`), an order once advised for water: from inside or above a cloud sheet the water then shows through it (compare `#deck=fog&view=deck-fog` with and without). |
+| `seaorder` | none | `after` draws the near sea after the clouds (`engine.add(engine.cloudVolume, { before: seaNear })`), an order once advised for water: from inside or above a cloud sheet the water then shows through it (compare `#deck=fog&view=deck-fog` with and without). |
 | `movie` | 0 | `1` plays the movie from the start as soon as the page has loaded. |
 | `bars` | 1 | `0` plays the movie without the letterbox bars. |
 | `walk` | 0 | `1` starts walking on the ground under the start place; `pitch` is then the following view's and `dist` its boom. Without `lat` and `lon` the place, the heading and the hour are the walk's own start (see [Walk mode](#walk-mode)). |
@@ -246,7 +246,7 @@ jumps, a drag turns the view, the wheel sets the boom.
 The body is the shared pathfinder figure (`examples/shared/src/figures/`), 1.75 m tall, walking at 1.4 m/s and
 running at 4.6 m/s, the speeds its strides of 1.0 and 2.3 m a pass belong to. How it carries its weight is a movement
 profile (`examples/shared/src/figures/profiles.ts`, `profile=`, key `P`): the walker's run-up, braking and running
-turn (the engine's `deceleration`, `runAcceleration`, `turnSpeedAtRun`; `default` runs up in 0.67 s, stops from a run
+turn (the engine's `decelerationMps2`, `runAccelerationMps2`, `turnSpeedAtRunRadPerS`; `default` runs up in 0.67 s, stops from a run
 in 0.84 m and turns at a run with a radius of about 1.8 m, `heavy` and `light` are slower and quicker), its speed on
 slopes (the engine's `uphillSpeedLoss`, `downhillSpeedGain`, `downhillSpeedLoss`, `slopeSpeedFloor`: with `default`
 about 31 % slower up a 20° slope, a little faster down gentle ones and slower down steep ones, never below 35 % of the
@@ -261,7 +261,7 @@ walker's chart, where +y is up: `fitToGround` keeps the feet on its collision wo
 rocks), lowers the pelvis and tilts the soles with the slope (`align`), faded out in the air. The bones are then
 stood on the sphere with the chart's frame at the feet. The parts are lit as the planet's objects are and cast
 shadows; while walking the shadow map covers only the near 60 m with a 0.12 m penumbra
-(`renderer.setShadowFit`), so the figure's shadow is sharp, and leaving the walk puts the page's own back.
+(`renderer.setShadows`), so the figure's shadow is sharp, and leaving the walk puts the page's own back.
 
 ### Acts
 
@@ -378,8 +378,8 @@ standing or walking sole within 3 cm of the ground, none 3 cm into it, the same 
 acts (greet and give: the box moves no faster than a hand by more than 3 cm a frame, both hands within 4 cm of the
 meeting point at the hand-over, the box in the other's hand; give back; a wave while walking; reading and putting the
 book away; sit, stand and walk on; the gazes within their limits; the same bones and props twice). It ends with
-`planet: all checks passed`; a problem prints a line `FAILED: …` and the exit code is 1. CI runs it after the other
-checks.
+`planet: all checks passed`; a problem prints a line `FAILED: …` and the exit code is 1. The release workflow runs it after
+the other checks.
 
 The golden test of the workspace holds the generator and the flight as "planet example cells" and "planet example
 flight", and fingerprints of the other pure parts: "planet example weather" (`planetCloudField`, `planetWeatherAt`),

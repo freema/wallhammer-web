@@ -6,13 +6,31 @@ import { FlatWorld, cellKey } from '../../packages/wallhammer-web/src/gen-core/i
 import type { CellContent, CellId } from '../../packages/wallhammer-web/src/gen-core/index.ts';
 import { DEFAULT_STREAMING } from '../../packages/wallhammer-web/src/world/index.ts';
 import type { CellProvider, CellResult, StreamingConfig } from '../../packages/wallhammer-web/src/world/index.ts';
-import type { Renderer } from '../../packages/wallhammer-web/src/render/index.ts';
+import { Renderer } from '../../packages/wallhammer-web/src/render/index.ts';
+import type { Device } from '../../packages/wallhammer-web/src/gpu/index.ts';
+import type { View } from '../../packages/wallhammer-web/src/base/view.ts';
 import type { KeptBackend, KeptFile } from '../../packages/wallhammer-web/src/platform/kept-store.ts';
+
+/** A real renderer on a device that does nothing: the source of the pass base states (`Renderer.passDrawState`). */
+export function blankRenderer(shadows: ConstructorParameters<typeof Renderer>[1]['shadows'] = {}): Renderer {
+  const known: Record<string, unknown> = { lost: false, depthMode: 'standard', uniformBlock: () => ({ update() {} }), depthTarget: () => ({ texture: {} }), pixelTexture: () => ({}) };
+  const device = new Proxy(known, { get: (t, k) => (typeof k === 'string' && k in t ? t[k] : () => undefined) }) as unknown as Device;
+  return new Renderer(device, { palette: new Float32Array(4), shadows });
+}
+
+let states: Renderer | null = null;
 
 /** Just enough of a renderer for a `StreamedWorld` whose cells hold no meshes. */
 export function fakeRenderer(): Renderer {
+  const hooks: ((view: View) => void)[] = [];
   const r = {
-    beforeFrame: [] as (() => void)[],
+    passDrawState: (pass: Parameters<Renderer['passDrawState']>[0]) => (states ??= blankRenderer()).passDrawState(pass),
+    // The hooks a world registers, kept so that a case can run a frame's start by hand: `frameHooks[0](view)`.
+    frameHooks: hooks,
+    onBeforeFrame: (fn: (view: View) => void) => {
+      hooks.push(fn);
+      return () => void hooks.splice(hooks.indexOf(fn), 1);
+    },
     device: { onRestored: () => () => {}, retainUploads: true, memory: () => ({ total: 0 }), deleteMesh() {}, deleteInstances() {}, shareMesh() {} },
     bounds: null,
     worldOrigin: [0, 0, 0],

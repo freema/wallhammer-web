@@ -12,8 +12,8 @@ export interface FreeControl {
   turnPixels(dx: number, dy: number): void;
   /** Multiplies the speed (above 1 is faster). */
   scaleSpeed(factor: number): void;
-  /** Moves for `dtSeconds`; the inputs are −1…1 (forward, right, up). Returns whether the view is still moving. */
-  move(forward: number, right: number, up: number, dtSeconds: number, boost: boolean): boolean;
+  /** Moves for `dtS`; the inputs are −1…1 (forward, right, up). Returns whether the view is still moving. */
+  move(forward: number, right: number, up: number, dtS: number, boost: boolean): boolean;
 }
 
 /** Keys of each movement as `KeyboardEvent.code` values; any of the listed keys counts. */
@@ -50,15 +50,17 @@ export interface FreeInputOptions {
   grab?: boolean;
   /** Class the canvas gets for the duration of a drag (for the cursor). */
   draggingClass?: string;
+  /** Longest real-time step of `step()` without an argument, seconds. Default 0.1. */
+  maxStepS?: number;
 }
 
 export interface FreeInput {
   /**
    * Applies the held keys to the view once per frame, before rendering. Without an argument the step is the real time
-   * since the previous call (at most 0.1 s; the first call after a rest steps by 0). Returns whether a movement key is
+   * since the previous call (at most `maxStepS`; the first call after a rest steps by 0). Returns whether a movement key is
    * held or the view still moves.
    */
-  step(dtSeconds?: number): boolean;
+  step(dtS?: number): boolean;
   /** Detaches the listeners and releases a locked pointer. */
   dispose(): void;
 }
@@ -133,12 +135,13 @@ export function bindFreeInput(canvas: HTMLCanvasElement, view: FreeControl, opti
 
   const axis = (plus: readonly string[], minus: readonly string[]): number => (plus.some((c) => held.has(c)) ? 1 : 0) - (minus.some((c) => held.has(c)) ? 1 : 0);
   let last = 0;
+  const maxStepS = options.maxStepS ?? 0.1;
   return {
-    step(dtSeconds?: number): boolean {
-      let dt = dtSeconds;
+    step(dtS?: number): boolean {
+      let dt = dtS;
       if (dt === undefined) {
         const now = performance.now();
-        dt = last > 0 ? Math.min(0.1, (now - last) / 1000) : 0;
+        dt = last > 0 ? Math.min(maxStepS, (now - last) / 1000) : 0;
         last = now;
       }
       const forward = axis(keys.forward, keys.back);

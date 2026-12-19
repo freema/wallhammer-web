@@ -110,7 +110,7 @@ export function computeSky(E: FrameEnvironment, p: SkyParams): SkyValues {
  * clouds near the horizon do not shimmer. With `fw = 0` it is exactly the field of the ground's cloud shadows. */
 const CLOUD_FIELD_AA = CLOUD_OCTAVES.map(([w, f, o, seed]) => `${w} * mix(0.5, vnoise(q * ${f} + ${o}, ${seed}u), 1.0 - smoothstep(0.3, 0.7, fw * ${f}))`).join('\n    + ');
 
-/** GLSL of the slot, registered as `<sky>`. Needs `<header>` and `<noise>` before it. */
+/** GLSL of the slot, registered as `<sky>` (it needs `<noise>`, which a source that lacks it gets before it). */
 export const SKY_GLSL = /* glsl */ `
 float skyCloudField(vec2 q, float fw) {
   return ${CLOUD_FIELD_AA};
@@ -275,5 +275,6 @@ export function skySlot(params: Partial<SkyParams> = {}): EnvSlot<SkyParams, Sky
       v.cloudFadeM,
     ],
     glsl: SKY_GLSL,
+    glslNeeds: ['noise'],
   };
 }

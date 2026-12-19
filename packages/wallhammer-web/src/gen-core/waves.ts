@@ -40,7 +40,7 @@ export interface WaveTrain {
 
 export interface WaveFieldOptions {
   /** Wind speed in m/s. */
-  windSpeedMs: number;
+  windSpeedMps: number;
   /** Direction the wind blows toward in the plane (x, z); need not be a unit vector. */
   towardX: number;
   towardZ: number;
@@ -61,7 +61,7 @@ export interface WaveFieldOptions {
 export function waveTrains(o: WaveFieldOptions): WaveTrain[] {
   const n = Math.max(1, Math.min(WAVE_TRAINS_MAX, Math.round(o.count ?? WAVE_TRAINS_MAX)));
   const g = WAVE_GRAVITY;
-  const u = Math.max(0.5, o.windSpeedMs);
+  const u = Math.max(0.5, o.windSpeedMps);
   const spread = o.spreadRad ?? 0.7;
   const sharp = Math.min(1, Math.max(0, o.sharpness ?? 0.6));
   const shortest = Math.min(1, Math.max(0.02, o.shortest ?? 1 / 8));

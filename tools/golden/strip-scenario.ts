@@ -177,7 +177,7 @@ function checkMeshes(c: MeshCheck): unknown[] {
     const reversed = [...cells].reverse().map((cell) => stripMesh(net, surface, cell, opts)).reverse();
     meshes.forEach((m, i) => {
       const r = reversed[i];
-      if (m === null ? r !== null : r === null || r === undefined || !eq(m.mesh.vertices, r.mesh.vertices)) throw new Error(`${c.name}: cell ${cellKey(cells[i]!)} differs with the order of generation`);
+      if (m === null ? r !== null : r === null || r === undefined || !eq(m.mesh.vertices as Uint8Array, r.mesh.vertices as Uint8Array)) throw new Error(`${c.name}: cell ${cellKey(cells[i]!)} differs with the order of generation`);
     });
     // (a)
     if (!c.near) {

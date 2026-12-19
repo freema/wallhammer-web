@@ -20,6 +20,7 @@
 // Where the graphics card cannot draw into float textures, and in the slot's reference quality
 // (`AtmosphereParams.reference`), every pixel integrates its own ray as `atmosphereSky` does.
 
+import type { Disposer } from '../base/dispose.ts';
 import type { Vec3 } from '../base/math.ts';
 import type { View } from '../base/view.ts';
 import type { ColorTarget, Device, Program, Texture } from '../gpu/index.ts';
@@ -202,11 +203,15 @@ export class AtmosphereLayer implements Layer {
   private readonly renderer: Renderer;
   private readonly program: Program;
   private readonly tables: Texture;
-  /** The sky table and the program that fills it, or null where float textures cannot be drawn into. */
-  private readonly sky: ColorTarget | null;
+  /** The sky table and the program that fills it, or null where float textures cannot be drawn into (or after `dispose`). */
+  private sky: ColorTarget | null;
   private readonly skyProgram: Program | null;
   /** What the sky table was last filled from, or null when it has to be filled whatever the frame holds. */
   private filledFrom: Float32Array | null = null;
+  private disposed = false;
+  private readonly stopEye: Disposer;
+  /** Takes the listener of a context restore off the device. */
+  private readonly unlistenRestore: () => void;
 
   /** The slot must be part of the renderer's Frame block (and its `EnvironmentLink`), so `<atmosphere>` is the real one. */
   constructor(renderer: Renderer, slot: AtmosphereSlot) {
@@ -219,16 +224,37 @@ export class AtmosphereLayer implements Layer {
     this.sky = renderer.device.colorTarget(ATMOSPHERE_SKY_TABLE.width, ATMOSPHERE_SKY_TABLE.height, 3, 'rgba16f');
     this.skyProgram = this.sky ? renderer.device.program('atmosphere sky table', SKY_VS, renderer.resolve(ATMOSPHERE_TABLE_FS, 'other')) : null;
     // A fresh context holds an empty table.
-    renderer.device.onRestored(() => (this.filledFrom = null));
+    this.unlistenRestore = renderer.device.onRestored(() => (this.filledFrom = null));
     // Before the environment is packed, so the eye of this frame's view goes into this frame's block.
-    renderer.beforeFrame.unshift((view) => {
-      const eye = viewEye(view);
-      const p = slot.params;
-      p.eye = eye;
-      if (!eye) return;
-      const c = renderer.upCenter();
-      p.eyeHeightM = c ? Math.hypot(eye[0] - c[0], eye[1] - c[1], eye[2] - c[2]) - slot.medium.radiusM : eye[1] - p.groundY;
-    });
+    this.stopEye = renderer.onBeforeFrame(this.handEye, { early: true });
+  }
+
+  /** Hands the view's eye and its height above the ground sphere to the slot. */
+  private readonly handEye = (view: View): void => {
+    const eye = viewEye(view);
+    const slot = this.slot;
+    const p = slot.params;
+    p.eye = eye;
+    if (!eye) return;
+    const c = this.renderer.upCenter();
+    p.eyeHeightM = c ? Math.hypot(eye[0] - c[0], eye[1] - c[1], eye[2] - c[2]) - slot.medium.radiusM : eye[1] - p.groundY;
+  };
+
+  /**
+   * Deletes the slot's tables on the graphics card and the sky table, takes the layer's hooks out of the renderer's
+   * frame and of the device's restore, and stops drawing for good (`bindTables` binds nothing afterwards). Its programs
+   * stay with the device, which keeps every program it made. Calling it again does nothing.
+   */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    const device = this.renderer.device;
+    this.stopEye();
+    this.unlistenRestore();
+    device.deleteTexture(this.tables);
+    if (this.sky) device.deleteColorTarget(this.sky);
+    this.sky = null;
+    this.filledFrom = null;
   }
 
   /**
@@ -237,6 +263,7 @@ export class AtmosphereLayer implements Layer {
    * frame).
    */
   bindTables(device: Device): void {
+    if (this.disposed) return;
     device.holdTexture(ATMOSPHERE_TABLE_UNIT, this.tables);
     device.texture(ATMOSPHERE_TABLE_UNIT - 1, null);
   }
@@ -249,7 +276,7 @@ export class AtmosphereLayer implements Layer {
   /** Fills the sky table when what it was filled from has changed. */
   prepare(device: Device, view: View): void {
     const p = this.slot.params;
-    if (!this.sky || !this.skyProgram) return;
+    if (this.disposed || !this.sky || !this.skyProgram) return;
     if (!this.usesSkyTable || view.pixelGrowth <= 0 || !(p.exposure > 0)) {
       this.filledFrom = null;
       return;
@@ -288,7 +315,7 @@ export class AtmosphereLayer implements Layer {
   }
 
   draw(ctx: DrawContext): void {
-    if (ctx.pass !== 'color') return;
+    if (this.disposed || ctx.pass !== 'color') return;
     const view = ctx.view;
     // The tables stay on their unit for the layers that follow; the unit selected afterwards is a spare one, so a
     // texture made later in the frame does not land on the tables' unit.

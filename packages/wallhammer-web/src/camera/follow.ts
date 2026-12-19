@@ -2,7 +2,7 @@
 // boom from the pivot back to the eye, turned by a yaw around the vertical axis and a pitch above the horizon. A
 // clearance callback (typically a collision world's sphere cast) shortens the boom at once where something stands
 // between the pivot and the eye; the boom grows back smoothly. A boom of length 0 is the view from the pivot itself.
-// The game may add framing of its own each frame (`extraBoom`, `extraPivot`) apart from the user's zoom (`distance`),
+// The game may add framing of its own each frame (`extraBoomM`, `extraPivotM`) apart from the user's zoom (`distance`),
 // and may give a heading the yaw eases toward (`followHeading`), paused for a while after the user turns the view.
 // Keys, pointer and gamepad are bound by `bindWalkInput` in platform. Implements `View` for the renderer.
 //
@@ -21,55 +21,63 @@ export type BoomClearance = (ox: number, oy: number, oz: number, dx: number, dy:
 
 export interface FollowSetup {
   /** Vertical field of view in degrees. */
-  fovDeg: number;
+  fovYDeg: number;
   /** Near and far plane in metres. The scene's depth range may pull them closer together, never apart. */
-  near: number;
-  far: number;
+  nearM: number;
+  farM: number;
   /** Boom length limits, metres; 0 is the view from the pivot itself (first person). */
-  minDistance: number;
-  maxDistance: number;
+  minDistanceM: number;
+  maxDistanceM: number;
   /** Pitch limits in degrees; positive looks down from above the pivot. */
   minPitchDeg: number;
   maxPitchDeg: number;
   /** Pivot above the followed point, metres. */
-  pivotHeight: number;
+  pivotHeightM: number;
   /** Seconds in which the pivot closes most (95 %) of the gap to the followed point; 0 follows rigidly. */
-  followLag: number;
+  followLagS: number;
   /** Seconds in which a shortened boom regains most (95 %) of its length; 0 springs back at once. */
-  boomReturn: number;
+  boomReturnS: number;
   /** Radians of turn per CSS pixel of pointer movement. */
   turnPerPx: number;
   /** Smallest distance in front of the eye that counts as the centre of the view (`metresPerPixel`, `refDepth`). */
-  minFocus: number;
+  minFocusM: number;
   /**
    * Seconds in which the yaw closes most (95 %) of the gap to the heading given to `followHeading`; 0 turns at once.
    * Default 1. Unused while no heading is given.
    */
-  headingLag?: number;
+  headingLagS?: number;
   /** Seconds the heading follow waits after the user last turned the view (`turnPixels`). Default 1. */
-  headingPause?: number;
+  headingPauseS?: number;
+  /**
+   * With `minDistanceM` 0: a boom zoomed in below this many metres becomes 0 (the view from the pivot), and zooming out
+   * from 0 starts at `max(minDistanceM, snapToPivotM)`; also the shortest boom `extraBoomM` keeps. Default 0.5.
+   */
+  snapToPivotM?: number;
 }
 
 export const DEFAULT_FOLLOW: FollowSetup = {
-  fovDeg: 60,
-  near: 0.1,
-  far: 2000,
-  minDistance: 1,
-  maxDistance: 12,
+  fovYDeg: 60,
+  nearM: 0.1,
+  farM: 2000,
+  minDistanceM: 1,
+  maxDistanceM: 12,
   minPitchDeg: -40,
   maxPitchDeg: 80,
-  pivotHeight: 1.5,
-  followLag: 0.15,
-  boomReturn: 0.3,
+  pivotHeightM: 1.5,
+  followLagS: 0.15,
+  boomReturnS: 0.3,
   turnPerPx: 0.004,
-  minFocus: 2,
-  headingLag: 1,
-  headingPause: 1,
+  minFocusM: 2,
+  headingLagS: 1,
+  headingPauseS: 1,
+  snapToPivotM: 0.5,
 };
 
 export interface FollowOptions {
   /** Shortens the boom where something blocks it. Without it the boom always has its full length. */
   clearance?: BoomClearance;
+  /** The view to start at (`setState`, after the clearance is set). */
+  state?: Partial<FollowState>;
 }
 
 /**
@@ -79,21 +87,18 @@ export interface FollowOptions {
 export interface FollowState {
   /** The followed point as last given to `follow`. */
   target: Vec3;
-  /** The smoothed pivot (it may trail the followed point raised by `pivotHeight`). */
+  /** The smoothed pivot (it may trail the followed point raised by `pivotHeightM`). */
   pivot: Vec3;
   yawDeg: number;
   pitchDeg: number;
   /**
-   * The wanted boom length the user chose (`FollowRig.distance`), without the game's `extraBoom`. The extras are not
+   * The wanted boom length the user chose (`FollowRig.distance`), without the game's `extraBoomM`. The extras are not
    * part of the state: the game sets them every frame, as it calls `follow`.
    */
   distance: number;
   /** The boom length drawn (shortened by the clearance, or growing back). */
   boom: number;
 }
-
-/** Below this boom length (with `minDistance` 0) zooming in snaps to the view from the pivot. */
-const SNAP_TO_PIVOT = 0.5;
 
 export class FollowRig implements View {
   readonly setup: FollowSetup;
@@ -103,22 +108,22 @@ export class FollowRig implements View {
   pitchDeg = 20;
   /**
    * Wanted boom length in metres, the user's own (zoom); 0 is the view from the pivot. The boom aimed for is
-   * `wantedBoom` (this plus `extraBoom`), the drawn length `boom`.
+   * `wantedBoom` (this plus `extraBoomM`), the drawn length `boom`.
    */
   distance = 4;
   /**
    * Boom length the game adds to `distance` for its framing (a larger body to see, say), metres; set it every frame
    * as needed, 0 by default. Kept apart from the user's zoom, so taking it away gives back the user's boom exactly.
-   * The sum is kept within `max(minDistance, 0.5)` … `maxDistance`, the range widened to take in `distance` itself; at
+   * The sum is kept within `max(minDistanceM, snapToPivotM)` … `maxDistanceM`, the range widened to take in `distance` itself; at
    * `distance` 0 (first person) it adds nothing. A negative extra shortens the boom. It is eased like any change of the wanted length: shortened at once, grown back
-   * over `boomReturn`.
+   * over `boomReturnS`.
    */
-  extraBoom = 0;
+  extraBoomM = 0;
   /**
-   * Height the game adds to `pivotHeight` above the followed point, metres; 0 by default. It applies in first person
-   * too (the eye is the pivot) and moves the pivot with `followLag`, like the followed point.
+   * Height the game adds to `pivotHeightM` above the followed point, metres; 0 by default. It applies in first person
+   * too (the eye is the pivot) and moves the pivot with `followLagS`, like the followed point.
    */
-  extraPivot = 0;
+  extraPivotM = 0;
   /** Shortens the boom; may be replaced at any time. */
   clearance: BoomClearance | null;
   /** Canvas size in physical pixels and physical pixels per CSS pixel. */
@@ -127,7 +132,7 @@ export class FollowRig implements View {
   dpr = 1;
   /** The followed point as last given to `follow`. */
   readonly target: Vec3 = [0, 0, 0];
-  /** The smoothed pivot the boom turns around (followed point raised by `pivotHeight`, trailing it by `followLag`). */
+  /** The smoothed pivot the boom turns around (followed point raised by `pivotHeightM`, trailing it by `followLagS`). */
   readonly pivot: Vec3 = [0, 0, 0];
   /** The boom length drawn: `distance`, shortened by the clearance and growing back smoothly. */
   private _boom = 4;
@@ -147,9 +152,10 @@ export class FollowRig implements View {
   constructor(setup: Partial<FollowSetup> = {}, options: FollowOptions = {}) {
     this.setup = { ...DEFAULT_FOLLOW, ...setup };
     this.clearance = options.clearance ?? null;
-    this.distance = clamp(this.distance, this.setup.minDistance, this.setup.maxDistance);
+    this.distance = clamp(this.distance, this.setup.minDistanceM, this.setup.maxDistanceM);
     this._boom = this.distance;
     this.pitchDeg = clamp(this.pitchDeg, this.setup.minPitchDeg, this.setup.maxPitchDeg);
+    if (options.state) this.setState(options.state);
   }
 
   /** The boom length drawn this frame, metres. */
@@ -158,22 +164,22 @@ export class FollowRig implements View {
   }
 
   /**
-   * The boom length aimed for before the clearance: `distance` plus `extraBoom`, within `max(minDistance, 0.5)` …
-   * `maxDistance` (the range widened to take in `distance`); exactly `distance` while `extraBoom` is 0, and 0 in first
+   * The boom length aimed for before the clearance: `distance` plus `extraBoomM`, within `max(minDistanceM, snapToPivotM)` …
+   * `maxDistanceM` (the range widened to take in `distance`); exactly `distance` while `extraBoomM` is 0, and 0 in first
    * person.
    */
   get wantedBoom(): number {
     const d = this.distance;
-    if (d <= 0 || this.extraBoom === 0) return d;
+    if (d <= 0 || this.extraBoomM === 0) return d;
     const s = this.setup;
-    const lo = Math.min(d, Math.max(s.minDistance, SNAP_TO_PIVOT));
-    return clamp(d + this.extraBoom, lo, Math.max(s.maxDistance, d));
+    const lo = Math.min(d, Math.max(s.minDistanceM, s.snapToPivotM ?? 0.5));
+    return clamp(d + this.extraBoomM, lo, Math.max(s.maxDistanceM, d));
   }
 
   /**
    * Gives the heading the view's yaw eases toward from the next `update`, in degrees as `yawDeg` (a body's heading),
-   * or null to stop. The yaw closes 95 % of the gap in `headingLag` seconds the short way round, and waits
-   * `headingPause` seconds after the user last turned the view (`turnPixels`). Kept until changed: give it every frame
+   * or null to stop. The yaw closes 95 % of the gap in `headingLagS` seconds the short way round, and waits
+   * `headingPauseS` seconds after the user last turned the view (`turnPixels`). Kept until changed: give it every frame
    * the heading moves. Nothing follows by default.
    */
   followHeading(yawDeg: number | null): void {
@@ -194,7 +200,7 @@ export class FollowRig implements View {
     const t = this.target;
     // up: the pivot height would be laid along the local up.
     this.pivot[0] = t[0];
-    this.pivot[1] = t[1] + (this.setup.pivotHeight + this.extraPivot);
+    this.pivot[1] = t[1] + (this.setup.pivotHeightM + this.extraPivotM);
     this.pivot[2] = t[2];
     this._boom = this.reach(this.wantedBoom);
   }
@@ -240,24 +246,24 @@ export class FollowRig implements View {
     const p = this.pivot;
     const step = Math.max(0, dt);
     this.sinceTurn += step;
-    if (this.headingGoal !== null && this.sinceTurn >= (s.headingPause ?? 1)) {
+    if (this.headingGoal !== null && this.sinceTurn >= (s.headingPauseS ?? 1)) {
       let d = this.headingGoal - this.yawDeg;
       d -= Math.round(d / 360) * 360;
-      const lag = s.headingLag ?? 1;
+      const lag = s.headingLagS ?? 1;
       this.yawDeg += lag > 0 ? d * (1 - Math.exp((-3 * step) / lag)) : d;
       if (this.yawDeg > 180) this.yawDeg -= 360;
       else if (this.yawDeg < -180) this.yawDeg += 360;
     }
     // 1 − e^(−3 t / lag) closes 95 % of the gap in `lag` seconds, whatever the frame rate.
-    const k = s.followLag > 0 ? 1 - Math.exp((-3 * step) / s.followLag) : 1;
+    const k = s.followLagS > 0 ? 1 - Math.exp((-3 * step) / s.followLagS) : 1;
     // up: the pivot height would be laid along the local up.
     p[0] += (t[0] - p[0]) * k;
-    p[1] += (t[1] + (s.pivotHeight + this.extraPivot) - p[1]) * k;
+    p[1] += (t[1] + (s.pivotHeightM + this.extraPivotM) - p[1]) * k;
     p[2] += (t[2] - p[2]) * k;
     const want = this.reach(this.wantedBoom);
     if (want <= this._boom) this._boom = want;
     else {
-      const g = s.boomReturn > 0 ? 1 - Math.exp((-3 * step) / s.boomReturn) : 1;
+      const g = s.boomReturnS > 0 ? 1 - Math.exp((-3 * step) / s.boomReturnS) : 1;
       this._boom += (want - this._boom) * g;
       // Close enough is there: the key, and with it a still image, settles.
       if (want - this._boom < 1e-4) this._boom = want;
@@ -277,7 +283,7 @@ export class FollowRig implements View {
 
   /**
    * Turns by pointer movement in physical pixels: right turns the view right, down turns it down. A turn restarts the
-   * pause of the heading follow (`headingPause`).
+   * pause of the heading follow (`headingPauseS`).
    */
   turnPixels(dx: number, dy: number): void {
     if (dx !== 0 || dy !== 0) this.sinceTurn = 0;
@@ -290,19 +296,19 @@ export class FollowRig implements View {
   }
 
   /**
-   * Multiplies the user's wanted boom length `distance` (below 1 comes closer; `extraBoom` is not scaled), within
-   * `minDistance` … `maxDistance`. With
-   * `minDistance` 0 a boom shorter than half a metre becomes 0, the view from the pivot; zooming out from 0 starts at
-   * `max(minDistance, 0.5)`.
+   * Multiplies the user's wanted boom length `distance` (below 1 comes closer; `extraBoomM` is not scaled), within
+   * `minDistanceM` … `maxDistanceM`. With `minDistanceM` 0 a boom shorter than `snapToPivotM` becomes 0, the view from the
+   * pivot; zooming out from 0 starts at `max(minDistanceM, snapToPivotM)`.
    */
   zoomBy(factor: number): void {
     const s = this.setup;
+    const snap = s.snapToPivotM ?? 0.5;
     if (this.distance <= 0) {
-      if (factor > 1) this.distance = Math.max(s.minDistance, SNAP_TO_PIVOT);
+      if (factor > 1) this.distance = Math.max(s.minDistanceM, snap);
       return;
     }
-    let d = clamp(this.distance * factor, s.minDistance, s.maxDistance);
-    if (s.minDistance <= 0 && d < SNAP_TO_PIVOT && factor < 1) d = 0;
+    let d = clamp(this.distance * factor, s.minDistanceM, s.maxDistanceM);
+    if (s.minDistanceM <= 0 && d < snap && factor < 1) d = 0;
     this.distance = d;
   }
 
@@ -322,12 +328,12 @@ export class FollowRig implements View {
   }
 
   private get tanHalfY(): number {
-    return Math.tan((this.setup.fovDeg * DEG) / 2);
+    return Math.tan((this.setup.fovYDeg * DEG) / 2);
   }
 
-  /** Distance in front of the eye that counts as the centre of the view: the pivot, or `minFocus` when closer. */
+  /** Distance in front of the eye that counts as the centre of the view: the pivot, or `minFocusM` when closer. */
   private get focus(): number {
-    return Math.max(this._boom, this.setup.minFocus);
+    return Math.max(this._boom, this.setup.minFocusM);
   }
 
   /** View: pixel size at the centre of the view. */
@@ -383,8 +389,8 @@ export class FollowRig implements View {
     const eye = this.eye(this.scratchEye);
     const s = this.setup;
     const dc = dot(w, sceneCenter) - dot(w, eye);
-    const near = Math.max(s.near, dc - depthHalfRange);
-    const far = Math.max(Math.min(s.far, dc + depthHalfRange), near * 2);
+    const near = Math.max(s.nearM, dc - depthHalfRange);
+    const far = Math.max(Math.min(s.farM, dc + depthHalfRange), near * 2);
     const fy = 1 / this.tanHalfY;
     const fx = fy / (this.width / this.height);
     const a = (far + near) / (far - near);
@@ -462,7 +468,7 @@ export class FollowRig implements View {
     const p = this.pivot;
     // The string is made again only when a number in it changed, so a still view allocates nothing.
     const k = this.keyOf;
-    if (k[0] === p[0] && k[1] === p[1] && k[2] === p[2] && k[3] === this.yawDeg && k[4] === this.pitchDeg && k[5] === this._boom && k[6] === this.width && k[7] === this.height && k[8] === this.setup.fovDeg) return this.keyText;
+    if (k[0] === p[0] && k[1] === p[1] && k[2] === p[2] && k[3] === this.yawDeg && k[4] === this.pitchDeg && k[5] === this._boom && k[6] === this.width && k[7] === this.height && k[8] === this.setup.fovYDeg) return this.keyText;
     k[0] = p[0];
     k[1] = p[1];
     k[2] = p[2];
@@ -471,8 +477,8 @@ export class FollowRig implements View {
     k[5] = this._boom;
     k[6] = this.width;
     k[7] = this.height;
-    k[8] = this.setup.fovDeg;
-    this.keyText = `follow|${p[0].toFixed(3)},${p[1].toFixed(3)},${p[2].toFixed(3)}|${this.yawDeg.toFixed(4)}|${this.pitchDeg.toFixed(4)}|${this._boom.toFixed(3)}|${this.setup.fovDeg}|${this.width}x${this.height}`;
+    k[8] = this.setup.fovYDeg;
+    this.keyText = `follow|${p[0].toFixed(3)},${p[1].toFixed(3)},${p[2].toFixed(3)}|${this.yawDeg.toFixed(4)}|${this.pitchDeg.toFixed(4)}|${this._boom.toFixed(3)}|${this.setup.fovYDeg}|${this.width}x${this.height}`;
     return this.keyText;
   }
 

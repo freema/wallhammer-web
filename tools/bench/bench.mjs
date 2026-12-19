@@ -123,9 +123,10 @@ async function open(page, pageName, hash = '') {
   // A render so the patched prototype sees the renderer and view.
   await page.evaluate(() => {
     const wh = window.__wh;
-    // Campus: freeze the animation clock where it is (no loop frames between measurements). Orbit pages: just redraw.
+    // Campus: freeze the animation clock where it is (no loop frames between measurements). Example pages: just redraw
+    // (an empty view keeps every field).
     if (wh.getState) wh.setTime(wh.getState().time);
-    else wh.setView({});
+    else wh.setView?.({});
   });
   return Date.now() - t0;
 }
@@ -250,9 +251,14 @@ async function cmdFrames() {
           }
         }
         const gpuPassStill = await frames(page, { n: N, step, query: 'pass' });
-        // The page's own measurement (renderer.benchmark: n renders, one finish) for comparison with earlier notes;
-        // null for a page that has none.
-        const own = await page.evaluate((n) => window.__wh.benchmark?.(n) ?? null, N);
+        // The page's own measurement (renderer.benchmark: n renders, one finish) for comparison with earlier notes:
+        // `measureFrame` of the engine's script interface (`__wh.contract` set), else the page's `benchmark`; null for
+        // a page that has neither.
+        const own = await page.evaluate((n) => {
+          const wh = window.__wh;
+          const measure = typeof wh.contract === 'number' ? wh.measureFrame : wh.benchmark;
+          return typeof measure === 'function' ? measure.call(wh, n) : null;
+        }, N);
         all.push({ rep, scenario: sc.name, still, shadow, pipelined, gpuPass, gpuLayer, gpuPassStill, own, off });
         console.log(
           `rep ${rep} ${sc.name}: canvas ${still.canvas.join('×')}  still wall ${median(still.wall).toFixed(2)} cpu ${median(still.cpu).toFixed(2)} | ` +
@@ -286,7 +292,7 @@ function report(all) {
     const keysS = new Set(runs.flatMap((r) => Object.keys(r.gpuPassStill.gpu?.by ?? {})));
     for (const k of keysS) console.log(`  GPU still ${k.padEnd(22)} ${fmt(s((r) => r.gpuPassStill.gpu?.by[k] ?? NaN))} ms`);
     const own = s((r) => r.own ?? NaN);
-    console.log(`  own __wh.benchmark               ${own.n ? `${fmt(own)} ms` : 'n/a (the page has none)'}   sync read ${fmt(s((r) => r.still.syncMs))} ms   cpu render mean ${fmt(s((r) => r.still.renderCpuMs), 3)} / shadow ${fmt(s((r) => r.shadow.renderCpuMs), 3)}`);
+    console.log(`  own __wh.measureFrame            ${own.n ? `${fmt(own)} ms` : 'n/a (the page has none)'}   sync read ${fmt(s((r) => r.still.syncMs))} ms   cpu render mean ${fmt(s((r) => r.still.renderCpuMs), 3)} / shadow ${fmt(s((r) => r.shadow.renderCpuMs), 3)}`);
     const ok = new Set(runs.flatMap((r) => Object.keys(r.off ?? {})));
     for (const k of [...ok].sort()) {
       const base = (r) => (k.startsWith('shadow') ? median(r.shadow.wall) : median(r.still.wall));

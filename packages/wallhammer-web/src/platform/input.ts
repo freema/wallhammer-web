@@ -1,6 +1,8 @@
 // Control of a stepped view (typically a camera rig) by mouse, touch and keyboard. Only events and the view, no on-screen elements:
 // the app draws its own buttons and panels and calls the same view methods.
 
+import type { Disposer } from '../base/dispose.ts';
+
 /** What the controls drive: a view with stepped zoom and rotation that can be panned by screen pixels. */
 export interface ViewControl {
   /** Physical pixels per CSS pixel. */
@@ -36,7 +38,7 @@ export interface CameraInputOptions {
  * Attaches the controls: drag pans, wheel and +/− step the zoom, Q/E rotate by a quarter turn,
  * arrows pan, 0 resets to home. Returns a function that detaches the controls again.
  */
-export function bindCameraInput(canvas: HTMLCanvasElement, view: ViewControl, options: CameraInputOptions): () => void {
+export function bindCameraInput(canvas: HTMLCanvasElement, view: ViewControl, options: CameraInputOptions): Disposer {
   const { onChange, onHome, draggingClass = 'dragging', keyPanPx = 80, wheelStep = 80 } = options;
   const keyTarget = options.keyTarget ?? window;
   const abort = new AbortController();
@@ -128,13 +130,14 @@ export interface OrbitControl {
 export interface OrbitInputOptions {
   /** Called after every view change. */
   onChange: () => void;
-  /** Distance factor per 100 wheel units. */
+  /** Distance factor per 100 wheel units; default 1.15. */
   wheelFactor?: number;
+  /** CSS class the canvas carries while a drag lasts; default `dragging`. */
   draggingClass?: string;
 }
 
 /** Attaches orbit controls: drag turns and tilts, the wheel zooms. Returns a function that detaches them. */
-export function bindOrbitInput(canvas: HTMLCanvasElement, view: OrbitControl, options: OrbitInputOptions): () => void {
+export function bindOrbitInput(canvas: HTMLCanvasElement, view: OrbitControl, options: OrbitInputOptions): Disposer {
   const { onChange, wheelFactor = 1.15, draggingClass = 'dragging' } = options;
   const abort = new AbortController();
   const signal = abort.signal;

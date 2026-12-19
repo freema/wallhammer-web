@@ -170,7 +170,7 @@ const transform = (m: ArrayLike<number>, p: Vec3): Vec3 => [m[0]! * p[0] + m[4]!
 function areaRun(mode: 'snapped' | 'cascades', count: number, frames: ((r: Renderer) => { view: View; points: Vec3[] })[]): number[] {
   const log: DeviceLog = { frame: new Float32Array(0), viewport: [0, 0, 0, 0], cleared: '' };
   const mapPx = 4096;
-  const r = new Renderer(recordingDevice(log), { palette: new Float32Array(4), shadowMapSize: mapPx, shadowSoftnessM: 0.9, shadowDistanceM: 2500, shadows: { mode, cascades: count } });
+  const r = new Renderer(recordingDevice(log), { palette: new Float32Array(4), shadows: { mapSizePx: mapPx, softnessM: 0.9, distanceM: 2500, mode, cascades: count } });
   const n = mode === 'snapped' ? 1 : count;
   const blockPx = (n === 1 ? mapPx : mapPx / 2) / N;
   const model = new Map<number, MapDraw>();
@@ -276,7 +276,7 @@ export function areaFrames(): number[] {
     out.push(...areaRun('snapped', 1, frames));
   }
   for (const count of [4, 2]) {
-    const cam = new PerspectiveOrbitRig({ maxDistance: 1e5, fovYDeg: 60 }, { target: [5000, 150, 4000], yawDeg: 30, pitchDeg: 20, distance: 60 });
+    const cam = new PerspectiveOrbitRig({ maxDistanceM: 1e5, fovYDeg: 60 }, { state: { target: [5000, 150, 4000], yawDeg: 30, pitchDeg: 20, distance: 60 } });
     cam.width = 1600;
     cam.height = 900;
     // World position of the render origin; the rig works in render space.
@@ -296,7 +296,7 @@ export function areaFrames(): number[] {
         });
       }
     };
-    const fly = (dx: number, dz: number, turn: number) => (): void => void ((cam.target = [cam.target[0] + dx, 150, cam.target[2] + dz]), (cam.yaw += turn));
+    const fly = (dx: number, dz: number, turn: number) => (): void => void ((cam.target = [cam.target[0] + dx, 150, cam.target[2] + dz]), (cam.yawRad += turn));
     add(1, (r) => void (r.lightDirection = [0.3, 0.8, 0.5196]));
     add(40, fly(3.1, 1.7, 0.01));
     add(1, (r) => {

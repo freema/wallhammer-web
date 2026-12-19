@@ -47,8 +47,7 @@ void main() {
 
 const BED_FS = /* glsl */ `#include <header>
 #include <noise>
-#include <lighting>
-#include <sky>
+#include <surface>
 in vec3 v_world;
 in vec4 v_strip;
 in float v_fade;
@@ -107,14 +106,12 @@ void main() {
   alpha *= 1.0 - (v_fade > 1.5 ? v_fade - 2.0 : max(v_fade, 0.0));
   if (alpha < 0.01) discard;
   float sun = sunVisibility(v_world, n, 1.0);
-  vec3 c = toDisplay(col * u_warmTint.rgb * lightOn(n, sun, 1.0));
-  o_color = vec4(aerialPerspective(applyFog(c, v_world), v_world), alpha);
+  o_color = vec4(shadeSurface(col, n, v_world, sun, 1.0), alpha);
 }`;
 
 const WATER_FS = /* glsl */ `#include <header>
 #include <noise>
-#include <lighting>
-#include <sky>
+#include <surface>
 in vec3 v_world;
 in vec4 v_strip;
 in float v_fade;
@@ -169,7 +166,7 @@ void main() {
   // Clear water of the lines' colour (water-material.ts, its shallows): the bed shows through; a pool's depth tints it.
   vec3 body = vec3(0.07, 0.22, 0.2);
   float sun = sunVisibility(v_world, vec3(0.0, 1.0, 0.0), 1.0);
-  vec3 c = toDisplay(body * u_warmTint.rgb * lightOn(vec3(0.0, 1.0, 0.0), sun, 1.0));
+  vec3 c = toDisplay(surfaceLight(body, vec3(0.0, 1.0, 0.0), v_world, sun, 1.0));
   float alpha = 1.0 - exp(-path * mix(3.0, 1.5, toRiver));
 
   // The mirror of the sky, a little weaker than the lines' (the bed shows even at a low angle), all of it at a mouth.
@@ -197,7 +194,7 @@ void main() {
   alpha *= 1.0 - smoothstep(edge - 0.1, edge, a);
   // Past a mouth, under the water it runs into, it fades out.
   alpha *= 1.0 - (v_fade > 1.5 ? v_fade - 2.0 : max(v_fade, 0.0));
-  o_color = vec4(aerialPerspective(applyFog(c, v_world), v_world), alpha);
+  o_color = vec4(surfaceAir(c, v_world), alpha);
 }`;
 
 export const BROOK_BED_MATERIAL: MaterialDesc = {

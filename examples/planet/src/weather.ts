@@ -14,7 +14,7 @@ import { hashInts } from 'wallhammer-web/gen-core';
 import { RADIUS_M } from './world.ts';
 
 /** The wind of the page (`environment.wind`) and how fast the clouds move with it (`CloudConfig.speedFactor`, default). */
-export const PLANET_WIND = { fromDeg: 240, speedMs: 6 } as const;
+export const PLANET_WIND = { fromDeg: 240, speedMps: 6 } as const;
 const CLOUD_SPEED = 1.5;
 /** Stream of the weather's random numbers. */
 const WEATHER_STREAM = 0x3e47;
@@ -47,7 +47,7 @@ const rand = (seed: number, k: number): number => hashInts(seed, WEATHER_STREAM,
 export function planetCloudField(seed: number, timeS: number, cover: number | null = null): CloudCoverField {
   // The wind blows from `fromDeg` (0 = from +z, 90 = from +x); the patches drift at half the speed of the clouds.
   const toward = ((PLANET_WIND.fromDeg + 180) * Math.PI) / 180;
-  const drift = 0.5 * PLANET_WIND.speedMs * CLOUD_SPEED * timeS;
+  const drift = 0.5 * PLANET_WIND.speedMps * CLOUD_SPEED * timeS;
   const start = [0, 1, 2].map((k) => (2 * rand(seed, 10 + k) - 1) * SEED_OFFSET_M) as [number, number, number];
   return {
     axis: [0, 1, 0],

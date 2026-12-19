@@ -165,6 +165,15 @@ export function detAtan2(y: number, x: number): number {
   return y > 0 ? HALF_PI : y < 0 ? -HALF_PI : 0;
 }
 
+/**
+ * The heading (yaw, radians, −π … π) that faces the direction (dx, dz) on the ground, in the engine's convention: yaw
+ * 0 faces −z and the facing direction is (−sin yaw, −cos yaw), as `Walker.yaw` and a view's yaw. `detAtan2(−dx, −dz)`:
+ * the same bits on every machine, so it may set a simulated or generated heading. (0, 0) gives 0.
+ */
+export function yawToward(dx: number, dz: number): number {
+  return detAtan2(-dx, -dz);
+}
+
 /** Arc sine in radians, −π/2 … π/2. The argument is clamped to −1 … 1. */
 export function detAsin(v: number): number {
   const x = v < -1 ? -1 : v > 1 ? 1 : v;

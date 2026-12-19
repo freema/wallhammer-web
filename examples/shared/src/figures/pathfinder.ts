@@ -828,9 +828,9 @@ function pathfinder(): FigureKind {
       left: { chain: { upper: id.armL, lower: id.foreL, end: id.handL, bend: [-1, 0, 0] }, pole: [0.75, 0.75, -0.55] },
       right: { chain: { upper: id.armR, lower: id.foreR, end: id.handR, bend: [-1, 0, 0] }, pole: [-0.75, 0.75, -0.55] },
     },
-    gaze: { bones: [id.torso, id.head], shares: [0.25, 0.75], eye: B.local('head', [0, 1.43, 0.19]).at, maxYaw: 80 * (Math.PI / 180), maxUp: 35 * (Math.PI / 180), maxDown: 55 * (Math.PI / 180) },
+    gaze: { bones: [id.torso, id.head], shares: [0.25, 0.75], eye: B.local('head', [0, 1.43, 0.19]).at, maxYawRad: 80 * (Math.PI / 180), maxUpRad: 35 * (Math.PI / 180), maxDownRad: 55 * (Math.PI / 180) },
     // The ponytail: stiff enough to keep its shape, swinging a few times after a stop; a little gravity.
-    lag: [{ bones: [id.tail, id.tail2, id.tail3], end: [0, -0.14, -0.04], stiffness: 90, damping: 7, gravity: 0.25, maxAngle: 1.0 }],
+    lag: [{ bones: [id.tail, id.tail2, id.tail3], end: [0, -0.14, -0.04], stiffness: 90, damping: 7, gravity: 0.25, maxAngleRad: 1.0 }],
     sockets: {
       handL: socket('handL', [0.42, 0.575, 0.07]),
       handR: socket('handR', [-0.42, 0.575, 0.07]),

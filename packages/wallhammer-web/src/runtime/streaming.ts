@@ -12,15 +12,16 @@
 
 import type { MeshData } from '../base/data.ts';
 import type { DrawState, Uniforms } from '../base/material.ts';
+import type { Disposer } from '../base/dispose.ts';
 import type { Vec3 } from '../base/math.ts';
-import type { CullVolume, OriginAxes } from '../base/view.ts';
+import type { CullVolume, OriginAxes, View } from '../base/view.ts';
 import { boxInVolume, distanceToBox, snapRenderOrigin } from '../base/view.ts';
 import type { CellContent, CellId, WorldPos } from '../gen-core/cell.ts';
 import { cellContentBytes, cellKey, shapeHash } from '../gen-core/cell.ts';
 import type { InstanceBuffer, Mesh, Program, Texture } from '../gpu/index.ts';
 import type { DrawContext, Layer, Material, Renderer } from '../render/index.ts';
-import { SHADOW_MAP_UNIT, passDrawState } from '../render/index.ts';
-import type { CellProvider, CellRequest, CellResult, StreamingConfig, StreamingCounters, Ticket } from '../world/index.ts';
+import { SHADOW_MAP_UNIT } from '../render/index.ts';
+import type { CellProvider, CellRequest, CellResult, StreamingCounters, StreamingOptions, Ticket } from '../world/index.ts';
 import { StreamingManager, boxMaxRadius, horizonHidden } from '../world/index.ts';
 import type { CellErrorListener, CellRetryOptions, FailingCell } from './cell-retry.ts';
 import { CellRetry } from './cell-retry.ts';
@@ -35,20 +36,28 @@ function meshBytes(data: MeshData): number {
 
 /** A shape drawn many times: one material and a level-of-detail chain, finest first. */
 export interface StreamArchetype {
-  /** Author the interior ranges at this projection. The last range remains the visibility limit. */
+  /**
+   * The projection (pixels per radian, `pixelsPerRadian`) the interior ranges of `lods` are written at: the streamed
+   * world rescales them to the frame's view. The last range remains the visibility limit. Without it the ranges are
+   * plain metres.
+   */
   referencePixelsPerRadian?: number;
+  /**
+   * The farthest distance, metres, the rescaling moves the last interior range to. Left out: half way from where it
+   * is written to the last range. Used only with `referencePixelsPerRadian`.
+   */
+  lastSplitCapM?: number;
   /** Optional inspection of levels actually submitted in the colour pass. */
   onDrawLevel?(level: number): void;
   material: string;
-  /** Each mesh is used while the cell is at most `maxDistance` metres from the eye; beyond the last, nothing is drawn. */
-  lods: readonly { mesh: MeshData; maxDistance: number }[];
+  /** Each mesh is used while the cell is at most `maxDistanceM` metres from the eye; beyond the last, nothing is drawn. */
+  lods: readonly { mesh: MeshData; maxDistanceM: number }[];
 }
 
 export interface StreamedWorldOptions {
-  /** Live perspective scale for archetypes with referencePixelsPerRadian, sampled once per step. */
-  instanceProjection?(): number;
   renderer: Renderer;
-  config: StreamingConfig;
+  /** The streaming's config; fields left out are those of `DEFAULT_STREAMING`. */
+  config: StreamingOptions;
   provider: CellProvider;
   /**
    * Materials by the names cell meshes and archetypes use. Programs read `u_cellOffset` (vec3, cell origin minus
@@ -146,7 +155,7 @@ export interface StreamedWorldOptions {
    */
   retry?: CellRetryOptions;
   /**
-   * Things that appear without a jump (see `StreamFadeOptions`): a blend band at every `maxDistance` of the
+   * Things that appear without a jump (see `StreamFadeOptions`): a blend band at every `maxDistanceM` of the
    * archetypes, and a timed coming-in and going-out of the cells that join or leave the drawn cover (newly uploaded
    * cells, a parent and its children swapping, a refreshed cell). Drawn by a screen-door dither (`DITHER_FADE_GLSL`
    * of core), only for materials whose programs take it: a program that uses `u_whFade` gets the fade of its cell per
@@ -358,7 +367,6 @@ export class StreamedWorld implements Layer {
   /** With `fade`: its options, the book of cells coming and going, the bands per archetype. Null without it. */
   private readonly fadeOptions: ResolvedFade | null;
   private readonly fades: FadeBook<GpuCell> | null;
-  private readonly instanceProjection: (() => number) | undefined;
   private lastProjection = 0;
   private readonly distances = new Map<string, number[]>();
   private readonly overrides = new Map<string, number>();
@@ -400,7 +408,6 @@ export class StreamedWorld implements Layer {
     this.provider = o.provider;
     this.materials = o.materials;
     this.archetypes = o.archetypes ?? {};
-    this.instanceProjection = o.instanceProjection;
     this.grid = o.originGridM ?? 1024;
     this.originAxes = o.originAxes ?? 'horizontal';
     this.uploadMs = o.uploadMsPerFrame ?? 3;
@@ -462,8 +469,7 @@ export class StreamedWorld implements Layer {
     // Its answers change only when a wait ends (seen in `step`), with a failure or a success (the manager sees those)
     // and with `retryFailed` and `refresh`: told to the manager, so a step that changes nothing can skip its plan.
     this.manager.eligibleSignals = true;
-    const hook = (): void => this.step();
-    this.renderer.beforeFrame.push(hook);
+    const stopStep = this.renderer.onBeforeFrame((view) => this.step(view));
     // A device that keeps its uploads restores the meshes itself; otherwise the cells are uploaded again.
     const device = this.renderer.device;
     const unwatch = device.onRestored(() => {
@@ -471,8 +477,7 @@ export class StreamedWorld implements Layer {
     });
     this.undo = () => {
       unwatch();
-      const i = this.renderer.beforeFrame.indexOf(hook);
-      if (i >= 0) this.renderer.beforeFrame.splice(i, 1);
+      stopStep();
     };
   }
 
@@ -583,6 +588,17 @@ export class StreamedWorld implements Layer {
     return c.inFlight > 0 || c.queued > 0 || this.pendingUploads.length > 0 || this.blocking.length > 0 || this.arrived.length > 0 || this.manager.stale || this.manager.refreshes().pending > 0;
   }
 
+  /**
+   * True when the picture is complete and nothing will change it by itself: `settled` (every wanted cell drawn), not
+   * `busy` (no job, result, upload, plan or refresh waits; `settled` alone can be true while a refresh of drawn cells or
+   * a cell fetched ahead is still on its way) and no fade under way (`fading`). What a picture or a test waits for
+   * (`Engine.settle`). A failing cell keeps it false, as it keeps `settled` false: `stalled` tells that case apart. A
+   * page that holds the fades' clock to show a fade halfway (`fadeNow`) is never idle while one runs.
+   */
+  get idle(): boolean {
+    return this.settled && !this.busy && !this.fading;
+  }
+
   stats(): StreamedWorldStats {
     return {
       ...this.manager.counters(),
@@ -626,9 +642,20 @@ export class StreamedWorld implements Layer {
 
   private updateInstanceRanges(name: string, arch: StreamArchetype, level: number | null = null): void {
     const projection = this.lastProjection || arch.referencePixelsPerRadian || 1;
-    const ranges = instanceDistances(arch.lods, projection, arch.referencePixelsPerRadian, level ?? undefined);
+    const ranges = instanceDistances(arch.lods, projection, arch.referencePixelsPerRadian, level ?? undefined, arch.lastSplitCapM);
     this.distances.set(name, ranges);
     if (this.fadeOptions) this.bands.set(name, formBands(ranges, this.fadeOptions));
+  }
+
+  /**
+   * The distances, metres, up to which each level of an archetype is drawn now (one per level, the last the
+   * visibility limit; a single entry while `setInstanceLod` forces a level): `lods[].maxDistanceM` scaled to the
+   * frame's view for an archetype with `referencePixelsPerRadian`. For inspection and tests.
+   */
+  instanceRanges(name: string): readonly number[] {
+    const ranges = this.distances.get(name);
+    if (!ranges) throw new Error('Unknown archetype: ' + name);
+    return ranges;
   }
 
   private invalidateInstanceShadows(): void {
@@ -645,10 +672,14 @@ export class StreamedWorld implements Layer {
     return level;
   }
 
-  /** One streaming step. Runs at the start of every rendered frame (renderer.beforeFrame). */
-  step(): void {
-    const projection = this.instanceProjection?.();
-    if (projection && projection > 0 && Number.isFinite(projection) && projection !== this.lastProjection) {
+  /**
+   * One streaming step. Runs at the start of every rendered frame (`Renderer.onBeforeFrame`) with the frame's view.
+   * A perspective `view` gives the live projection (pixels per radian, `1 / view.pixelGrowth`) for the archetypes with
+   * `referencePixelsPerRadian`; without a view, or with an orthographic one, their ranges stay as they are.
+   */
+  step(view?: View): void {
+    const projection = view && view.pixelGrowth > 0 ? 1 / view.pixelGrowth : 0;
+    if (projection > 0 && Number.isFinite(projection) && projection !== this.lastProjection) {
       this.lastProjection = projection;
       for (const [name, arch] of Object.entries(this.archetypes)) {
         if (arch.referencePixelsPerRadian !== undefined && !this.overrides.has(name)) this.updateInstanceRanges(name, arch);
@@ -919,7 +950,7 @@ export class StreamedWorld implements Layer {
    * Returns the function that stops it. A listener added or stopped while the listeners are being told takes effect
    * from the next notification.
    */
-  listen(listener: StreamedCellListener): () => void {
+  listen(listener: StreamedCellListener): Disposer {
     this.listeners = [...this.listeners, listener];
     return () => {
       const i = this.listeners.indexOf(listener);
@@ -1383,7 +1414,7 @@ export class StreamedWorld implements Layer {
 
   /**
    * Kept shadow maps: a cell whose instances would now be drawn at another level of detail (the eye crossed one of
-   * the archetypes' `maxDistance`) is drawn again.
+   * the archetypes' `maxDistanceM`) is drawn again.
    */
   private lodShadows(): void {
     for (const g of this.drawList) {
@@ -1475,7 +1506,7 @@ export class StreamedWorld implements Layer {
       const begin = (): void => {
         if (used) return;
         used = true;
-        stateSet = materialState(ctx, material.state[ctx.pass], stateSet);
+        stateSet = materialState(ctx, this.renderer.passDrawState(ctx.pass), material.state[ctx.pass], stateSet);
         ctx.device.use(program);
         if (ctx.pass === 'shadow') program.mat4('u_lightRender', ctx.lightRender);
         else program.int('u_shadowMap', SHADOW_MAP_UNIT);
@@ -1582,7 +1613,7 @@ export class StreamedWorld implements Layer {
       const begin = (): void => {
         if (used) return;
         used = true;
-        stateSet = materialState(ctx, drawn.state[ctx.pass], stateSet);
+        stateSet = materialState(ctx, this.renderer.passDrawState(ctx.pass), drawn.state[ctx.pass], stateSet);
         ctx.device.use(program);
         if (ctx.pass === 'shadow') program.mat4('u_lightRender', ctx.lightRender);
         else program.int('u_shadowMap', SHADOW_MAP_UNIT);
@@ -1741,12 +1772,11 @@ export class StreamedWorld implements Layer {
 
 /**
  * Sets a material's draw state at its turn in a layer that draws several: its own fields on the pass's base state
- * (`passDrawState`), so it does not inherit what a material before it changed. A material without a state of its own
+ * (`Renderer.passDrawState`), so it does not inherit what a material before it changed. A material without a state of its own
  * gets the base, but only after a material before it in this layer set one (the renderer set the base before the
  * layer). Returns whether the device now holds a material's state rather than the base.
  */
-function materialState(ctx: DrawContext, own: DrawState | undefined, setBefore: boolean): boolean {
-  const base = passDrawState(ctx.pass);
+function materialState(ctx: DrawContext, base: Readonly<Required<DrawState>>, own: DrawState | undefined, setBefore: boolean): boolean {
   if (own) {
     const full: DrawState = { ...base, ...own };
     // `cull` wins over `cullBack`: a material that names only `cullBack` must not get the base's `cull`.

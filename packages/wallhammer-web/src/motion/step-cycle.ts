@@ -139,7 +139,7 @@ export class StepCycle {
   readonly legs: number;
   /** Per leg the home of its end in the root's frame (x, y, z; y unused). May be changed between updates. */
   readonly homes: Float64Array;
-  /** The whole state: `save` copies it. */
+  /** The whole state: `saveState` copies it. */
   readonly data: Float64Array;
   /** Per leg 1 while the end is on the ground, 0 in the air. */
   readonly planted: Float64Array;
@@ -548,24 +548,25 @@ export class StepCycle {
     move(this.data, H_ORIGIN);
   }
 
-  /** Bytes of the state (a copy, or written into `out` at `offset`). */
-  save(out?: Uint8Array, offset = 0): Uint8Array {
+  /** Bytes of the state (a copy, or written into `out` at `offset`; `stateBytes` of them). */
+  saveState(out?: Uint8Array, offset = 0): Uint8Array {
     if (!out) return this.bytes.slice();
+    if (out.length < offset + this.bytes.length) throw new Error('StepCycle.saveState: the output is too short');
     out.set(this.bytes, offset);
     return out;
   }
 
   /**
-   * Brings back a state saved by `save` of a cycle with the same number of legs. A state saved by 0.9.5 or earlier
+   * Brings back a state saved by `saveState` of a cycle with the same number of legs. A state saved by 0.9.5 or earlier
    * (8 bytes shorter, without the eased haste) is read too, with no haste.
    */
-  restore(bytes: Uint8Array, offset = 0): void {
-    if (bytes.length - offset < 16) throw new Error('StepCycle.restore: too few bytes');
+  loadState(bytes: Uint8Array, offset = 0): void {
+    if (bytes.length - offset < 16) throw new Error('StepCycle.loadState: too few bytes');
     const v = new DataView(bytes.buffer, bytes.byteOffset + offset, 16);
     const tag = v.getFloat64(0, true);
-    if ((tag !== FORMAT && tag !== FORMAT_0) || v.getFloat64(8, true) !== this.legs) throw new Error('StepCycle.restore: not a step cycle state of this many legs');
+    if ((tag !== FORMAT && tag !== FORMAT_0) || v.getFloat64(8, true) !== this.legs) throw new Error('StepCycle.loadState: not a step cycle state of this many legs');
     const size = tag === FORMAT ? this.bytes.length : this.bytes.length - 8;
-    if (bytes.length - offset < size) throw new Error('StepCycle.restore: too few bytes');
+    if (bytes.length - offset < size) throw new Error('StepCycle.loadState: too few bytes');
     this.bytes.set(bytes.subarray(offset, offset + size));
     if (tag === FORMAT_0) {
       this.data[H_FORMAT] = FORMAT;
@@ -573,8 +574,8 @@ export class StepCycle {
     }
   }
 
-  /** Bytes `save` writes. */
-  get byteLength(): number {
+  /** Bytes `saveState` writes. */
+  get stateBytes(): number {
     return this.bytes.length;
   }
 

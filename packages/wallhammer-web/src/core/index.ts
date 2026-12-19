@@ -1,9 +1,10 @@
-// Layer 2, core: clocks, fixed steps out of frame times, the palette mechanism, the ring of contact marks and small shared arithmetic (with its GLSL twins).
+// Layer 2, core: clocks, fixed steps out of frame times, the palette mechanism, the ring of contact marks and small shared arithmetic (with its GLSL twins),
+// among it the CPU twins of a point light's flicker and of the display grade.
 
 export { Clock } from './clock.ts';
 export type { ClockOptions } from './clock.ts';
 export { FixedSteps } from './fixed-steps.ts';
-export { PALETTE_CAPACITY, definePalette } from './palette.ts';
+export { PALETTE_CAPACITY, definePalette, hexColor } from './palette.ts';
 export type { Palette } from './palette.ts';
 export { TRACK_CRUMBLE_S, TRACK_FLOATS, TRACK_GLSL, TRACK_GRAVITY, TRACK_MAX_FLIGHT_S, trackAttribs, trackFlightTime, trackLifetime, trackPose, writeTrack } from './ballistic.ts';
 export type { BallisticTrack, DustPuff, TrackPose } from './ballistic.ts';
@@ -20,3 +21,7 @@ export { MEDIUM_GLSL, mediumClearDistance, mediumFresnel, mediumPath, mediumThro
 export { CONTACT_TRAIL_FADE_FROM, CONTACT_TRAIL_FLOATS, CONTACT_TRAIL_GLSL, ContactStreaks, ContactTrail, contactTrailFade } from './contact-trail.ts';
 export type { ContactMark, ContactStreakOptions } from './contact-trail.ts';
 export { AdaptiveLod, pixelsPerRadian, selectLodCover } from './adaptive-lod.ts';
+export type { AdaptiveLodUpdate } from './adaptive-lod.ts';
+export { pointLightFlicker } from './light-flicker.ts';
+export { DEFAULT_DISPLAY_GRADE, applyDisplayGrade } from './display-grade.ts';
+export type { DisplayGrade } from './display-grade.ts';

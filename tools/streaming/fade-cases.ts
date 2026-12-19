@@ -30,9 +30,8 @@ import { StreamedWorld, materialDrawOrder } from '../../packages/wallhammer-web/
 import type { StreamedWorldOptions } from '../../packages/wallhammer-web/src/runtime/streaming.ts';
 import { FadeBook, formBands, inBands } from '../../packages/wallhammer-web/src/runtime/cell-fade.ts';
 import { DITHER_FADE_GLSL, ditherBandAt, ditherBandKept, ditherKept, ditherThreshold } from '../../packages/wallhammer-web/src/core/dither-fade.ts';
-import { passDrawState } from '../../packages/wallhammer-web/src/render/index.ts';
 import type { DrawContext, Material, Renderer } from '../../packages/wallhammer-web/src/render/index.ts';
-import { fakeRenderer } from './fakes.ts';
+import { blankRenderer, fakeRenderer } from './fakes.ts';
 
 interface Result {
   ok: boolean;
@@ -345,7 +344,7 @@ function recordingWorld(o: Partial<StreamedWorldOptions>, takes: Record<string, 
           applyFakeState(rec.state, s);
         },
         use: (p: { state: unknown }) => {
-          current = Object.entries(materials).find(([, m]) => m.program(pass) === p)![0];
+          current = Object.entries(materials).find(([, m]) => (m.program(pass) as unknown) === p)![0];
           rec.log.push(`use ${current}`);
         },
         texture: () => rec.log.push('texture'),
@@ -367,7 +366,7 @@ function recordingWorld(o: Partial<StreamedWorldOptions>, takes: Record<string, 
     config: CONFIG,
     materials: own,
     ...(seconds.size > 0 ? { fadingMaterials: Object.fromEntries(Object.entries(split).map(([n, f]) => [n, materials[f]!])) } : {}),
-    archetypes: { thing: { material: 'prop', lods: LODS.map((d) => ({ mesh: { count: 3 } as never, maxDistance: d })) } },
+    archetypes: { thing: { material: 'prop', lods: LODS.map((d) => ({ mesh: { count: 3 } as never, maxDistanceM: d })) } },
     onActivity: () => void activity++,
     ...(clock ? { now: () => clock.t } : {}),
     ...o,
@@ -621,7 +620,7 @@ async function ceilingOrder(): Promise<Result> {
 async function crossOverWith(ticking: boolean): Promise<Result> {
   const clock = { t: 0 };
   const now = ticking ? { now: () => (clock.t += 0.37) } : {};
-  const { w, rec, frame } = recordingWorld({ fade: { durationMs: 200, bandShare: 0 }, ...now, archetypes: { thing: { material: 'prop', lods: [{ mesh: { count: 3 } as never, maxDistance: 1e6 }] } } }, { prop: ['u_whFade'] }, StreamedWorld, clock);
+  const { w, rec, frame } = recordingWorld({ fade: { durationMs: 200, bandShare: 0 }, ...now, archetypes: { thing: { material: 'prop', lods: [{ mesh: { count: 3 } as never, maxDistanceM: 1e6 }] } } }, { prop: ['u_whFade'] }, StreamedWorld, clock);
   let comparisons = 0;
   let comparedFrames = 0;
   let partial = 0;
@@ -796,7 +795,7 @@ const twoProvider: CellProvider = { name: 'two', blocking: false, request: (cell
  * as without the option (not the form of the snapped eye of the shadow pass).
  */
 async function shadowLodOfPlainMaterial(): Promise<Result> {
-  const lods = LODS.map((d) => ({ mesh: { count: 3 } as never, maxDistance: d }));
+  const lods = LODS.map((d) => ({ mesh: { count: 3 } as never, maxDistanceM: d }));
   const { w, rec, frame } = recordingWorld({ fade: { bandShare: 0.1 }, provider: twoProvider, archetypes: { thing: { material: 'prop', lods }, stone: { material: 'ground', lods } } }, { prop: ['u_whFade', 'u_whFadeBand'] }, StreamedWorld);
   await filled(w);
   const cell = w.manager.drawn()[0]!;
@@ -914,7 +913,7 @@ async function bandEdgesInFloat(): Promise<Result> {
 
 /** A chain of 33 forms: a cell in the last form's span draws that form alone (not also form 0). */
 async function longChain(): Promise<Result> {
-  const lods = Array.from({ length: 33 }, (_, k) => ({ mesh: { count: 3 } as never, maxDistance: 100 * (k + 1) }));
+  const lods = Array.from({ length: 33 }, (_, k) => ({ mesh: { count: 3 } as never, maxDistanceM: 100 * (k + 1) }));
   const { w, rec, frame } = recordingWorld({ fade: { bandM: 10 }, archetypes: { thing: { material: 'prop', lods } } }, { prop: ['u_whFade', 'u_whFadeBand'] }, StreamedWorld);
   await filled(w);
   const tags = () => inside(w).archetypeMeshes.get('thing')!.map((m) => m.tag);
@@ -941,7 +940,7 @@ async function longChain(): Promise<Result> {
 
 /** A map not kept (a mode other than 'single', reuse off): an eye that jumps over a whole band draws the shadows again. */
 async function shadowsAfterBandJump(): Promise<Result> {
-  const lods = [1e6, 2e6].map((d) => ({ mesh: { count: 3 } as never, maxDistance: d }));
+  const lods = [1e6, 2e6].map((d) => ({ mesh: { count: 3 } as never, maxDistanceM: d }));
   const { w, rec, frame } = recordingWorld({ fade: { bandShare: 0.1 }, archetypes: { thing: { material: 'prop', lods } } }, { prop: ['u_whFade', 'u_whFadeBand'] }, StreamedWorld, undefined, { shadowMode: 'snapped' });
   await filled(w);
   const c = w.manager.drawn()[0]!;
@@ -1075,7 +1074,7 @@ async function morphShadowJump(): Promise<Result> {
     if (!r || !(r.endM > r.startM)) return 'near';
     const o = inside(w).origin;
     const eye = [0, 1, 2].map((i) => t.center[i]! - o[i]!);
-    const up = SHAPE.upAt(t.center);
+    const up = SHAPE.upAt();
     const b = renderBox(w, g);
     let far = 0;
     let along = 0;
@@ -1227,7 +1226,7 @@ async function coverageOrder(): Promise<Result> {
         manager.resident(req.cell, 1);
       }
     }
-    cfg.maxInFlight = 1;
+    manager.config.maxInFlight = 1;
     manager.eligible = block ? key => key !== child.key : null;
     if (prefer) manager.preferRootChildren = () => new Set([child.key]);
     manager.invalidate();
@@ -1297,7 +1296,7 @@ async function materialOrderState(): Promise<Result> {
   const problems: string[] = [];
   for (const fade of [false, true]) {
     for (const [what, groundState] of [['none', {}], ['partial', { color: { depthFunc: 'lequal' }, shadow: { depthFunc: 'lequal' } }]] as const) {
-      for (const order of [{ prop: -1 }, { ground: -1 }]) {
+      for (const order of [{ prop: -1 }, { ground: -1 }] as Record<string, number>[]) {
         const { w, rec, frame, materials } = recordingWorld({ materialOrder: order, ...(fade ? { fade: { bandShare: 0.1, durationMs: 0 } } : {}) }, {});
         (materials.prop as unknown as { state: unknown }).state = { color: own, shadow: { cull: 'none' } };
         (materials.ground as unknown as { state: unknown }).state = groundState;
@@ -1380,9 +1379,17 @@ async function materialOrderOneRead(): Promise<Result> {
   return pass(`a getter answering 1 then NaN is read once, 1 is kept and followed (${seq})`);
 }
 
-/** Review 7: what `passDrawState` hands out cannot be changed by a caller. */
+/** Review 7: what `Renderer.passDrawState` hands out cannot be changed by a caller; the shadow offset is the renderer's own. */
 async function passDrawStateFrozen(): Promise<Result> {
   const problems: string[] = [];
+  const renderer = blankRenderer();
+  const passDrawState = (pass: 'color' | 'shadow' | 'data') => renderer.passDrawState(pass);
+  const offset = (r: typeof renderer): string => JSON.stringify(r.passDrawState('shadow').polygonOffset);
+  if (offset(renderer) !== '[2,4]') problems.push(`the default shadow offset is ${offset(renderer)}, not [2,4]`);
+  const own = blankRenderer({ polygonOffset: [1, 3] });
+  if (offset(own) !== '[1,3]' || offset(renderer) !== '[2,4]') problems.push(`shadows.polygonOffset [1, 3] gives ${offset(own)} (another renderer: ${offset(renderer)})`);
+  own.setShadows({ polygonOffset: [0.5, 1] });
+  if (offset(own) !== '[0.5,1]' || own.passDrawState('color').polygonOffset !== null) problems.push(`setShadows({ polygonOffset: [0.5, 1] }) gives ${offset(own)}`);
   for (const pass of ['color', 'shadow', 'data'] as const) {
     const st = passDrawState(pass) as unknown as Record<string, unknown>;
     if (!Object.isFrozen(st)) problems.push(`${pass}: the state object is not frozen`);
@@ -1583,7 +1590,7 @@ async function fadingMaterialsSplit(): Promise<Result> {
 async function fadingMaterialsStats(): Promise<Result> {
   const clock = { t: 0 };
   // One form out to 1,000 km: no batch lies across a band, only the cells' coming in fades.
-  const archetypes = { thing: { material: 'prop', lods: [{ mesh: { count: 3 } as never, maxDistance: 1e6 }] } };
+  const archetypes = { thing: { material: 'prop', lods: [{ mesh: { count: 3 } as never, maxDistanceM: 1e6 }] } };
   const { w, frame } = recordingWorld({ fade: { durationMs: 200 }, archetypes }, { propFading: ['u_whFade'] }, StreamedWorld, clock, {}, ['ground', 'prop', 'propFading'], { prop: 'propFading' });
   w.setEye([32768 + 100, 50, 32768 + 100]);
   w.setTickets(camera(32768 + 100, 32768 + 100, 50));

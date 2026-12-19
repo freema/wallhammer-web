@@ -42,8 +42,7 @@ void main() {
 
 const FIGURE_FS = /* glsl */ `#include <header>
 #include <noise>
-#include <lighting>
-#include <sky>
+#include <surface>
 in vec3 v_world;
 in vec3 v_normal;
 in vec3 v_color;
@@ -54,12 +53,12 @@ void main() {
   float sun = sunVisibility(v_world, n, 1.0);
   // How far the sun is down: 0 by day, 1 from a little after sunset.
   float dark = 1.0 - smoothstep(-0.06, 0.3, u_sunDir.y);
-  vec3 lit = v_color * u_warmTint.rgb * lightOn(n, sun, 1.0);
+  vec3 lit = surfaceLight(v_color, n, v_world, sun, 1.0);
   // Lights: a lantern or a torch shines by day and more by night; embers are dull by day and glow in the dark.
   if (v_light.x > 2.5) lit = mix(lit, v_color * FIGURE_GLOW, (0.55 + 0.45 * dark) * v_light.y);
   else if (v_light.x > 1.5) lit = v_color * (FIGURE_GLOW * v_light.y * (0.8 + 0.5 * dark));
   vec3 c = toDisplay(lit);
-  o_color = vec4(aerialPerspective(applyFog(c, v_world), v_world), 1.0);
+  o_color = vec4(surfaceAir(c, v_world), 1.0);
 }`;
 
 const FIGURE_DEPTH_VS = /* glsl */ `#include <header>

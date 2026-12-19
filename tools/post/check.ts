@@ -243,13 +243,13 @@ async function onTrace(): Promise<Result> {
 async function fallbackAndRestore(): Promise<Result> {
   installPageStandIns();
   const runtime = (await import(new URL('runtime/index.ts', SRC).href)) as Record<string, any>;
-  const camera = (await import(new URL('camera/index.ts', SRC).href)) as Record<string, any>;
-  const core = (await import(new URL('core/index.ts', SRC).href)) as Record<string, any>;
+  const camera = (await import(new URL('camera/index.ts', SRC).href)) as typeof import('../../packages/wallhammer-web/src/camera/index.ts');
+  const core = (await import(new URL('core/index.ts', SRC).href)) as typeof import('../../packages/wallhammer-web/src/core/index.ts');
   const make = (exts: string[]): { engine: any; state: FakeGlState; canvas: any; log: string[] } => {
     const log: string[] = [];
     const state: FakeGlState = { width: 200, height: 120, lost: false, extensions: new Set(exts) };
     const canvas = fakeCanvas(log, state);
-    const view = new camera.PerspectiveOrbitRig({ fovYDeg: 45, minDistance: 5, maxDistance: 400 }, { yawDeg: 30, pitchDeg: 25, distance: 40 });
+    const view = new camera.PerspectiveOrbitRig({ fovYDeg: 45, minDistanceM: 5, maxDistanceM: 400 }, { state: { yawDeg: 30, pitchDeg: 25, distance: 40 } });
     const engine = runtime.createEngine({ canvas, view, palette: core.definePalette({ a: '#808080' }), background: [0, 0, 0], renderer: { bloom: { strength: 0.6 } }, contextRecovery: true });
     engine.renderer.bounds = { min: [-1, -1, -1], max: [1, 1, 1] };
     return { engine, state, canvas, log };
@@ -288,11 +288,11 @@ async function fallbackAndRestore(): Promise<Result> {
 async function framesAsked(): Promise<Result> {
   installPageStandIns();
   const runtime = (await import(new URL('runtime/index.ts', SRC).href)) as Record<string, any>;
-  const camera = (await import(new URL('camera/index.ts', SRC).href)) as Record<string, any>;
-  const core = (await import(new URL('core/index.ts', SRC).href)) as Record<string, any>;
+  const camera = (await import(new URL('camera/index.ts', SRC).href)) as typeof import('../../packages/wallhammer-web/src/camera/index.ts');
+  const core = (await import(new URL('core/index.ts', SRC).href)) as typeof import('../../packages/wallhammer-web/src/core/index.ts');
   const log: string[] = [];
   const state: FakeGlState = { width: 200, height: 120, lost: false, extensions: new Set(['EXT_color_buffer_float']) };
-  const view = new camera.PerspectiveOrbitRig({ fovYDeg: 45, minDistance: 5, maxDistance: 400 }, { yawDeg: 30, pitchDeg: 25, distance: 40 });
+  const view = new camera.PerspectiveOrbitRig({ fovYDeg: 45, minDistanceM: 5, maxDistanceM: 400 }, { state: { yawDeg: 30, pitchDeg: 25, distance: 40 } });
   const make = (bloom: unknown): any => runtime.createEngine({ canvas: fakeCanvas(log, state), view, palette: core.definePalette({ a: '#808080' }), background: [0, 0, 0], ...(bloom ? { renderer: { bloom } } : {}) });
   const e = make(true);
   let asked = 0;
@@ -301,7 +301,7 @@ async function framesAsked(): Promise<Result> {
   if (asked !== 0) return fail('an unchanged setting asks for a frame');
   e.setBloom({ strength: 0.8 });
   e.setBloom({ radius: 0.05 });
-  if (asked !== 2) return fail(`two changes asked ${asked} frames`);
+  if ((asked as number) !== 2) return fail(`two changes asked ${asked} frames`);
   if (e.renderer.bloom.options.strength !== 0.8 || e.renderer.bloom.options.radius !== 0.05) return fail('settings not kept');
   // Bloom does not keep the loop running: the frame clock is not animating because of it.
   e.dispose();
@@ -349,12 +349,12 @@ function lastSceneColor(log: readonly string[]): { format: string; samples: numb
 async function bloomEngine(exts: string[], hooks: Partial<FakeGlState> = {}, bloom: unknown = { strength: 0.6 }): Promise<{ engine: any; state: FakeGlState; canvas: any; log: string[]; frame: () => string[] }> {
   installPageStandIns();
   const runtime = (await import(new URL('runtime/index.ts', SRC).href)) as Record<string, any>;
-  const camera = (await import(new URL('camera/index.ts', SRC).href)) as Record<string, any>;
-  const core = (await import(new URL('core/index.ts', SRC).href)) as Record<string, any>;
+  const camera = (await import(new URL('camera/index.ts', SRC).href)) as typeof import('../../packages/wallhammer-web/src/camera/index.ts');
+  const core = (await import(new URL('core/index.ts', SRC).href)) as typeof import('../../packages/wallhammer-web/src/core/index.ts');
   const log: string[] = [];
   const state: FakeGlState = { width: 200, height: 120, lost: false, extensions: new Set(exts), live: new Map(), ...hooks };
   const canvas = fakeCanvas(log, state);
-  const view = new camera.PerspectiveOrbitRig({ fovYDeg: 45, minDistance: 5, maxDistance: 400 }, { yawDeg: 30, pitchDeg: 25, distance: 40 });
+  const view = new camera.PerspectiveOrbitRig({ fovYDeg: 45, minDistanceM: 5, maxDistanceM: 400 }, { state: { yawDeg: 30, pitchDeg: 25, distance: 40 } });
   const engine = runtime.createEngine({ canvas, view, palette: core.definePalette({ a: '#808080' }), background: [0, 0, 0], renderer: { bloom }, contextRecovery: true });
   engine.renderer.bounds = { min: [-1, -1, -1], max: [1, 1, 1] };
   const frame = (): string[] => {

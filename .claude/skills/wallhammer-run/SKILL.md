@@ -93,37 +93,39 @@ await browser.close();
 
 On the first open of an example the dev server may bundle dependencies and reload the page; retry the wait if the page context is destroyed (as `page-shot.mjs` does).
 
-Every page exposes `window.__wh`. Read the object at the end of the page's `src/main.ts` (`src/sphere-main.ts` for `endless/sphere.html`) before relying on a member; as a guide:
+Every page makes `window.__wh` with one `exposeScriptApi(engine, {…})` call at the end of its setup (`src/main.ts`; `src/sphere-main.ts` for `endless/sphere.html`); `__wh.help()` lists what the page has, each member with `from: 'engine'` or `'page'`. The built-ins (`packages/wallhammer-web/docs/automation.md`):
 
 | Member | Pages |
 | --- | --- |
-| `ready`, `presets()`, `setView(v)`, `getView()`, `stats()` | all |
-| `settled()` | all but `destruction` and `minimal-3d` (wait two frames there) |
-| `setTimeOfDay(h)` (hour), `setTime(s)` (freezes animation time) | `setTime` all but `movement`; `setTimeOfDay` all but `movement` and `outpost` |
-| `profile(n)`, `profileText(n)` (frame and per-layer cost) | `movement`, `outpost`, `fantasy-village` |
-| `measureFrame(n)` (ms of a frame, GPU work finished) | `planet`, `system`, `rivers` |
-| `benchmark(n)` | `minimal-3d`, `endless`, `destruction` |
-| `hold(input, s)` (the input also takes `trot` riding and `throttle`, `brake`, `steer`, `handbrake` driving), `freeze(on)`, `walkTo`, `teleport`, `state()`, `setWire(on)`, `stations()`, `moveProfile(name?)`, `figure()`; `ride(on?, instant?)`, `riding()` (the steed); `drive(car?, on?, instant?)`, `driving()` (the cars); `glide(on?, instant?)`, `gliding()` (the glider; `hold` takes `beat`, `flare`, `use`) | `movement` |
-| `kind` (a name of the page's kind, read by `tools/shot/shot.mjs`) | all |
-| `hash()` (the URL hash of the current state) | `planet`, `endless`, `fantasy-village`, `movement`, `outpost` |
-| `isSettled()` (the synchronous form of `settled()`) | `endless` (both pages), `planet`, `system` |
-| `setTick(n)` (the simulation's tick) | all but `destruction`, `fantasy-village`, `movement` and `rivers` |
-| `setWeather(w)` (a preset name, as `w` in the hash) | `minimal-3d`, `destruction`, `endless` |
-| `hud()` (the text of the panel), `overlay()` (the debug overlay) | `hud`: `destruction`, `endless`, `planet`, `system`, `fantasy-village`, `movement`; `overlay`: `endless` (both pages), `planet`, `system` |
+| `contract`, `version`, `kind` (`orbit`, `free`, `follow` or `other`, from the camera drawn through), `ready`, `settled(timeoutMs?)`, `isSettled()`, `setTime(s)` (freezes animation time), `stats()` (frame numbers, `renderer`, `memory`, `compiling`, the page's own fields), `measureFrame(n)` = `benchmark(n)` (ms of a frame, GPU work finished), `profile(n)`, `profileText(n)`, `shaders()` (compile and link faults), `hash()`, `help()`, `dispose()` | all |
+| `presets()`, `setView(v or name)`, `getView()` | all |
+| `setTimeOfDay(h)` (hour) | all but `system`, `neon-city` (their sun is the page's) and `outpost` (a fixed light); `fantasy-village`'s goes through its mood switch, `outpost` and `system` have their own `setTime` |
+| `setTick(n)`, `stats().tick` and `.state` | `minimal-3d`; `outpost` and `system` have their own `setTick` |
+| `setWeather(name)` (as `w` in the hash) | `destruction`; `minimal-3d`, `endless` and `neon-city` have their own |
+| `marks` (`snapshot()`, …) | the pages with marks, in the dev server only |
+
+A command of the page with a built-in's name replaces it (`settled` in `endless`, `planet`, `system`, `neon-city` also writes the overlay; `profile` in `movement`, `outpost`, `fantasy-village` steps the page's figures). The page's own commands:
+
+| Commands | Page |
+| --- | --- |
+| `hud()` (the text of the panel) | `destruction`, `endless`, `planet`, `system`, `fantasy-village`, `movement`, `outpost` |
+| `overlay()` (the debug overlay's text) | `endless` (both pages), `planet`, `system`, `neon-city` |
+| `blast`, `blastAtScreen`, `reset`, `setState`, `debrisAt`, `collapseAt`, `falling`, `structures`, `regenCost`, `showHud(on)`, `measureStepped(n, dt)` (the frame with a stepped world) | `destruction` |
+| `rigs()` | `minimal-3d` |
+| `holdTime(ms)`, `finishFades()`; `worldTime()` (`endless`) | `endless`, `neon-city` |
 | `startFlight()`, `stopFlight()`, `setFlight(t)`, `flightSeconds()`, `flightReport()` | `planet`, `system` |
 | `startRiverFlight()`, `setRiverFlight(t)`, `planHash()`, `routes()`, `strike(…)`, `damageHash()` | `system` |
-| `setClouds(on)`, `weather()` (the frame's weather and that under the eye), `setAirReference(on)` | `planet` |
-| `movieLength()`, `movieShots()`, `startMovie(t)`, `stopMovie()`, `movieFrame(t, warm)` | `planet` |
-| `movie.start()`, `movie.stop()`, `movie.active()`, `movie.seek(t)`; `walk.start()`, `walk.stop()`, `walk.active()`; `setEvening(on)`, `inspect(filter)` | `fantasy-village` |
-| `blast`, `blastAtScreen`, `reset`, `setState`, `debrisAt`, `collapseAt`, `falling`, `structures`, `regenCost` | `destruction` |
-| `rigs` | `minimal-3d` |
-| `checks()` (the water plan's numbers: lines, lakes, falls, stretches where a level rises), `mode()`, `setMode('orbit'\|'free')` (orbit or free flight, `F` or `#free`), `freeState()`, `progress()` (the loading `ProgressReport`) | `rivers` |
+| `setClouds(on)`, `weather()`, `setAirReference(on)`, `deck()`, `setDeck(on)`, `setWalk(on)`, `walkFor`, `walkAct`, `walkState()`, `walkProfile()`, `solidsNear()`; `movieLength()`, `movieShots()`, `startMovie(t)`, `stopMovie()`, `movieFrame(t, warm)` | `planet` |
+| `hold(input, s)` (the input also takes `trot` riding and `throttle`, `brake`, `steer`, `handbrake` driving), `freeze(on)`, `walkTo`, `teleport`, `state()`, `setWire(on)`, `stations()`, `moveProfile(name?)`, `figure()`, `traces(clear?)`; `ride(on?, instant?)`, `riding()`; `drive(car?, on?, instant?)`, `driving()`, `roofLoad(on?, car?)`; `glide(on?, instant?)`, `gliding()` (`hold` takes `beat`, `flare`, `use`) | `movement` |
+| `movieStart()`, `movieStop()`, `movieActive()`, `movieSeek(t)`; `walkStart()`, `walkStop()`, `walkActive()`, `walkState()`, `walkTo(x, z, s, o?)`, `walkTeleport(x, y, z, yaw?)`, `walkFirstPerson()`, `walkSolids()`; `setEvening(on)`, `setBloom(o)`, `inspect(filter)` | `fantasy-village` |
+| `mode()`, `setMode('orbit'\|'free')` (`F` or `#free`), `freeState()`, `progress()`, `checks()` (the water plan's numbers), `brooks()`, `paths()`, `walkers()`, `following()`, `follow(i)` | `rivers` |
 | `resetCamera()`, `setPaused(on)`, `tick()`, `inspect(filter)` | `outpost` |
+| `setSun(deg)`, `sun()`, `setDescent(t)`, `descentSeconds()`, `drive(o)`, `tallest()` | `neon-city` |
 
 Movie modes. Two pages have one, with different members; both hold the movie at a time `t` for a frame-by-frame recording:
 
 - `planet` (7 shots, about 89 s): `await __wh.movieFrame(t, warm)` sets the camera, the hour and the animation time, renders until the streaming has settled and `warm` (32) more frames, and resolves with `{ shot, u, dark, settled }`. Take the picture after it resolves. `startMovie(t)` and `stopMovie()` play by the clock (key `M`, `#movie=1`).
-- `fantasy-village` (a tour of 45 s): `__wh.movie.seek(t)` shows the tour at `t`; then `await __wh.settled()`. `movie.start()` and `movie.stop()` play it (key `M`, `#movie=1`).
+- `fantasy-village` (a tour of 45 s): `__wh.movieSeek(t)` shows the tour at `t`; then `await __wh.settled()`. `movieStart()` and `movieStop()` play it (key `M`, `#movie=1`).
 - `system` has no movie members: `#movie=1` (key `V`) is a clean screen over its tour.
 
 Presets of note in `planet` (`presets()` returns only those whose place exists for the seed): `planet-surface`, `planet-low`, `planet-limb`, `planet-whole`; `clouds-8km`, `clouds-below`, `clouds-rain`, `clouds-rain-8km`; `sea-above`, `sea-crossing`, `underwater`, `underwater-up`, `underwater-deep`; `walk`; `split-crest` (a crest close up, where `split=shorter` changes the line against the sky most: shoot it with and without `--hash split=shorter`). `#view=<name>` in the hash opens one.
@@ -132,11 +134,11 @@ Presets of `movement`: one per station of the course (`start`, `walls`, `pillars
 
 Frame cost:
 
-- Headless Chrome caps presentation at 30 fps, so measure cost per frame from synchronous renders (`profileText`, `measureFrame`, `benchmark`, or `tools/bench/bench.mjs`), never fps.
+- Headless Chrome caps presentation at 30 fps, so measure cost per frame from synchronous renders (`profileText`, `measureFrame`, or `tools/bench/bench.mjs`), never fps.
 - Compare only A/B: same machine, same session, same fixed size and `deviceScaleFactor`, same view and frozen time. Alternate A and B a few times and compare medians; a difference within the spread is noise. One browser at a time.
 - Report the GPU name, the size and pixel ratio, the view, and both medians.
 
-Ready-made host tools: `tools/bench/bench.mjs` (pages `destruction`, `endless`, `village`; `profile --page village` calls `__wh.profile()`; results in `tools/bench/out/`, ignored) and `tools/shot/shot.mjs` (fixed views of the city app on port 5280; of the examples only an orbit page such as `minimal-3d`). Headers of both files list their options.
+Ready-made host tools: `tools/bench/bench.mjs` (pages `destruction`, `endless`, `village`; `profile --page village` calls `__wh.profile()`; results in `tools/bench/out/`, ignored) and `tools/shot/shot.mjs` (fixed views of the city app on port 5280, or the presets of any example page; `--tod`, `--tick` and `--weather` only where the page has the member; the command line is applied after the view, in the order `--tod`, `--time`, `--tick`, and a view of `--views` that the page lacks exits 1 without a picture). Headers of both files list their options.
 
 ## When it does not start
 

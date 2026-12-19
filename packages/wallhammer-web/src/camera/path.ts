@@ -172,9 +172,9 @@ export function writeOrbitState(rig: PerspectiveOrbitRig, s: OrbitState): void {
   rig.target[0] = s.target[0];
   rig.target[1] = s.target[1];
   rig.target[2] = s.target[2];
-  rig.yaw = s.yawDeg * DEG;
-  rig.pitch = clamp(s.pitchDeg, rig.setup.minPitchDeg, rig.setup.maxPitchDeg) * DEG;
-  rig.distance = clamp(s.distance, rig.setup.minDistance, rig.setup.maxDistance);
+  rig.yawRad = s.yawDeg * DEG;
+  rig.pitchRad = clamp(s.pitchDeg, rig.setup.minPitchDeg, rig.setup.maxPitchDeg) * DEG;
+  rig.distance = clamp(s.distance, rig.setup.minDistanceM, rig.setup.maxDistanceM);
 }
 
 /**

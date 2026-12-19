@@ -39,8 +39,8 @@ export interface VolumeRun {
   after?: unknown;
 }
 
-const libs = async (): Promise<Record<string, Record<string, any>>> => {
-  const at = (p: string): Promise<Record<string, any>> => import(new URL(p, SRC).href) as Promise<Record<string, any>>;
+const libs = async (): Promise<Record<'runtime' | 'gpu', Record<string, any>> & { camera: typeof import('../../packages/wallhammer-web/src/camera/index.ts'); core: typeof import('../../packages/wallhammer-web/src/core/index.ts') }> => {
+  const at = (p: string): Promise<any> => import(new URL(p, SRC).href);
   return { runtime: await at('runtime/index.ts'), camera: await at('camera/index.ts'), core: await at('core/index.ts'), gpu: await at('gpu/index.ts') };
 };
 
@@ -51,7 +51,7 @@ export async function runVolume(width: number, height: number, scale: number, hi
   const log: string[] = [];
   const state: FakeGlState = { width, height, lost: false, extensions: new Set(['EXT_clip_control', 'EXT_color_buffer_float', 'EXT_color_buffer_half_float', 'WEBGL_lose_context']) };
   const canvas = fakeCanvas(log, state);
-  const view = new L.camera.PerspectiveOrbitRig({ fovYDeg: 50, minDistance: 5, maxDistance: 4000 }, { yawDeg: 30, pitchDeg: -10, distance: 300 });
+  const view = new L.camera.PerspectiveOrbitRig({ fovYDeg: 50, minDistanceM: 5, maxDistanceM: 4000 }, { state: { yawDeg: 30, pitchDeg: -10, distance: 300 } });
   view.target = [0, 200, 0];
   const engine = L.runtime.createEngine({
     canvas,
@@ -90,7 +90,7 @@ export async function runVolume(width: number, height: number, scale: number, hi
       run.march = run.accumulate = null;
       run.composite = {};
       engine.renderNow();
-      view.yawDeg += 0.001;
+      view.setState({ yawDeg: view.state().yawDeg + 0.001 });
     }
     const layer = engine.cloudVolume;
     run.after = (engine as { after?: () => unknown }).after?.();

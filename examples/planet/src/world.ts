@@ -535,7 +535,7 @@ export interface PlanetCellOptions {
 export const PLAIN_CELLS: PlanetCellOptions = { split: 'fixed', extra: 'none', grid: false, normals: 'xyz16', patches: false };
 
 /** The options of the cells from URL parameters (the page's hash, or a worker's own URL). */
-export function planetCellOptions(params: URLSearchParams): PlanetCellOptions {
+export function planetCellOptions(params: Pick<URLSearchParams, 'get' | 'has'>): PlanetCellOptions {
   const extra = params.get('extra');
   return {
     split: params.get('split') === 'shorter' ? 'shorter' : 'fixed',

@@ -36,25 +36,16 @@ import { SPHERE_PATCH_ATTRIBS, SPHERE_PATCH_COVER_ATTRIBS, SPHERE_PATCH_COVER_EX
 import { STRIP_ATTRIBS, STRIP_GLSL } from 'wallhammer-web/gen-mesh';
 import { PLANT_TOP_M, THIN_RANK } from './world.ts';
 import type { PlanetCellOptions } from './world.ts';
+import { LEVEL_TINT_GLSL, PATTERN_POS_GLSL, SPHERE_OBJECT_FRAME_GLSL, SPHERE_OBJECT_INPUTS_GLSL, SPHERE_OBJECT_VS_BODY_GLSL } from '../../shared/src/glsl/streamed-cells.ts';
 
 export const OBJECT_ATTRIBS = { a_pos: 0, a_normal: 1, i_base: 2, i_shape: 3, i_color: 4, i_coarseShift: 5 } as const;
 
 const COMMON_FS = /* glsl */ `
 // Position for patterns fixed to the world: relative to the centre of the sphere, so it does not move with the
 // render origin.
-vec3 patternPos(vec3 worldPos) {
-#ifdef WH_LOCAL_UP
-  return worldPos - u_upCenter.xyz;
-#else
-  return worldPos;
-#endif
-}
+${PATTERN_POS_GLSL}
 // Tint by quadtree level, for the level view (key L).
-vec3 levelTint(float level) {
-  float k = mod(level, 6.0);
-  return k < 1.0 ? vec3(1.0, 0.45, 0.4) : k < 2.0 ? vec3(1.0, 0.8, 0.35) : k < 3.0 ? vec3(0.5, 0.95, 0.45)
-       : k < 4.0 ? vec3(0.4, 0.85, 1.0) : k < 5.0 ? vec3(0.6, 0.55, 1.0) : vec3(1.0, 0.5, 0.95);
-}
+${LEVEL_TINT_GLSL}
 `;
 
 // --- The sea ------------------------------------------------------------------------------------------------------------
@@ -327,12 +318,7 @@ ${COVER_FADE_GLSL}
 uniform float u_cellLevel;
 uniform float u_coverLevel; // coarsest level whose cells hold every object
 ${thin ? THIN_GLSL : ''}
-in vec3 a_pos;
-in vec3 a_normal;
-in vec4 i_base;   // xyz base point (cell-local), w reach radius
-in vec4 i_shape;  // x height, y turn about up, z width, w depth (0 = width)
-in vec4 i_color;  // rgb colour, w variant
-in float i_coarseShift; // metres along up to the base point on the coarser level
+${SPHERE_OBJECT_INPUTS_GLSL}
 vec3 objectScale() {
   vec3 s = vec3(i_shape.z, i_shape.x, i_shape.w > 0.0 ? i_shape.w : i_shape.z);
 ${
@@ -341,41 +327,13 @@ ${
     : '  float fade = coverFade(u_coverLevel, u_cellLevel, spherePatchMorph(i_base.xyz + u_cellOffset));\n  return s * coverKeep(fade, fract(i_shape.y * 0.1591549));'
 }
 }
-// Base point at the current blend between levels.
-vec3 objectBase() {
-  vec3 base = i_base.xyz + u_cellOffset;
-  return base + localUp(base) * (i_coarseShift * spherePatchMorph(base));
-}
-// Axes of the object in the world: the local frame of the base, turned about its up.
-mat3 objectAxes(vec3 base) {
-  float c = cos(i_shape.y), s = sin(i_shape.y);
-  return localFrame(base) * mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c);
-}
+${SPHERE_OBJECT_FRAME_GLSL}
 `;
 
 const objectVs = (thin: boolean): string => /* glsl */ `#include <header>
 #include <atmosphere>
 ${objectTransform(thin)}
-out vec3 v_world;
-out vec3 v_normal;
-out vec3 v_color;
-out float v_up;
-out float v_variant;
-out vec3 v_air;
-out vec3 v_airThrough;
-void main() {
-  vec3 base = objectBase();
-  mat3 axes = objectAxes(base);
-  vec3 scale = objectScale();
-  v_world = base + axes * (a_pos * scale);
-  v_air = atmosphereAir(v_world, v_airThrough);
-  // An object shrunk to nothing has no shape to take a normal from.
-  v_normal = axes * normalize(a_normal / max(scale, vec3(1e-6)));
-  v_color = i_color.rgb;
-  v_up = a_pos.y;
-  v_variant = i_color.w;
-  gl_Position = u_viewProj * vec4(v_world, 1.0);
-}`;
+${SPHERE_OBJECT_VS_BODY_GLSL}`;
 
 const OBJECT_FS = /* glsl */ `#include <header>
 #include <noise>

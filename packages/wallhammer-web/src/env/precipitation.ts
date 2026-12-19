@@ -26,11 +26,11 @@ import type { WeatherState } from './environment.ts';
 /** How drops or flakes of one kind fall. */
 export interface PrecipitationFall {
   /** Speed of the fall in still air, m/s. */
-  fallMs: number;
+  fallMps: number;
   /** Share of the wind's speed the drops take on across the fall. */
   windShare: number;
   /** The fastest motion across the fall, m/s. */
-  maxDriftMs: number;
+  maxDriftMps: number;
   /** Life of a drop in seconds; afterwards it starts again at another place. */
   lifeS: number;
   /** How far a flake sways across the fall, metres (0: no sway). */
@@ -72,9 +72,9 @@ export interface PrecipitationImpact {
 }
 
 /** Rain: 8.5 m/s, tilted by a third of the wind. */
-export const RAIN_FALL: PrecipitationFall = { fallMs: 8.5, windShare: 0.35, maxDriftMs: 4, lifeS: 0.8, swayM: 0, swayCycles: 0 };
+export const RAIN_FALL: PrecipitationFall = { fallMps: 8.5, windShare: 0.35, maxDriftMps: 4, lifeS: 0.8, swayM: 0, swayCycles: 0 };
 /** Snow: 1.2 m/s, carried by most of the wind, swaying. */
-export const SNOW_FALL: PrecipitationFall = { fallMs: 1.2, windShare: 0.6, maxDriftMs: 2.5, lifeS: 4, swayM: 0.25, swayCycles: 2 };
+export const SNOW_FALL: PrecipitationFall = { fallMps: 1.2, windShare: 0.6, maxDriftMps: 2.5, lifeS: 4, swayM: 0.25, swayCycles: 2 };
 
 /** The ranges of rain: dense near the eye, coarse beyond it. */
 export const RAIN_SHELLS: readonly PrecipitationShell[] = [
@@ -112,18 +112,18 @@ export function precipitationDown(eye: Vec3, center: Vec3 | null): Vec3 {
 
 /**
  * Velocity of the fall in m/s: the fall along `down` and the wind across it. `windX`, `windZ` is the direction the wind
- * blows toward (unit, in the horizontal plane of the world), `windSpeedMs` its speed.
+ * blows toward (unit, in the horizontal plane of the world), `windSpeedMps` its speed.
  */
-export function precipitationVelocity(fall: PrecipitationFall, down: Vec3, windX: number, windZ: number, windSpeedMs: number): Vec3 {
+export function precipitationVelocity(fall: PrecipitationFall, down: Vec3, windX: number, windZ: number, windSpeedMps: number): Vec3 {
   const along = windX * down[0] + windZ * down[2];
   let wx = windX - down[0] * along, wy = -down[1] * along, wz = windZ - down[2] * along;
   const len = Math.hypot(wx, wy, wz);
-  const drift = Math.min(fall.maxDriftMs, Math.max(0, windSpeedMs) * fall.windShare);
+  const drift = Math.min(fall.maxDriftMps, Math.max(0, windSpeedMps) * fall.windShare);
   const k = len > 1e-6 ? drift / len : 0;
   wx *= k;
   wy *= k;
   wz *= k;
-  return [down[0] * fall.fallMs + wx, down[1] * fall.fallMs + wy, down[2] * fall.fallMs + wz];
+  return [down[0] * fall.fallMps + wx, down[1] * fall.fallMps + wy, down[2] * fall.fallMps + wz];
 }
 
 /** Drops per tile of a shell at a strength (0–1) and a density (1 the shell's own); fractional, the last one fades in. */
@@ -172,11 +172,31 @@ export function precipitationTiles(shell: PrecipitationShell, fall: Precipitatio
   return out;
 }
 
-/** The clock of the drops: [share of the current life 0–1, whole lives since time 0 (wrapped at 2²⁰)]. */
-export function precipitationClock(timeS: number, lifeS: number): [number, number] {
+/**
+ * The clock of the drops: [share of the current life 0–1, whole lives since time 0 (wrapped at 2²⁰)].
+ *
+ * With `loopS` (seconds of the same time, > 0) the drops repeat every `loopS` seconds, for a scene that plays in a
+ * loop: the time is wrapped into one pass and the pass holds a whole number of lives, `round(loopS / lifeS)` (at least
+ * one), so the life is `precipitationLoopLife(lifeS, loopS)`; the whole lives count from 0 in every pass. Draw the
+ * drops with that life (the shell's life, `precipitationDrop`'s `fall.lifeS`) so they move as they would. Without it
+ * the clock runs on (the default).
+ */
+export function precipitationClock(timeS: number, lifeS: number, loopS?: number): [number, number] {
+  if (loopS !== undefined && loopS > 0) {
+    const lives = Math.max(1, Math.round(loopS / lifeS));
+    const c = ((timeS - Math.floor(timeS / loopS) * loopS) / loopS) * lives;
+    const whole = Math.floor(c);
+    // A pass's last instant rounded up to its end is the next pass's start.
+    return whole >= lives ? [0, 0] : [c - whole, whole];
+  }
   const c = timeS / lifeS;
   const whole = Math.floor(c);
   return [c - whole, ((whole % 1048576) + 1048576) % 1048576];
+}
+
+/** The life of a drop in a loop of `loopS` seconds: `lifeS` stretched or shrunk so a whole number of lives (at least one) fill the loop. */
+export function precipitationLoopLife(lifeS: number, loopS: number): number {
+  return loopS / Math.max(1, Math.round(loopS / lifeS));
 }
 
 /** The eye's place in the world (render space plus the render origin), wrapped into [0, period) per axis, in double (for the landing marks). */

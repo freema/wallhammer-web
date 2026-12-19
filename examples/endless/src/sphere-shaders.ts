@@ -15,25 +15,16 @@
 import type { MaterialDesc } from 'wallhammer-web/base';
 import { COVER_FADE_GLSL } from 'wallhammer-web/core';
 import { SPHERE_PATCH_ATTRIBS, SPHERE_PATCH_COVER_ATTRIBS, SPHERE_PATCH_GLSL } from 'wallhammer-web/gen-core';
+import { LEVEL_TINT_GLSL, PATTERN_POS_GLSL, SPHERE_OBJECT_INPUTS_GLSL } from '../../shared/src/glsl/streamed-cells.ts';
 
 export const SPHERE_PROP_ATTRIBS = { a_pos: 0, a_normal: 1, i_base: 2, i_shape: 3, i_color: 4, i_coarseShift: 5 } as const;
 
 const COMMON_FS = /* glsl */ `
 // Position for patterns fixed to the world: relative to the centre of the sphere, so it does not move with the
 // render origin.
-vec3 patternPos(vec3 worldPos) {
-#ifdef WH_LOCAL_UP
-  return worldPos - u_upCenter.xyz;
-#else
-  return worldPos;
-#endif
-}
+${PATTERN_POS_GLSL}
 // Tint by quadtree level, for the level view (key L).
-vec3 levelTint(float level) {
-  float k = mod(level, 6.0);
-  return k < 1.0 ? vec3(1.0, 0.45, 0.4) : k < 2.0 ? vec3(1.0, 0.8, 0.35) : k < 3.0 ? vec3(0.5, 0.95, 0.45)
-       : k < 4.0 ? vec3(0.4, 0.85, 1.0) : k < 5.0 ? vec3(0.6, 0.55, 1.0) : vec3(1.0, 0.5, 0.95);
-}
+${LEVEL_TINT_GLSL}
 `;
 
 const terrainVs = (cover: boolean): string => /* glsl */ `#include <header>
@@ -160,12 +151,7 @@ uniform float u_coverLevel; // coarsest level whose cells hold these objects
 `
     : ''
 }
-in vec3 a_pos;
-in vec3 a_normal;
-in vec4 i_base;   // xyz base point (cell-local), w reach radius
-in vec4 i_shape;  // x height, y turn about up, z width, w depth (0 = width)
-in vec4 i_color;  // rgb colour, w variant
-in float i_coarseShift; // metres along up to the base point on the coarser level
+${SPHERE_OBJECT_INPUTS_GLSL}
 vec3 propScale() {
   vec3 s = vec3(i_shape.z, i_shape.x, i_shape.w > 0.0 ? i_shape.w : i_shape.z);${
     fading

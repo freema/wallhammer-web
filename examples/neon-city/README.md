@@ -141,9 +141,11 @@ their state stays at the bottom of the page (`M` hides it). While you fly a car,
 wheel moves the camera nearer or farther and `C` puts it back behind the car. `Enter` takes a flying car:
 W / S thrust, A / D turn, arrows or E / Q climb, Shift boost, `V` another car, `Enter` leaves it.
 
-`window.__wh` has `presets()`, `setView` (a view may carry `sun`), `setDescent`, `descentSeconds`, `drive`, `setTime`,
-`setSun(degrees)`, `sun()` (its angle, direction, height over the camera's horizon and the length of a day), `settled`,
-`stats` and `benchmark`.
+`window.__wh` (the engine's `exposeScriptApi`; `__wh.help()` lists every member) has `presets()`, `setView` (a view
+may carry `sun`), `setDescent`, `descentSeconds`, `drive`, `setTime`, `setSun(degrees)`, `sun()` (its angle,
+direction, height over the camera's horizon and the length of a day), `setWeather(name)`, `tallest()`, `settled`,
+`stats` (with `radiusM`, `orbitM` and the engine's `memory`) and `measureFrame`. It has no `setTimeOfDay`: the page
+puts the sun itself.
 
 ## Check
 

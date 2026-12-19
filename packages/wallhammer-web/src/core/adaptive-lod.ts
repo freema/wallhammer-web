@@ -5,6 +5,20 @@ export function pixelsPerRadian(viewportHeightPx: number, fovYRad: number): numb
   return viewportHeightPx / (2 * Math.tan(fovYRad / 2));
 }
 
+/** One measurement for `AdaptiveLod.update`. */
+export interface AdaptiveLodUpdate {
+  /** Radius of the object's bounding sphere, metres. */
+  radiusM: number;
+  /** Distance from the eye to its centre, metres. */
+  distanceM: number;
+  /** Height of the viewport, pixels. */
+  viewportHeightPx: number;
+  /** Vertical field of view, radians (a rig's `fovYDeg × π / 180`). */
+  fovYRad: number;
+  /** True only when the full replacement can draw this frame. */
+  childrenReady: boolean;
+}
+
 /**
  * Keep one selector per object or group with a resident coarse representation.
  * Pass true for childrenReady only when the full replacement can draw this frame.
@@ -30,11 +44,22 @@ export class AdaptiveLod {
     return this.levels.level === 0;
   }
 
-  /** Returns true to draw the detailed replacement, false to draw the resident cover. */
-  update(radiusM: number, distanceM: number, viewportHeightPx: number, verticalFovRadians: number, childrenReady: boolean): boolean {
-    const validView = Number.isFinite(viewportHeightPx) && viewportHeightPx > 0 && verticalFovRadians > 0 && verticalFovRadians < Math.PI;
-    if (validView && Number.isFinite(radiusM) && radiusM >= 0 && distanceM >= 0) {
-      const diameterPx = 2 * radiusM * pixelsPerRadian(viewportHeightPx, verticalFovRadians) / Math.max(distanceM, 1e-6);
+  /**
+   * Returns true to draw the detailed replacement, false to draw the resident cover.
+   *
+   * Throws a `RangeError` on a view that cannot be projected: `fovYRad` outside (0, π) (degrees passed for radians
+   * land here) or a `viewportHeightPx` that is negative or not finite. A viewport of height 0 (a hidden canvas) and a
+   * radius or distance that is negative or not a number keep the level as it is.
+   *
+   * An orthographic view has no field of view: skip the call for it (`view.pixelGrowth === 0`) and keep the cover you
+   * draw, as `StreamedWorld` keeps its ranges.
+   */
+  update(o: AdaptiveLodUpdate): boolean {
+    const { radiusM, distanceM, viewportHeightPx, fovYRad, childrenReady } = o;
+    if (!(fovYRad > 0 && fovYRad < Math.PI)) throw new RangeError(`AdaptiveLod.update: fovYRad must be radians in (0, π), got ${fovYRad}`);
+    if (!(Number.isFinite(viewportHeightPx) && viewportHeightPx >= 0)) throw new RangeError(`AdaptiveLod.update: viewportHeightPx must be a finite number of pixels, got ${viewportHeightPx}`);
+    if (viewportHeightPx > 0 && Number.isFinite(radiusM) && radiusM >= 0 && distanceM >= 0) {
+      const diameterPx = 2 * radiusM * pixelsPerRadian(viewportHeightPx, fovYRad) / Math.max(distanceM, 1e-6);
       this.levels.update(diameterPx, 0);
     }
     return selectLodCover(this.wantsDetail, true, childrenReady) === 'children';

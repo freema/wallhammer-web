@@ -1,27 +1,24 @@
 # Destruction
 
-Destruction has three parts in three places:
+Destruction has three parts: the data types in `wallhammer-web/base` (`StructureDesc`, `StructureState`, `DAMAGE`, `PART_FLAG`, `PART_ROLE`), the model in `wallhammer-web/sim/destruction` (pure functions, no clock, no GPU) and the look in `wallhammer-web/gen-arch` and `wallhammer-web/render`.
 
-| Part | Where | What |
-| --- | --- | --- |
-| Data types | `wallhammer-web/base` (`destructible.ts`) | `StructureDesc`, `StructureState`, `DAMAGE`, `PART_FLAG`, `PART_ROLE`, damage entries. |
-| The model | `wallhammer-web/sim/destruction` | Pure functions: what an event breaks, what loses support, where rubble lies, the hashable state. |
-| The look | `wallhammer-web/gen-arch` and `wallhammer-web/render` | Damaged meshes, rubble meshes, falling pieces (`fallPieces`) drawn by `TransientLayer`. |
-
-The model runs in Node. It has no clock and no GPU.
+The model works in integers: lengths in **centimetres**, areas in cm², mass in kg, density in kg/m³, energy in abstract units (a few hundred cracks masonry, about a thousand blows it out). The look works in metres and seconds.
 
 ## Descriptions
 
-A `StructureDesc` describes one structure as convex parts and bonds. All lengths are integer **centimetres**.
+A `StructureDesc` is one structure as convex parts and bonds. Do not change it after `compileStructure(desc)`, which caches by the object.
 
-- `parts` (sorted by `key`): `role` (`PART_ROLE`: foundation, bearing, span, attached, fixture), `material` (index into `materials`), `mass` in kg, `piece` (a vertical prism over a convex polygon: `xz` corners counter-clockwise, `y0`, `y1`), `flags` (`PART_FLAG.anchor`, `indestructible`, `inner`), `maxSpan`.
-- `bonds` (sorted by `a`, then `b`): `bearing` true when `b` rests on `a`; false for a lateral tie. Centre and area of the shared face.
-- `materials`: `crack`, `breach`, `gone` energy thresholds and `density`.
-- `keepOut`: events never change the structure.
+| Field | Meaning |
+| --- | --- |
+| `id` | Stable id of the structure; the key of its state. |
+| `keepOut` | `true`: events never change it. |
+| `groundY`, `cx`, `cz` | Ground level and centre, cm. |
+| `outline` | Convex outline as x, z pairs, cm: the footprint of a ruin. |
+| `materials` | Energy thresholds `crack`, `breach`, `gone`, and `density`. `breach: 0` means no breach stage: the part goes from cracked to gone. |
+| `parts` | `key` (uint32), `role` (`PART_ROLE`), `material` (index), `mass`, `piece` (a vertical prism: `xz` corners counter-clockwise, `y0`, `y1`), `flags` (`PART_FLAG.anchor`, `indestructible`, `inner`), `maxSpan` (lateral bonds it may hang over; 255 = plain connectivity). |
+| `bonds` | `a`, `b` (part keys), `bearing` (`true`: `b` rests on `a`; `false`: a lateral tie), centre `x`, `y`, `z` and `area` of the shared face. |
 
-Part keys must come from the input (a rule id and the part's path in the recipe), never from emission order. `gen-arch` builds descriptions with `buildBuildingMesh(..., { describe: true })` and stable keys (`PART_RULE`, `bayKey`, `slabKey`, …).
-
-You can also write a description by hand. [Recipes](recipes.md#add-a-destructible-structure) shows a two-part structure.
+`compileStructure` throws when part keys do not strictly increase or a bond names a missing part. Keys must come from the input, never from emission order. `buildBuildingMesh(..., { describe: true })` makes descriptions; to write one by hand, see [Add a destructible structure](recipes.md#add-a-destructible-structure).
 
 ## Events and results
 
@@ -31,46 +28,44 @@ import type { StructureDesc, StructureState } from 'wallhammer-web/base';
 import { applyEventToAll, compileStructure, destructionEvent, encodeStates, stateHash } from 'wallhammer-web/sim/destruction';
 declare const descs: StructureDesc[];
 
-const compiled = descs.map((d) => compileStructure(d)); // cached per description
+const compiled = descs.map((d) => compileStructure(d));
 let states = new Map<number, StructureState>();
 const ev = destructionEvent({ position: [12, 4, 30], radius: 3, energy: 900, seed: 77, tick: 1 });
 const res = applyEventToAll(compiled, states, ev);
-states = res.states;
-// res.changes: parts that changed rung; res.rubble: new rubble footprints; res.timeline: when each change lets go
-const saved = encodeStates(states.values()); // URL-safe text
-const hash = stateHash([...states.values()]);
+states = res.states; // the input map is not modified
+console.log(res.changes.length, stateHash([...states.values()]), encodeStates(states.values()));
 ```
 
-`destructionEvent` converts metres to integer centimetres. `applyEvent` works on one structure:
+- `destructionEvent` takes metres and rounds: position and radius to centimetres (radius at least 1 cm), energy and tick to non-negative integers, the seed to uint32.
+- `applyEvent(structure, state, ev, { maxEntries? })` returns `{ state, changes, rubble, timeline }` for one structure; `applyEventToAll(structures, states, ev, options?)` returns `{ states, changes, rubble, timeline }` with a new map of all structures. Both accept descriptions or compiled structures.
+- A change is `{ structure, part, from, to, cause }` with rungs of `DAMAGE` (`intact` 0, `cracked` 1, `breached` 2, `gone` 3) and `cause` `'damage'`, `'support'` or `'ruin'`.
 
-1. Hit test: parts whose piece lies within the radius, in key order.
-2. Damage: energy × (r² − d²) / r² against the part's thresholds, each jittered ±20 % by the event seed. A part hit again moves at least one rung.
-3. Support: connectivity from the anchors. A part with no supported path falls (gone).
-4. Rubble: each newly gone part gets a footprint.
-5. Budget: a structure with more than `maxEntries` (default 600) damaged parts becomes a ruin.
-6. Timeline: per change, ticks after the event (`TIMELINE_TICK_S` = 0.05 s) at which the part lets go.
+What an event does to a structure:
 
-The state is committed at once. The timeline is presentation only: a state saved mid-collapse loads as the final state.
+1. **Damage.** A part within the radius takes energy × (r² − d²) / r² against its thresholds, scaled by one seeded factor of 80–120 % per part. A hit below the next threshold changes nothing. Gone and indestructible parts are skipped.
+2. **Support.** A destructible part with no bond path to an anchor (within `maxSpan`) becomes gone. A part without support from the start counts as an anchor.
+3. **Rubble.** Each newly gone part adds a footprint to `rubble`.
+4. **Budget.** Over `maxEntries` (default 600) damaged parts the structure becomes a ruin: `state.ruin` is set, its entries are dropped and its rubble is one footprint over the outline.
+5. **Timeline.** `timeline[k]` is the delay of `changes[k]` in ticks of `TIMELINE_TICK_S` (0.05 s); direct damage has delay 0.
 
-Other helpers: `intactState`, `isIntact`, `decodeStates`, `sortedEntries`, `solveSupport`, `rubbleFootprints`, `partRubble`, `ruinRubble`, `raycastParts` (pick a part with a ray).
+The state is final at once. The timeline is presentation only: a state saved mid-collapse loads as the final state.
 
 ## Feeding events from the simulation
 
-The module header says that feeding events from the simulation queue is "a later step". Nothing in the engine does it. There are two ways to do it:
+The engine does not connect events to a `Simulation`. Register one command per event kind and call the pure functions from the handlers. Keep the states in a part registered with `sim.addState`: a map held only in a handler's closure survives a seek unchanged ([Simulation](simulation.md)).
 
-- The destruction example (`examples/destruction`) calls `applyEventToAll` directly from input handlers.
-- An app with a simulation registers simulation commands for hit, set and reset and calls the pure functions from those handlers. That gives replay and seeking for free.
-
-If you add destruction to a project with a simulation, take the second pattern: one command per event, the state as simulation state.
+Without a simulation, call `applyEventToAll` from input handlers, as `examples/destruction` does.
 
 ## State in streamed cells
 
-In a streamed world a cell is built again whenever it comes back, so damage cannot live in the cell. `CellStates` keeps it apart: the changed structure states of the whole world, keyed by the home cell of each structure (the one cell that owns it; the content decides at which level) and the structure's id.
+A streamed cell is rebuilt whenever it comes back, so damage cannot live in it. `CellStates` keeps the changed states of the whole world, keyed by each structure's home cell (the one cell that owns it) and its id.
 
-- `commit(home, states)` replaces the states of a home cell. Intact states are dropped, a ruin keeps no entries. `of(home)` reads them back.
-- `text(under?)` is the canonical URL-safe text of the store, or of the home cells at or under one cell. Hand it to the generator of a cell as its edits (see [Edits and refresh](streaming.md#edits-and-refresh)), so the cell is built with the damage. `decodeCellStates(text)` reads it back; malformed, repeated or refused cells are skipped and reported in `errors`.
-- `hash()` is a 64-bit hash of the store. Text and hash depend only on the content, never on the order of the commits or of a map.
-- Ceiling: `units` (1 per changed structure plus its part entries, 1 per ruin) stays at most `maxUnits` (default `DEFAULT_MAX_UNITS` = 20,000). Over it, the structure with the most entries becomes a ruin (ties: the earlier cell, then the lower id); `commit` returns which ones in `ruined`. A commit that would leave more changed structures than `maxUnits` is refused (`accepted: false`) and changes nothing. The rule reads only the store, never what is loaded or where a viewer is, so the same events give the same store. The text is at most `CELL_STATES_CHARS_PER_UNIT` (40) characters per unit.
+- `commit(home, states)` replaces the states of a home cell and returns `{ accepted, ruined }`. Intact states are dropped; a ruin keeps no entries. `of(home)` reads them back.
+- `text(under?)` is the canonical URL-safe text of the store, or of the home cells at or under one cell. Pass it to a cell's generator as its edits ([Edits and refresh](streaming.md#edits-and-refresh)). `decodeCellStates(text, { maxUnits? })` returns `{ store, errors }`; malformed, repeated or refused cells are skipped and listed in `errors`.
+- `hash()` is a 64-bit hash of the store. Commit order can change the contents through the ceiling, so replay commits in the same order.
+- **Ceiling.** `units` (1 per changed structure plus its part entries; 1 per ruin) stays at most `maxUnits` (default `DEFAULT_MAX_UNITS` = 20,000). Over it, the structure with the most entries becomes a ruin (ties: the earlier cell, then the lower id) and is listed in `ruined`. A commit that would leave more changed structures than `maxUnits` returns `accepted: false` and changes nothing. The text is at most `CELL_STATES_CHARS_PER_UNIT` (40) characters per unit.
+
+The three limits are independent: `maxEntries` per structure, `maxUnits` per store, `maxPieces` per `TransientLayer`.
 
 <!-- check: wrap -->
 ```ts
@@ -79,47 +74,63 @@ import type { DestructionEvent, StructureDesc } from 'wallhammer-web/base';
 import { CellStates, applyEventToAll, decodeCellStates } from 'wallhammer-web/sim/destruction';
 
 declare const home: CellId;
-declare const structures: StructureDesc[]; // the structures this home cell owns, from the generator
+declare const structures: StructureDesc[]; // those this home cell owns
 declare const ev: DestructionEvent;
+declare function refresh(cell: CellId): void; // yours
+
 const store = new CellStates({ maxUnits: 2000 });
 const r = applyEventToAll(structures, store.of(home), ev);
-const { accepted, ruined } = store.commit(home, r.states); // then refresh the cells that draw `home` and `ruined`
-const saved = store.text(); // survives a reload, e.g. in the URL
-const { store: loaded, errors } = decodeCellStates(saved, { maxUnits: 2000 });
+const { accepted, ruined } = store.commit(home, r.states);
+if (accepted) {
+  refresh(home);
+  for (const x of ruined) refresh(x.cell);
+} // refused: the store is unchanged
+const { errors } = decodeCellStates(store.text(), { maxUnits: 2000 });
 ```
 
-The endless example (`dmg=1`) wires it: structures in home cells of level 9, drawn by the cells of levels 7–9 over them, hits by click, the state in the URL. Its golden recipe ("endless example damage") checks that the cells come back as the same bytes after leaving and after a reload.
+The endless example (`dmg=1`) wires this up, with the state in the URL.
 
 ## Drawing damage
 
-- `buildBuildingMesh(specs, props, groundAt, dims, { states })` draws structures in a damage state: cracked parts through the damage shader, breached walls as holes with reveals, gone parts as cut faces, a ruin as stubs.
-- `structureMaterial(dims, { damage: true })` is the damage program. Intact structures can keep the plain material.
-- `buildRubbleMesh(footprints, rubbleColours(specs), groundAt, arrival?)` draws rubble. `arrival` lets heaps grow in when pieces land.
-- `fallPieces({ desc, state, before, changes, event, at, groundAt, budget })` cuts the gone parts out of the structure as it stood before the event. Each piece gets a closed-form track. Draw the batch with `fallingMaterial` in a `TransientLayer` (`maxPieces` default 320). Over budget, pieces turn into dust.
-- `retimeFall(out, dt)` moves a prepared batch `dt` seconds later on the clock: tracks in the vertices, puffs, rubble arrivals, start and end. Use it when the batch is made some time before it is shown.
+- `buildBuildingMesh(specs, props, groundAt, dims, { states })` draws structures in a damage state.
+- `structureMaterial(dims, { damage: true })` is the damage program.
+- `buildRubbleMesh(footprints, rubbleColours(specs), groundAt, arrival?)` draws rubble; `arrival` lets heaps grow in when pieces land.
+- `fallPieces(input)` cuts the gone parts out of the structure as it stood before the event. Draw the result with `fallingMaterial` in a `TransientLayer`.
+- `retimeFall(out, dt)` moves a prepared batch `dt` seconds later on the clock. Use it when a batch is prepared before it is shown.
 
-`examples/destruction/src/main.ts` wires all of this.
+`fallPieces` does not take the model's result as it is. Convert it:
 
-### How the pieces look and move
+<!-- check: wrap -->
+```ts
+import { DAMAGE } from 'wallhammer-web/base';
+import { fallPieces } from 'wallhammer-web/gen-arch';
+import type { FallChange, FallInput } from 'wallhammer-web/gen-arch';
+import type { TransientLayer } from 'wallhammer-web/render';
+import { TIMELINE_TICK_S } from 'wallhammer-web/sim/destruction';
+import type { DestructionResult } from 'wallhammer-web/sim/destruction';
 
-- Solid pieces (masonry, floors, partitions) get a closed shell just inside their outline. Faces narrower than 0.8 m (a broken edge, the thickness of a slab or a wall) show the dark broken core (damage 3). Broad faces show what the part had inside, in the interior shading (`KIND.interior`): a slab has its floor on top and its ceiling below, a partition and the back of a wall have room paint. The room hash comes from the part key, so all pieces of one slab match. A broad face covers only what the piece's own surface parallel to it covers, so an opening through the part (a torn hole in a wall, a door in a partition, a stair hole in a slab) stays open in the flying piece, lined by its own reveals.
-- Patterns stay on a moving piece. `BUILDING_VS` passes the rest position and rest normal (`v_pat`, `v_patN`); `fallingMaterial` sets them from the vertex before its track moves it. The damage pattern, the roof noise and the door heights read them. For a static mesh they equal the world position, so intact structures draw the same as before.
-- Fallen roof reads as roof. Rubble of a roof span is a dust mound in the wall colour with three to five roof sections on it: a core slab with the roof covering on top (`KIND.roofPitched`, courses along its tilt). Floor spans get concrete sections in the trim colour.
-- Tracks stay out of standing parts, without collision state. A piece that lost its support leans away from the structure's centre (0.35–1.05 m/s) and lets go within 0.14 s of its timeline time. Before a track is kept, its landing spot and the middle of its flight are tested against standing parts (grid lookup, point in footprint). When one lies inside, the horizontal velocity is tried at 0.6, 0.3, −0.4 and 0 of its value. The landing height follows the spot: the highest standing top under it, else the ground. Every landing still makes a dust puff.
+declare const res: DestructionResult; // of applyEvent for this structure
+declare const rest: Omit<FallInput, 'changes' | 'budget'>; // desc, state, before, event, at, groundAt
+declare const transient: TransientLayer;
 
-### Keeping a hit cheap
+const changes: FallChange[] = [];
+res.changes.forEach((c, k) => {
+  if (c.to !== DAMAGE.gone) return;
+  changes.push({ part: c.part, hit: c.cause === 'damage', delay: res.timeline[k]! * TIMELINE_TICK_S });
+});
+const out = fallPieces({ ...rest, changes, budget: transient.room(rest.at) });
+```
 
-A hit on a large structure, done in one task, can block the main thread for well over 100 ms: describe the structure, apply the event, draw the before mesh by parts, cut the pieces, regenerate the damaged mesh. An app with large structures can split it this way (the pattern comes from an app outside this repository; the engine's part of it is the caches of `buildBuildingMesh`, `retimeFall` and the pure functions):
+- `state` is the state after the event; `at` its clock time in seconds; `event` is `{ x, y, z, radius, energy, seed }` in metres.
+- `before` is the mesh before the hit, built with `buildBuildingMesh(..., { states: statesBefore, byParts: true })`, without indices; an indexed mesh throws.
+- `budget` is required. `TransientLayer` allows `maxPieces` (default 320) flying pieces and `transient.room(at)` is what is left. For several structures in one instant, subtract `out.pieces` after each call. Pieces over the budget show only as dust (`out.dust`).
+- `out.start` and `out.end` are clock seconds; `out.arrivals` gives per part when its rubble starts to grow in.
 
-- Descriptions are made in idle time after the buildings are set, largest footprint first, a few per idle slot (`requestIdleCallback`, at most ~8 ms of work per slot unless one structure takes longer). A hit before that finishes describes on the spot.
-- `buildBuildingMesh` keeps the footprint index of a spec array (`WeakMap`, checked against every ring), and the cut roof cells of a spec (checked against its box, grid and roof triangles).
-- The hit commits the state at once (`destroy()` returns the new state), then queues the rest, one job per task: the before mesh by parts (reused from the last drawn mesh when its state hash matches), `fallPieces`, the new damaged mesh. A last task moves the prepared falls to the current clock time with `retimeFall`, uploads everything and shows it. The picture changes about 0.1 s after the hit.
-- A promise for scripts resolves when the picture is shown, and anything that needs the final state (such as `collapseAt`) flushes the queue first.
+`examples/destruction/src/main.ts` shows the whole chain; it does not use `retimeFall`.
 
-## Known weaknesses
+## Limits
 
-- A hit on a large structure is not cheap by itself. `fallPieces` is the longest single step, and describing the structure on the spot adds to it; an app keeps its tasks short only by splitting the hit as in [Keeping a hit cheap](#keeping-a-hit-cheap).
-- Pieces can still pass through each other: there is no piece-to-piece test, only the lean away from the centre and the stagger. A large roof section can sweep through wall pieces as it tilts.
-- A piece is tested against standing parts at two points of its flight only. A fast piece can clip a corner between them.
-- The look of the pieces was judged mostly on the destruction example (`examples/destruction`), at its zooms.
-- Interiors are generic: the same division on every storey, empty rooms, dark by day.
+- **Cost.** A hit on a large structure is heavy: describe, apply, the before mesh, `fallPieces`, the new mesh. To spread it over tasks, commit the state at once, prepare the meshes later and call `retimeFall` before showing them.
+- **Tracks are approximate.** A track is tested against standing parts at its landing spot and the middle of its flight only, and the last fallback (no horizontal speed) is not tested. Pieces are not tested against each other.
+- **Shells.** A flying piece keeps an opening of its part only where enough of the source surface covers the broad face; otherwise the face is whole.
+- **Interiors are generic**: the same division on every storey, empty rooms; rooms with little glazing stay dark.

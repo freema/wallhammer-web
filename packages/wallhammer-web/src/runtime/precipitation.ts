@@ -36,6 +36,7 @@ import {
   precipitationEyeOffset,
   precipitationTiles,
   precipitationImpactClock,
+  precipitationLoopLife,
   precipitationVelocity,
 } from '../env/index.ts';
 import type { PrecipitationImpact } from '../env/index.ts';
@@ -54,6 +55,11 @@ export interface PrecipitationOptions {
   impacts?: boolean;
   /** 'world' (default): drops and flakes in the world round the eye. 'screen': the pattern over the image. */
   look?: 'world' | 'screen';
+  /**
+   * Seconds of animation time after which the drops and flakes of the look 'world' repeat, for a scene that plays in
+   * a loop (`PrecipitationLayer.loopS`). Default none: they never repeat.
+   */
+  loopS?: number;
 }
 
 /** Whether a layer with these options, in a view like this, reads the scene's depth (the engine asks before it makes the context). */
@@ -92,6 +98,14 @@ export class PrecipitationLayer implements Layer {
   drops = true;
   /** The look in a perspective view (`PrecipitationOptions.look`). */
   look: 'world' | 'screen';
+  /**
+   * Seconds of animation time after which the drops and flakes of the look 'world' repeat, or null (default): a
+   * scene that plays in a loop of `loopS` seconds of its animation clock gets the same drops at the same moment of
+   * every pass. Each kind's life is fitted so a whole number of lives fill the loop (`precipitationLoopLife`), a few
+   * percent off its own. The landing marks and the look 'screen' do not loop (turn `impacts` off where a pass must
+   * close exactly). Change at run time.
+   */
+  loopS: number | null;
   /** Drops drawn per range in the last frame (near first); for statistics. */
   readonly lastDrops: number[] = [0, 0];
   private readonly tiles = new Float32Array(PRECIPITATION_MAX_TILES * 4);
@@ -100,6 +114,7 @@ export class PrecipitationLayer implements Layer {
   private readonly impactProgram: Program;
   private readonly link: EnvironmentLink;
   private readonly renderer: Renderer;
+  private disposed = false;
 
   constructor(renderer: Renderer, link: EnvironmentLink, options: PrecipitationOptions = {}) {
     const device = renderer.device;
@@ -112,13 +127,23 @@ export class PrecipitationLayer implements Layer {
     this.density = options.density ?? 1;
     this.impacts = options.impacts ?? true;
     this.look = options.look ?? 'world';
+    this.loopS = options.loopS !== undefined && options.loopS > 0 ? options.loopS : null;
+  }
+
+  /**
+   * Stops drawing for good. The layer holds no texture, target or mesh of its own; its programs stay with the device,
+   * which keeps every program it made. Calling it again does nothing.
+   */
+  dispose(): void {
+    this.disposed = true;
+    this.lastDrops[0] = this.lastDrops[1] = 0;
   }
 
   draw(ctx: DrawContext): void {
     const E = this.link.frame;
     const share = this.source ? Math.min(1, Math.max(0, this.source.rainShare)) : 1;
     this.lastDrops[0] = this.lastDrops[1] = 0;
-    if (ctx.pass !== 'overlay' || !E || E.precipitation * share <= PRECIPITATION_MIN) return;
+    if (this.disposed || ctx.pass !== 'overlay' || !E || E.precipitation * share <= PRECIPITATION_MIN) return;
     if (ctx.view.pixelGrowth > 0 && this.look === 'world') this.drawWorld(ctx, E.precipitation * share);
     else this.drawScreen(ctx, share);
   }
@@ -128,13 +153,16 @@ export class PrecipitationLayer implements Layer {
     const view = ctx.view;
     const device = ctx.device;
     const snow = E.precipitationKind > 0.5;
-    const fall = snow ? SNOW_FALL : RAIN_FALL;
+    const loopS = this.loopS !== null && this.loopS > 0 ? this.loopS : undefined;
+    const kind = snow ? SNOW_FALL : RAIN_FALL;
+    // In a loop: the life fitted to it, for the tiles, the clock and the shader alike.
+    const fall = loopS === undefined ? kind : { ...kind, lifeS: precipitationLoopLife(kind.lifeS, loopS) };
     const eye = view.cornerRays()[0]!.origin;
     const wo = this.renderer.worldOrigin;
     const eyeWorld: Vec3 = [eye[0] + wo[0], eye[1] + wo[1], eye[2] + wo[2]];
     const center = this.renderer.upCenter();
     const down = precipitationDown(eye, center);
-    const velocity = precipitationVelocity(fall, down, E.windX, E.windZ, this.link.env.wind.speedMs);
+    const velocity = precipitationVelocity(fall, down, E.windX, E.windZ, this.link.env.wind.speedMps);
     const time = E.time;
     const blend = { src: 'one', dst: 'one-minus-src-alpha' } as const;
 
@@ -144,7 +172,7 @@ export class PrecipitationLayer implements Layer {
     const p = this.dropProgram;
     device.setState({ depthTest: true, depthFunc: 'less', depthWrite: false, cullBack: false, blend });
     device.use(p);
-    const clock = precipitationClock(time, fall.lifeS);
+    const clock = precipitationClock(time, fall.lifeS, loopS);
     // The light that reaches the flakes: less under a closed deck.
     const light = 0.35 + 0.4 * (1 - E.cloudCover);
     p.set('u_pcEye', { vec3: [eye[0], eye[1], eye[2]] });
@@ -232,7 +260,7 @@ export class PrecipitationLayer implements Layer {
     const view = ctx.view;
     const right = view.axes().right;
     const across = E.windX * right[0] + E.windZ * right[2];
-    const speed = this.link.env.wind.speedMs;
+    const speed = this.link.env.wind.speedMps;
     // Rain falls fast, wind tilts it less than light flakes.
     const drift = Math.min(0.6, speed * (E.precipitationKind > 0.5 ? 0.09 : 0.035));
     let slant = across * drift;

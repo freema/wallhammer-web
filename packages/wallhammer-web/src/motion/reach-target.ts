@@ -6,7 +6,7 @@
 // Order in a frame: evaluate the graph, `solvePose`, the ground fit (`fitToGround`), aims (`aimChain`), then reaches,
 // then the transforms of sockets (`socketTransform`), which read the bones the reaches moved.
 
-import { WeightFade } from './fade.ts';
+import { WEIGHT_FADE_STATE_BYTES, WeightFade } from './fade.ts';
 import { solvePoseBelow } from './pose-ops.ts';
 import { matrixQuat, nlerpFrom } from './quat.ts';
 import { reachTwoBone } from './reach.ts';
@@ -14,6 +14,7 @@ import type { TwoBoneChain } from './reach.ts';
 import type { Pose, Skeleton } from './skeleton.ts';
 import { socketTransform, transformRotation } from './socket.ts';
 import type { Socket } from './socket.ts';
+import { putState, takeState } from './state-bytes.ts';
 
 export interface TwoBoneReachOptions {
   /**
@@ -29,6 +30,13 @@ const SOFT_TARGET = new Float64Array(3);
 const OLD = new Float64Array(4);
 const PARENT = new Float64Array(4);
 const AT = new Float64Array(12);
+
+const HEAD_FLOATS = 16;
+/** Bytes of a `TwoBoneReach`'s saved state (`saveState`, `stateBytes`). */
+export const TWO_BONE_REACH_STATE_BYTES = HEAD_FLOATS * 8 + WEIGHT_FADE_STATE_BYTES;
+const STATE_VERSION = 1;
+const STATE = new Float64Array(HEAD_FLOATS);
+const STATE_VIEW = new Uint8Array(STATE.buffer);
 
 /** A two-bone chain reaching for a moving target, its weight eased in and out. */
 export class TwoBoneReach {
@@ -137,5 +145,59 @@ export class TwoBoneReach {
       solvePoseBelow(skeleton, pose, root, world, end);
     }
     return (this.left = Math.hypot(world[uc + 9]! - t[0]!, world[uc + 10]! - t[1]!, world[uc + 11]! - t[2]!));
+  }
+
+  /** Bytes `saveState` writes (`TWO_BONE_REACH_STATE_BYTES`). */
+  get stateBytes(): number {
+    return TWO_BONE_REACH_STATE_BYTES;
+  }
+
+  /**
+   * The whole state (target, pole, end rotation, the switches, `soft`, `left` and the eased weight) into `out` at
+   * `offset` (default a new array); returns it. The chain is not state.
+   */
+  saveState(out?: Uint8Array, offset = 0): Uint8Array {
+    const f = STATE;
+    f[0] = STATE_VERSION;
+    f[1] = this.target[0]!;
+    f[2] = this.target[1]!;
+    f[3] = this.target[2]!;
+    f[4] = this.pole[0]!;
+    f[5] = this.pole[1]!;
+    f[6] = this.pole[2]!;
+    for (let i = 0; i < 4; i++) f[7 + i] = this.endRotation[i]!;
+    f[11] = (this.usePole ? 1 : 0) + (this.useEndRotation ? 2 : 0);
+    f[12] = this.soft;
+    f[13] = this.left;
+    f[14] = 0;
+    f[15] = 0;
+    const o = out ?? new Uint8Array(TWO_BONE_REACH_STATE_BYTES);
+    if (o.length < offset + TWO_BONE_REACH_STATE_BYTES) throw new Error('TwoBoneReach.saveState: the output is too short');
+    putState('TwoBoneReach', STATE_VIEW, o, offset);
+    this.fade.saveState(o, offset + HEAD_FLOATS * 8);
+    return o;
+  }
+
+  /** Brings back a state written by `saveState` of a reach of the same chain. */
+  loadState(bytes: Uint8Array, offset = 0): void {
+    if (bytes.length < offset + TWO_BONE_REACH_STATE_BYTES) throw new Error('TwoBoneReach.loadState: too few bytes');
+    takeState('TwoBoneReach', STATE_VIEW, bytes, offset);
+    const f = STATE;
+    if (f[0] !== STATE_VERSION) throw new Error('TwoBoneReach.loadState: not a two-bone reach state');
+    const target = [f[1]!, f[2]!, f[3]!];
+    const pole = [f[4]!, f[5]!, f[6]!];
+    const end = [f[7]!, f[8]!, f[9]!, f[10]!];
+    const flags = f[11]!;
+    const soft = f[12]!;
+    const left = f[13]!;
+    // The fade checks its own part before anything here changes.
+    this.fade.loadState(bytes, offset + HEAD_FLOATS * 8);
+    this.target.set(target);
+    this.pole.set(pole);
+    this.endRotation.set(end);
+    this.usePole = (flags & 1) !== 0;
+    this.useEndRotation = (flags & 2) !== 0;
+    this.soft = soft;
+    this.left = left;
   }
 }

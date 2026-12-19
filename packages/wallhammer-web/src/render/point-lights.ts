@@ -13,6 +13,10 @@
 // the whole selection", −1 means "no light".
 //
 // Selection, packing and the per-draw lists allocate nothing: the arrays are made with the set.
+//
+// Selection: the `max` lights of the least score, the distance from the eye less twice the radius less the light's
+// `importance`. With `edgeFade` > 0 a selected light dims as its score nears the best score left out (to 0 at it), so
+// a light that enters or leaves the selection fades instead of popping; 0 (default) keeps the hard cut.
 
 import type { Box3 } from '../base/view.ts';
 import type { Program, UniformBlock } from '../gpu/index.ts';
@@ -37,8 +41,19 @@ export interface PointLight {
   radius: number;
   /** Brightness multiplier. */
   intensity: number;
-  /** Flicker 0–1 (0 steady). The phase follows the light, not its slot in the selection. */
+  /** Flicker 0–1 (0 steady; at most 0.999 counts). Its brightness over time is `pointLightFlicker` of core. */
   flicker?: number;
+  /**
+   * Phase of the flicker, a whole number (the fraction is dropped; keep it within ±10 000, the block holds it with
+   * the flicker in one 32-bit float). Default: the light's index in `PointLightSet.lights`, which shifts when an
+   * earlier light is removed; give a phase of its own to keep a light's flicker steady while others come and go.
+   */
+  phase?: number;
+  /**
+   * Metres the light counts as nearer when the set chooses its `max` lights for a frame (default 0): a large or
+   * important light stays chosen over closer small ones. Changes only the choice, not the light.
+   */
+  importance?: number;
   /**
    * Gain group (default 0): the light's brightness is also multiplied by `PointLightSet.gains[group]`, which the owner
    * changes at run time (for example to fade a whole group in and out).
@@ -53,6 +68,11 @@ export interface PointLightSetOptions {
   groups?: number;
   /** Lights darker than this after gains are skipped. Default 0.02. */
   threshold?: number;
+  /**
+   * Metres of score over which a light dims to nothing before it leaves the selection (`PointLightSet.edgeFade`).
+   * Default 0: the hard cut, a light pops in and out at the edge of the selection.
+   */
+  edgeFade?: number;
 }
 
 /** GLSL of the `<point-lights>` include for a block of `max` lights. Needs `u_time` of the Frame block. */
@@ -113,6 +133,12 @@ export class PointLightSet {
   readonly gains: Float32Array;
   /** Lights darker than this after gains are skipped. */
   threshold: number;
+  /**
+   * Metres of score (distance less twice the radius less `importance`) over which a selected light dims to nothing as
+   * it nears the best light left out, so lights fade in and out at the edge of the selection instead of popping. Only
+   * while more lights compete than `max`. 0 (default): the hard cut. Change at run time; read by `update`.
+   */
+  edgeFade: number;
   /** Lights selected in the last `update`. */
   count = 0;
   /**
@@ -138,6 +164,7 @@ export class PointLightSet {
     this.max = Math.max(1, Math.floor(o.max ?? 32));
     this.gains = new Float32Array(Math.max(1, Math.floor(o.groups ?? 4))).fill(1);
     this.threshold = o.threshold ?? 0.02;
+    this.edgeFade = o.edgeFade ?? 0;
     this.data = new Float32Array(this.max * 8 + 4);
     this.best = new Int32Array(this.max);
     this.score = new Float64Array(this.max);
@@ -145,7 +172,7 @@ export class PointLightSet {
     this.sy = new Float32Array(this.max);
     this.sz = new Float32Array(this.max);
     this.sr = new Float32Array(this.max);
-    renderer.includes.set('point-lights', pointLightsGlsl(this.max));
+    renderer.defineInclude('point-lights', pointLightsGlsl(this.max));
     this.block = renderer.device.uniformBlock(POINT_LIGHTS_BINDING, this.data, true);
   }
 
@@ -180,23 +207,32 @@ export class PointLightSet {
   }
 
   /**
-   * Chooses up to `max` lights for the eye at (x, y, z): nearer and larger first, dark ones skipped. Packs and uploads
-   * the block. Call once per frame before rendering.
+   * Chooses up to `max` lights for the eye at (x, y, z): nearer, larger and more important first, dark ones skipped
+   * (`edgeFade` dims those at the edge of the choice). Packs and uploads the block. Call once per frame before
+   * rendering.
    */
   update(x: number, y: number, z: number): void {
     const max = this.max;
     const best = this.best;
     const score = this.score;
     let n = 0;
+    // The least score of the lights left out (Infinity while all fit).
+    let cut = Infinity;
     for (let i = 0; i < this.list.length; i++) {
       const l = this.list[i]!;
       if (l.radius <= 0 || this.brightness(l) < this.threshold) continue;
       const dx = l.position[0] - x, dy = l.position[1] - y, dz = l.position[2] - z;
-      const s = Math.sqrt(dx * dx + dy * dy + dz * dz) - l.radius * 2;
+      let s = Math.sqrt(dx * dx + dy * dy + dz * dz) - l.radius * 2;
+      if (l.importance) s -= l.importance;
       let k: number;
       if (n < max) k = n++;
-      else if (s < score[max - 1]!) k = max - 1;
-      else continue;
+      else if (s < score[max - 1]!) {
+        if (score[max - 1]! < cut) cut = score[max - 1]!;
+        k = max - 1;
+      } else {
+        if (s < cut) cut = s;
+        continue;
+      }
       // Insertion into the sorted list of the best so far.
       while (k > 0 && score[k - 1]! > s) {
         score[k] = score[k - 1]!;
@@ -207,10 +243,16 @@ export class PointLightSet {
       best[k] = i;
     }
     const d = this.data;
+    const fade = this.edgeFade > 0 && cut < Infinity ? this.edgeFade : 0;
     for (let k = 0; k < n; k++) {
       const id = best[k]!;
       const l = this.list[id]!;
-      const on = this.brightness(l);
+      let on = this.brightness(l);
+      if (fade > 0) {
+        // Every selected score is at most `cut`, so the weight is 0 at the edge and 1 a fade's width inside it.
+        const w = (cut - score[k]!) / fade;
+        if (w < 1) on *= w;
+      }
       const o = k * 8;
       d[o] = this.sx[k] = l.position[0];
       d[o + 1] = this.sy[k] = l.position[1];
@@ -219,7 +261,8 @@ export class PointLightSet {
       d[o + 4] = l.color[0] * on;
       d[o + 5] = l.color[1] * on;
       d[o + 6] = l.color[2] * on;
-      d[o + 7] = id + Math.min(Math.max(l.flicker ?? 0, 0), 0.999);
+      // Whole part: the flicker's phase; fraction: its strength (the shader splits them with floor and fract).
+      d[o + 7] = (l.phase === undefined ? id : Math.floor(l.phase)) + Math.min(Math.max(l.flicker ?? 0, 0), 0.999);
     }
     d[max * 8] = n;
     this.count = n;

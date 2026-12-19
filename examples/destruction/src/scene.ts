@@ -57,7 +57,7 @@ export const GROUND_Y = 0;
 export const groundAt = (): number => GROUND_Y;
 export function groundField(): HeightField {
   const n = SIZE / 4 + 1;
-  return new HeightField(4, n, n, new Float32Array(n * n).fill(GROUND_Y));
+  return HeightField.sample({ stepM: 4, cols: n, rows: n, heightAt: groundAt });
 }
 
 const ring = (pts: number[]): Ring => {

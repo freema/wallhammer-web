@@ -23,7 +23,8 @@ export interface Palette<K extends string> {
   data(): Float32Array;
 }
 
-function hexToRgb(hex: string): RGB {
+/** A `#rrggbb` colour as three numbers 0–1 in display space (sRGB), as a palette row holds it. Throws on another form. */
+export function hexColor(hex: string): RGB {
   if (!/^#[0-9a-fA-F]{6}$/.test(hex)) throw new Error(`Not a #rrggbb colour: ${hex}`);
   const v = Number.parseInt(hex.slice(1), 16);
   return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
@@ -34,7 +35,7 @@ export function definePalette<const R extends Record<string, string>>(rows: R): 
   type K = Extract<keyof R, string>;
   const keys = Object.keys(rows) as K[];
   if (keys.length > PALETTE_CAPACITY) throw new Error(`The palette has ${keys.length} rows, the shaders hold ${PALETTE_CAPACITY}`);
-  const colors = keys.map((k) => hexToRgb(rows[k]!));
+  const colors = keys.map((k) => hexColor(rows[k]!));
   const indexOf = new Map<K, number>(keys.map((k, i) => [k, i]));
   return {
     keys,

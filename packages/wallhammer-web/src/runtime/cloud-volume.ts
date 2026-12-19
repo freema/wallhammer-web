@@ -1148,6 +1148,10 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
   private readonly renderer: Renderer;
   private readonly link: EnvironmentLink;
   private readonly atmosphere: AtmosphereLayer | null;
+  /** The weather map was prepared in the frame being made (`prepareWeather`); cleared before every frame. */
+  private weatherPrepared = false;
+  /** Takes the layer's hook out of the renderer's frame. */
+  private readonly stopFrame: () => void;
   private readonly seed: number;
   private readonly fieldParams: (() => CloudCoverField) | null;
   /** This frame's hand-over distances and the sun's gain. */
@@ -1201,6 +1205,7 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     this.seed = seed ?? 0;
     this.noise = new NoiseVolumes(device, { seed: this.seed });
     this.weather = new CloudWeatherMap(renderer, link, weather ?? {});
+    this.stopFrame = renderer.onBeforeFrame(() => (this.weatherPrepared = false));
     const fieldSlot = link.block.slots.find((s) => s.name === CLOUD_FIELD_SLOT) as { params: CloudCoverField; fields: readonly { member: string }[] } | undefined;
     this.fieldParams = fieldSlot && renderer.radialUp ? () => fieldSlot.params : null;
     const field = fieldSlot !== undefined;
@@ -1227,6 +1232,21 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
   /** Forgets the clouds of earlier frames (after a cut the layer cannot see itself: a new scene in the same view). */
   resetHistory(): void {
     this.historyValid = false;
+  }
+
+  /** Prepares the weather map once in a frame, whichever of `prepare` and `prepareShadowDepth` comes first. */
+  private prepareWeather(device: Device, view: View): void {
+    if (this.weatherPrepared) return;
+    this.weatherPrepared = true;
+    this.weather.prepare(device, view);
+  }
+
+  /**
+   * `CloudShadowSource`: brings the weather map up to this frame before the cloud shadow texture is drawn from it (the
+   * cloud shadow layer is prepared before this one), as `prepare` does where it comes first.
+   */
+  prepareShadowDepth(device: Device, view: View): void {
+    if (this.enabled && view.pixelGrowth > 0) this.prepareWeather(device, view);
   }
 
   /**
@@ -1403,7 +1423,7 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     this.gain = cloudVolumeGain(cover);
     // The weather map and the volumes are made (and kept) also while the layer is faded out, so it is ready.
     if (this.enabled) {
-      this.weather.prepare(device, view);
+      this.prepareWeather(device, view);
       this.noise.prepare(device, view);
       this.rainShare = cloudVolumeRainShare(this.columnAbove(rays.rel, radius));
     } else this.rainShare = 1;
@@ -1680,8 +1700,15 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     ctx.count(2 * tx * ty);
   }
 
+  /**
+   * Deletes what the layer made on the graphics card (the noise volumes, the weather map, its own targets) and takes
+   * its hooks out of the renderer's frame and of the device's restore. Its programs stay with the device. Calling it
+   * again does nothing more.
+   */
   dispose(): void {
+    this.stopFrame();
     this.noise.dispose();
+    this.weather.dispose();
     this.dropTargets(this.renderer.device);
   }
 }

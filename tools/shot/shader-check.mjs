@@ -19,8 +19,20 @@
 // --url       one page by its whole address instead of --pages
 // --timeout   how long one attempt at a page may take, from the start of its browser to the check of its programs,
 //             in ms (default 180000); a page that fails or takes longer is tried once more in a fresh browser
-// --wait      how long to wait after the page is ready (or failed) before the programs are checked, in ms (default
-//             1500): programs made in the first frames are then included
+// --wait      for a page without `__wh.settled` (or one that failed): how long to wait after it is ready before the
+//             programs are checked, in ms (default 1500). A page with `__wh.settled()` is checked when that resolves:
+//             everything its start view streams in is drawn, so the programs made with it are all there
+// --print-counts  print the pages' program counts as the JSON of shader-counts.json after the run
+//
+// Counts: shader-counts.json (next to this file) holds the number of programs each page of the usual run makes. A page
+// listed there that makes another number is reported (`COUNT CHANGED`) and fails the run: a program a change added or
+// dropped without meaning to shows that way. After a change that is meant to, run with `--print-counts` and write the
+// printed numbers into the file by hand. A page not listed (one of `--url` or `--more`) is not compared.
+// A whole run (no `--pages`, no `--url`) is also compared with the file page by page, in both directions (plan.mjs,
+// `comparePages`): a page of the file that the run did not have (`PAGE MISSING`: an example the server no longer
+// lists, a variant taken off shader-variants.mjs; without `--variants` the variants are not expected) and a page of
+// the run that the file does not count (`PAGE NOT COUNTED`: a new example or variant) both fail the run. The pages of
+// `--more` are extra and exempt.
 //
 // The engine checks a program only on its first use, so a broken shader of a program that a page makes but does not
 // draw stays silent in the browser. This tool does not rely on the page: before the page's scripts run it wraps the
@@ -32,16 +44,18 @@
 // is the one of every Chromium, but a fault of one graphics driver's own compiler cannot show here.
 // Every page runs in a browser of its own (see `attempt`) and prints its programs, how many of them are new (their
 // sources made by no earlier page of the run: a variant with 0 new adds nothing), its time and phases (`load`: the
-// page's load event, `ready`: `__wh.ready` resolved, `checked`: programs read). A page that fails for any reason other than a
+// page's load event, `ready`: `__wh.ready` resolved, `settled`: `__wh.settled()` resolved, `checked`: programs read). A page that fails for any reason other than a
 // broken shader (an exception, a console error, no program, over the time limit) is tried once more in a fresh
 // browser and counts as a page error only when that fails too.
-// Last line: `shaders: N programs on M pages, K failed, E page errors (T s[, R page(s) retried])`; exit code 1 when K
-// or E is not 0.
+// Last line: `shaders: N programs on M pages, K failed, E page errors[, C count(s) changed][, P page(s) missing or
+// not counted] (T s[, R page(s) retried])`; exit code 1 when K, E, C or P is not 0.
 
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { chromium } from 'playwright-core';
+import { readFileSync } from 'node:fs';
 import { SHADER_VARIANTS } from './shader-variants.mjs';
+import { comparePages } from './plan.mjs';
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -55,6 +69,9 @@ const VARIANTS = process.argv.includes('--variants');
 const URL_ARG = arg('url', '');
 const PAGE_TIMEOUT = Number(arg('timeout', '180000'));
 const WAIT = Number(arg('wait', '1500'));
+const PRINT_COUNTS = process.argv.includes('--print-counts');
+/** Programs each known page makes (see the header); a page not listed is not compared. */
+const COUNTS = JSON.parse(readFileSync(new URL('./shader-counts.json', import.meta.url), 'utf8'));
 
 /** The address with the host name replaced by its IPv4 address (the dev server answers only to plain addresses). */
 async function resolveUrl(text) {
@@ -68,7 +85,10 @@ async function resolveUrl(text) {
 
 /**
  * Runs in the page before its scripts. Keeps every program a WebGL2 context links, with its shaders and their
- * sources, and offers `__whShaderAudit()`, which reads the status of them all.
+ * sources, and offers `__whShaderAudit()`, which reads the status of them all. The engine's own check
+ * (`__wh.shaders()`, `Engine.checkShaders()`) is not used here: it returns only the faults, so the tool could not count
+ * the programs, tell which no earlier page made, or check a page that throws before it makes `__wh` or one given by
+ * `--url` without the engine's interface.
  */
 function installAudit() {
   const P = WebGL2RenderingContext.prototype;
@@ -137,6 +157,8 @@ function excerpt(source, log) {
 }
 
 let targets;
+/** A whole run: the pages the counts speak of (the listed examples, with --variants the variants); else null. */
+let wholeRun = null;
 try {
   if (URL_ARG) {
     targets = [{ name: URL_ARG, url: await resolveUrl(URL_ARG) }];
@@ -149,7 +171,9 @@ try {
       names = [...new Set([...(await r.text()).matchAll(/href="\/?([a-z0-9-]+)\/"/g)].map((m) => m[1]))];
       if (names.length === 0) throw new Error('the index lists no example');
     }
+    const whole = PAGES === '';
     if (VARIANTS) names.push(...SHADER_VARIANTS);
+    if (whole) wholeRun = [...names];
     names.push(...MORE.split(',').filter(Boolean));
     targets = names.map((n) => {
       const cut = n.indexOf('#');
@@ -180,6 +204,11 @@ const LAUNCH = {
 
 /** How long to wait for `__wh.ready` before the programs are read anyway. */
 const READY_LIMIT = Math.min(120000, Math.round(PAGE_TIMEOUT / 2));
+/**
+ * How long a page's `__wh.settled()` may take. Most pages settle in seconds; one that streams a whole district on the
+ * software renderer took 50 s on a free machine and 92 s on a loaded one.
+ */
+const SETTLE_LIMIT = Math.round(PAGE_TIMEOUT * 0.8);
 const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 /** Resolves after `ms`; `unref`, so a pending timer never holds the process. */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref());
@@ -256,8 +285,23 @@ async function attempt(target) {
               page.once('close', () => clearInterval(poll));
             }),
           ]);
-          await sleep(WAIT);
+          // A page makes some programs only with the content that streams in after `ready` (a material of a cell that
+          // arrives later), so a fixed wait reads a count that depends on the machine's speed. The page's own
+          // `__wh.settled()` renders until everything the start view wants is drawn: the programs are read then.
+          // Without it (a page of `--url` with no such member, a page that failed on the way) the fixed wait is left.
+          const state = errors.length > 0 ? 'none' : await page.evaluate(
+            (ms) => {
+              const wh = window.__wh;
+              if (!wh || typeof wh.settled !== 'function') return 'none';
+              const late = new Promise((r) => setTimeout(() => r('not settled'), ms + 2000));
+              return Promise.race([Promise.resolve(wh.settled(ms)).then((ok) => (ok ? 'settled' : 'not settled'), () => 'not settled'), late]);
+            },
+            SETTLE_LIMIT,
+          );
+          if (state === 'none') await sleep(WAIT);
+          else mark(state);
           audit = await page.evaluate(() => window.__whShaderAudit());
+          if (state === 'not settled') throw new Error(`the page did not settle in ${seconds(SETTLE_LIMIT)}: its programs may be incomplete`);
           if (loads !== loaded) throw new Error('the page navigated before its programs were read');
           mark('checked');
           return;
@@ -283,6 +327,9 @@ let programs = 0;
 let failed = 0;
 let pageErrors = 0;
 let retried = 0;
+let countChanges = 0;
+/** Programs per page of this run, for `--print-counts`. */
+const counted = {};
 const tAll = Date.now();
 /** The programs seen so far in the run, by the hash of their sources. */
 const seen = new Set();
@@ -326,9 +373,29 @@ for (const target of targets) {
     }
   }
   for (const e of errors) console.log(`  ${e}`);
+  // The count is compared only for a page that ran through: a failed page has its own lines above.
+  if (other.length === 0) {
+    counted[target.name] = audit.length;
+    const want = Object.hasOwn(COUNTS, target.name) ? COUNTS[target.name] : undefined;
+    if (want !== undefined && want !== audit.length) {
+      countChanges++;
+      console.log(`  COUNT CHANGED: ${audit.length} programs, shader-counts.json says ${want} (meant: update the file, see --print-counts)`);
+    }
+  }
 }
+// A whole run against the file, page by page: the loop above compares only the pages it had.
+let pageChanges = 0;
+if (wholeRun) {
+  const { missing, unlisted } = comparePages(COUNTS, wholeRun, SHADER_VARIANTS, VARIANTS);
+  pageChanges = missing.length + unlisted.length;
+  for (const n of missing) console.log(`PAGE MISSING: ${n} is in shader-counts.json (${COUNTS[n]} programs) and was not in this run (meant: take it out of the file)`);
+  for (const n of unlisted) console.log(`PAGE NOT COUNTED: ${n} ran and is not in shader-counts.json (meant: add its count, see --print-counts)`);
+}
+if (PRINT_COUNTS) console.log(JSON.stringify(counted, null, 2));
 console.log(
   `shaders: ${programs} programs on ${targets.length} pages, ${failed} failed, ${pageErrors} page errors` +
+    `${countChanges ? `, ${countChanges} count(s) changed` : ''}` +
+    `${pageChanges ? `, ${pageChanges} page(s) missing or not counted` : ''}` +
     ` (${seconds(Date.now() - tAll)}${retried ? `, ${retried} page(s) retried` : ''})`,
 );
-process.exit(failed || pageErrors ? 1 : 0);
+process.exit(failed || pageErrors || countChanges || pageChanges ? 1 : 0);

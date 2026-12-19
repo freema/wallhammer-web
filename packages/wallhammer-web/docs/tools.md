@@ -1,102 +1,117 @@
 # Tools
 
-Dev tools live in `tools/`. Run the checks inside the `dev` container from the repository root. The workspace root is `/app` there.
-
-| Command (in `/app`) | What it checks | Exit code |
-| --- | --- | --- |
-| `pnpm typecheck` | Types of every workspace package (each package's `typecheck` script). | non-zero on a type error |
-| `pnpm check:layers` | Module layers and boundaries ([Architecture](architecture.md#what-pnpm-checklayers-enforces)). | 1 on any violation |
-| `pnpm check:layers:test` | The layer check against its good and bad fixtures. | 1 if the check misbehaves |
-| `pnpm test:golden` | Output hashes of the engine's generators and deterministic systems (`tools/golden/engine/`), then of those that need example code (`tools/golden/`). `pnpm test:golden:engine` and `pnpm test:golden:examples` run one set. | 1 on `CHANGED` or `MISSING` |
-| `pnpm check:docs` | This documentation: code samples, links, entry names. | 1 on any finding |
-| `pnpm check:pack` | The package as it would be published: it packs, installs into an empty project, loads in Node and type-checks. | 1 when a step fails |
-| `pnpm check:mesh` | The mesh builder core and the bare shapes in plain Node: vertex and index counts, closed shapes (every edge twice, once each way), outward winding (positive volume near the analytic one), mirroring flips the winding, `append` keeps payloads, two different vertex formats, determinism; declared grid topology and format 3 of the cell file (both diagonals, skirt on and off, masks, the 16/32-bit threshold, stale declarations, malformed and cut input, mixed cells, the canonical form, pinned bytes of formats 1 and 2) and octahedral normals (axes, fold, poles, the four layouts, the ground's shaders) (`tools/mesh/check.ts`; see [Generators](generators.md#building-meshes-in-your-own-vertex-format)). | 1 when a case fails |
-| `pnpm check:motion` | The motion module in plain Node on made-up bone chains: blends and masks, automatic weights, transitions, marks and events, reach and ground fit, saved state, determinism, layer stacks, processor time for many figures (`tools/motion/check.ts`; see [Motion](motion.md)). | 1 when a scenario fails or the run takes over 5 s |
-| `pnpm check:walk` | The collision world, the walker and the movement example's course in plain Node (comes with the examples, `tools/walk`). | 1 when a scenario fails |
-| `pnpm check:streaming` | The streaming's plumbing in plain Node, with real worker threads: failed cell jobs (the wait between attempts, one report per cell, `stalled`, errors from a worker with their stack), `generateMsAvg` with `WorkerCellProvider`, the keyed share (one build per key for many workers, the same bytes with and without it, a builder that times out or throws, a builder worker, values kept in a store), the kept stores (versions, the byte cap, broken entries, gzip) and `CachedCellProvider` (byte-identical cells, an abort honoured), and cells of format 3 handed alike through the page thread, workers, files and a store. `--numbers` adds a measurement of built once against built per worker (`tools/streaming/check.ts`). | 1 when a case fails |
-| `pnpm check:render` | Contracts of the renderer without a graphics card (`tools/render/check.ts`, on the fake WebGL context of `tools/post`): the volumetric clouds' grid (one ratio per axis in the march, the accumulation and the composite, on even and odd screen sizes at fractional scales, with and without the history; the composite's quads cover the screen), the held texture units (`TEXTURE_UNITS`; a layer that leaves one with another texture is put right and reported, or throws with `heldUnits: 'throw'`; one that puts it back is not; the engine's own layers leave them alone), the CPU twin of the shader noise (`shaderHash…`, `shaderValueNoise…`) against hash words and values read from a GPU, and the clouds' light (`CLOUD_VOLUME_LIGHT_GLSL`, `lightUniforms`) and depth decoding (`SCENE_DEPTH_GLSL`) for a pass of one's own. `RENDER_SRC=<source root>` runs it against another copy of the sources. | 1 when a case fails |
-| `pnpm check:post` | Bloom without a graphics card (`tools/post/check.ts`): the filter weights sum to 1 and are symmetric, the level sizes and their count from the radius at pixel ratios 1–3, the options and their clamps, the soft threshold, energy (a flat picture below the threshold gives no glow, above it a flat glow of the right height, strength 0 the picture unchanged) with the processor twin of the chain, the shaders written from the same tables; a fake WebGL context traces every call of scripted engine runs: with bloom off they equal the committed digest of the engine before bloom (`tools/post/off-trace.json`), with bloom on the plain canvas, the half-float main target, the fills of the chain, strength 0, a resize, the fallback without half floats and a context loss; `setBloom` asks for a frame only on a change. | 1 when a case fails |
-| `pnpm check:follow` | The following view (`FollowRig`) in plain Node: the boom cut to the clearance, its smooth return, the pivot reaching its target, `forward` against the heading, first person, the cached key, processor time per frame (comes with the examples, `tools/follow-check`; `runFollowChecks()` is exported for other check scripts). | 1 when a case fails |
+The checks and dev tools of the repository live in `tools/`. Run the checks in the `dev` container from the repository root:
 
 ```sh
-docker compose exec -T dev sh -c 'cd /app && pnpm check:layers'
+docker compose exec -T dev pnpm check:layers
 ```
+
+| Command | What it checks | Fails (exit code not 0) when |
+| --- | --- | --- |
+| `pnpm typecheck` | Types of every workspace package, then of `tools/**/*.ts` (`pnpm typecheck:tools`, `tools/tsconfig.json`). The `.mjs` tools and the layer check's fixtures are not covered. | a type error |
+| `pnpm check:layers` | Module layers and boundaries ([Architecture](architecture.md#what-pnpm-checklayers-enforces)). | any violation |
+| `pnpm check:layers:test` | The layer check against its good and bad fixtures. | the check misbehaves |
+| `pnpm test:golden` | Output hashes of generators and deterministic systems: the engine's (`test:golden:engine`), then those that need example code (`test:golden:examples`). | `CHANGED` or `MISSING` |
+| `pnpm check:docs` | This documentation: samples, links, entry names, the reference, `entries.json`, the plugin, the version. | any finding |
+| `pnpm check:pack` | The package as published. Needs the network. | a step fails |
+| `pnpm check:mesh` | The mesh builder, the bare shapes, the cell file's grid topology, octahedral normals, mesh soundness and silhouettes, in plain Node (`tools/mesh/check.ts`). | a case fails; a filter selects no case |
+| `pnpm check:motion` | The motion module on made-up bone chains (`tools/motion/check.ts`). | a scenario fails; over 5 s of CPU time; a filter selects none |
+| `pnpm check:walk` | The collision world, the walker, water movement, and the riding, driving, gliding and course scenarios of the movement example (`tools/walk`). | a scenario fails; over 12 s of CPU time; a filter selects none |
+| `pnpm check:follow` | `FollowRig` in plain Node (`tools/follow-check`). | a case fails |
+| `pnpm check:streaming` | Two level-of-detail suites (`instance-lod.test.ts`, `adaptive-lod.test.ts`), then the streaming's plumbing with real worker threads: failed cell jobs, the keyed share, kept stores, `CachedCellProvider`. | a case fails, is skipped, runs past its deadline (30 s for most) or leaves a worker thread; a filter selects none |
+| `pnpm check:render` | Renderer contracts on a fake WebGL context: the cloud volume's grid, held texture units, the shader noise's CPU twin, the shader check, the script interface (`tools/render/check.ts`). | a case fails |
+| `pnpm check:post` | Bloom on the fake WebGL context: filter weights, level sizes, energy, and call traces; with bloom off the trace must equal `tools/post/off-trace.json`. | a case fails |
+| `pnpm check:runtime` | `createEngine` and `createHeadlessEngine` on the fake WebGL context: hooks and removers, stages of `add`, `dispose`, `step`, `maxStepS`, the background, `setWeather` (`tools/runtime/check.ts`). | a case fails; a filter selects none |
+| `pnpm test:marks` | The marks store and the `wallhammer-marks` tool on a scratch folder. | a case fails |
+| `pnpm build:examples` | The static build of the examples (`tools/pages/build.ts`). | the build fails |
+
+`check:walk` and `check:motion` limit CPU time of the process (user and system), not wall time, so a loaded machine does not fail them. A timing scenario that misses its own target prints `slow` and does not fail. `node tools/walk/check.ts <text>` (and the same for `mesh`, `motion`, `runtime`) runs only the cases whose name contains the text.
 
 ## Layer check
 
-`tools/layers/check.ts`. Output ends with `layers: N violation(s)`. Each finding names the rule id, the file and the import. Options: `--root <dir>` checks another tree (used by the fixtures), `--list` prints every module with its layer.
-
-Fix a finding by moving code, not by adding an exception. There is no exception list.
+`tools/layers/check.ts`. Each finding is one line: file, line, `[rule]`, message. Output ends with `layers: N violation(s)`. `--root <dir>` checks another tree, `--list` prints every module with its layer. Fix a finding by moving code; there is no exception list.
 
 ## Golden hashes
 
-`tools/golden/engine/golden.ts` runs small fixed recipes, each through one generator or deterministic system, hashes the output bytes and compares with `tools/golden/engine/hashes.json`. A generator is pure, so a difference is a real change in output.
+Each suite runs small fixed recipes, hashes the output bytes and compares them with its own `hashes.json`:
 
-Output: one line per recipe, `ok <name>`, `CHANGED <name>: … (old → new)` or `MISSING <name>`, then `golden: N of M generators unchanged`.
+| Suite | Recipes | Hashes |
+| --- | --- | --- |
+| engine | `tools/golden/engine/golden.ts` (the `RECIPES` map; longer scenarios in the `*-scenario.ts` files beside it) | `tools/golden/engine/hashes.json` |
+| examples | `tools/golden/golden.ts` (recipes that need the code of an example) | `tools/golden/hashes.json` |
 
-The recipes import engine sources by relative path. Scenarios that are too long for one line live next to it in `tools/golden/engine/`: `sim-scenario.ts`, `behaviour-scenario.ts`, `destruction-scenario.ts`, `frames-scenario.ts`, `depth-scenario.ts`, `tiles-scenario.ts`, `flow-scenario.ts`, `shadow-scenario.ts`.
-
-Recipes that need the code of an example (the streaming generator of the endless example, the sphere, the planet and the system) are not here. They live in the golden test of the examples one folder up (`tools/golden/golden.ts`, with `streaming-scenario.ts`, `sphere-scenario.ts`, `planet-scenario.ts`, `system-scenario.ts` and its own `hashes.json`). The same rules apply to both. A change to the engine is checked against both sets.
+Output: one line per recipe, `ok <name>`, `CHANGED <name>: … (old → new)` or `MISSING <name>`, then `golden: N of M generators unchanged`. A change to the engine is checked against both suites.
 
 ### Add an entry
 
-1. Add a recipe to the `RECIPES` map in `golden.ts`: a name and a function that returns `hash(...)` over the output arrays.
+1. Add a recipe to `RECIPES` in `golden.ts`: a name and a function that returns `hash(...)` over the output arrays. Keep inputs small and fixed, and read no file from outside the tool's folder.
 2. Run the test. It prints `MISSING <name>` with the new hash and exits 1.
-3. Store it: `docker compose exec -T dev sh -c 'cd /app && node tools/golden/engine/golden.ts --accept'`.
+3. Store it: `docker compose exec -T dev node tools/golden/engine/golden.ts --accept`.
 4. Run the test again. It must pass.
-
-Keep inputs small and fixed. Do not read data files from outside the tool's folder; the test must run from a clean checkout.
 
 ### When re-accepting is legitimate
 
-`--accept` rewrites **every** hash at once, not only the changed one. Before running it:
+`--accept` rewrites **every** hash of its suite, not only the changed one. Before running it:
 
-- Run the test without `--accept` and read which recipes changed.
-- Accept only when every `CHANGED` line is an output change you intended. Then look at the result in the browser or with screenshots, and commit `hashes.json` together with the code change.
-- Do not accept when a recipe changed that your change should not touch. That is a regression or hidden nondeterminism (for example `Math.random` in a generator, or iteration order of a `Map` built from unordered input).
-- Do not accept to silence a flaky result. A golden recipe must give the same hash on every run.
-- A refactor that should not change output must leave all hashes unchanged.
+- Run without `--accept` and read which recipes changed.
+- Accept only when every `CHANGED` line is an output change you intended. Look at the result in the browser or in pictures, and commit `hashes.json` with the code change.
+- Do not accept when a recipe changed that your change should not touch: that is a regression or hidden nondeterminism (`Math.random` in a generator, the iteration order of a `Map` built from unordered input).
+- Do not accept to silence a flaky result, and expect no change at all from a refactor.
 
 ## Docs check
 
-`tools/docs/check.ts` reads `packages/wallhammer-web/README.md` and every `.md` under `packages/wallhammer-web/docs/`.
+`tools/docs/check.ts`. `--keep` keeps the generated sample files and prints their folder.
 
-- **Code.** Every ` ```ts ` block is written to a temporary file and type-checked with the package's `tsc`, strict, with imports resolved like the package exports. Unused locals are allowed. An HTML comment on the line before the fence changes this: `<!-- check: wrap -->` treats the block as a fragment (imports stay on top, the rest becomes a function body; declare what the fragment uses with `declare const x: T;`), `<!-- check: skip -->` skips it. Use `sh` or `text` fences for shell and layouts.
-- **Links.** Every relative link must point to an existing file. A `#anchor` into a Markdown file must match one of its headings. This rule alone also runs over the other Markdown files of the repository: the root `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `CLAUDE.md`, every `examples/<name>/README.md` and every skill.
-- **Entries.** Every `wallhammer-web/<subpath>` in the text must be an export of the package.
-- **Reference.** Every name in the `export { … }` lists of an entry's `index.ts` must be named in `reference.md` (finding `[reference]`).
+| Finding | Applies to | Rule |
+| --- | --- | --- |
+| `[code]` | the package `README.md` and `docs/*.md` | Every `ts` or `typescript` fence type-checks against the package, strict; unused locals are allowed. |
+| `[link]` | those, plus the root `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `CLAUDE.md`, each `examples/<name>/README.md`, the repository's skills and `plugins/**` | An inline relative Markdown link points to an existing file; a `#anchor` matches a heading of the target. Raw HTML links and external URLs are not checked. |
+| `[subpath]` | the package pages and `plugins/**` | Every `wallhammer-web/<subpath>` in the text is an export of the package. |
+| `[reference]` | `docs/reference.md` | See below. |
+| `[entries]` | `docs/entries.json` | It equals what `tools/docs/entries.ts` generates from the package exports, `LAYERS` and the imports. `node tools/docs/entries.ts --write` writes it; only the purposes (`PURPOSES` there) are written by hand. |
+| `[plugin]` | `.claude-plugin/marketplace.json`, the plugins, every `SKILL.md` | Required fields; a plugin's version equals the package's; a skill's `name` equals its folder, description at most 1536 characters, body at most 200 lines. |
+| `[version]` | `src/base/version.ts` | `ENGINE_VERSION` equals the package's `version`. |
 
-`node tools/docs/check.ts --keep` keeps the generated files and prints their folder, for debugging a failing sample.
+A comment on the line before a fence changes how a sample is checked:
 
-If the package source itself has a type error, the samples cannot be checked; such findings say "in the package source, not a sample". Fix the package (or wait for whoever is editing it) and run again.
+- `<!-- check: wrap -->`: the block is a fragment. Its `import` and `declare` lines stay at the top level; the rest becomes the body of an async function. Declare what the fragment uses (`declare const renderer: Renderer;`).
+- `<!-- check: skip -->`: the block is not checked. Use `sh` or `text` fences for shell and layouts.
 
-What it does not check: that samples run, that GLSL inside samples compiles (the [Shader check](#shader-check) compiles the programs a page makes, not samples), or that prose is true.
+The reference rule compares each entry except the root with its own section of `reference.md`, headed ``## `wallhammer-web/<entry>` ``:
+
+- Every name in the `export { … }` lists of the entry's `index.ts` must appear in a code span of that section.
+- Every name in the first column of the section's tables must be exported by that entry. `Owner.member` checks the owner; a lower-case name after it in the same part of the cell (up to a `;`) counts as another member and is not checked. So write an option with its owner (`CollisionWorldOptions.baseTagAt`) and name another entry's exports in the second column.
+- An entry without a section is a finding.
+
+A type error in the package source itself is reported as "in the package source, not a sample": fix the package first. The check does not run samples, compile GLSL inside them, or judge prose.
 
 ## Walking check
 
-`pnpm check:walk` (`tools/walk/check.ts`) comes with the examples, because it walks the course of the movement example. It checks the collision world, the walker (`tools/walk/walker-scenarios.ts`: wall, corner, steps, slopes, jump and ceiling, fall, thin wall, determinism, a solid that appears, CPU time), the follow camera, and the stations of the movement example's test course (`tools/walk/course-scenarios.ts` over `examples/movement/src/course.ts`, walked by the same `driveTo` as the page's `__wh.walkTo`) in plain Node, prints one line per scenario (`ok`, `FAIL`, or `slow` for a CPU-time measurement that missed its target, which does not fail the run) and exits 1 when a scenario fails or the run takes over 8 seconds. `node tools/walk/check.ts <text>` runs only the scenarios whose name contains the text.
-
-```sh
-docker compose exec -T dev sh -c 'cd /app && pnpm check:walk'
-```
-
-A package of scenarios is a file `tools/walk/<package>-scenarios.ts` exporting an array of `Scenario` (`tools/walk/scenario.ts`: a unique name, an optional `kind: 'timing'` and `run()` returning `{ ok, detail }`), imported in `check.ts` and appended to its `PACKAGES`. See [Walking](walking.md).
+`pnpm check:walk` (`tools/walk/check.ts`) prints one line per scenario (`ok`, `FAIL` or `slow`) and a total with the CPU time used. A package of scenarios is a file `tools/walk/<package>-scenarios.ts` that exports an array of `Scenario` (`tools/walk/scenario.ts`: a unique name, an optional `kind: 'timing'`, and `run()` returning `{ ok, detail }`), imported in `check.ts` and appended to its `PACKAGES`. See [Walking](walking.md).
 
 ## Mesh checks
 
-Checks of built geometry without a browser, in `wallhammer-web/tools`, for a project's own inspection script (plain
-Node, they allocate):
+Checks of built geometry in `wallhammer-web/tools`, for a project's own inspection script. They run in plain Node and allocate.
 
-- `meshParts(positions, indices, { heightAt, label?, stride?, transform?, weld? })` splits a triangle mesh into
-  connected parts (triangles sharing a vertex, or vertices within `weld`, default 1 cm, of each other). Each
-  `MeshPart` has its world bounds, its lowest `gap` over the ground and where (`at`), its vertex count and `label`.
-- `floatingParts(parts, { groundTolerance?, touchTolerance? })` returns the parts that hang in the air: neither within
-  `groundTolerance` (5 cm) of the ground nor touching (bounds within `touchTolerance`, 2 cm), directly or through a
-  chain, a part that is. Pass the parts of every mesh that may hold another up.
-- `routeClearance(world, route, { closed?, step?, minY?, maxY?, ignore? })` samples a route (x, z pairs) every `step`
-  (25 cm) and returns the least horizontal distance to the side of a solid of a `CollisionWorld` (negative: inside),
-  with the point, the solid's id and tag. `minY`/`maxY` keep only solids that overlap the walking body's height;
-  `ignore(id, tag)` leaves some out.
+| Function | Returns |
+| --- | --- |
+| `meshParts(positions, indices, options)` | The connected parts of a triangle mesh (`MeshPart`: world bounds, lowest `gap` over the ground and where, `at`, vertex count, `label`). Vertices that round to the same point of the `weld` grid are one. |
+| `floatingParts(parts, options?)` | The parts that neither rest on the ground nor touch, directly or through a chain, a part that does. Pass the parts of every mesh that may hold another up. |
+| `routeClearance(world, route, options?)` | The least horizontal distance from a route (x, z pairs) to the side of a solid of a `CollisionWorld` (0 or less: inside), with the point and the solid's id and tag. With nothing to compare: `distance: Infinity`, `solid: -1`, `tag: -1`. |
+
+| Option | Unit | Default | Meaning |
+| --- | --- | --- | --- |
+| `meshParts.heightAt` | m | required | Height of the ground under (x, z). |
+| `meshParts.stride` | numbers per vertex | 3 | The position is the first three. |
+| `meshParts.transform` | 12 numbers | none | Mesh space to world: the first 12 floats of an instance record. |
+| `meshParts.weld` | m | 0.01 | Grid spacing of the weld. |
+| `meshParts.label` | text | `''` | Carried by every part. |
+| `floatingParts.groundTolerance` | m | 0.05 | A part this close to the ground rests on it. |
+| `floatingParts.touchTolerance` | m | 0.02 | Bounds this close touch. |
+| `routeClearance.step` | m | 0.25 | Largest spacing of the samples. |
+| `routeClearance.closed` | boolean | false | The route is a loop. |
+| `routeClearance.minY`, `maxY` | m | −∞, +∞ | Only solids that overlap this height span count. |
+| `routeClearance.ignore` | `(id, tag) => boolean` | none | Solids left out. |
 
 <!-- check: wrap -->
 ```ts
@@ -105,69 +120,54 @@ import { floatingParts, meshParts, routeClearance } from 'wallhammer-web/tools';
 declare const positions: Float32Array;
 declare const indices: Uint32Array;
 declare const heightAt: (x: number, z: number) => number;
+declare const world: CollisionWorld;
 
-const parts = meshParts(positions, indices, { heightAt, label: 'props' });
-for (const p of floatingParts(parts)) console.log(`${p.label}: ${p.gap.toFixed(2)} m over the ground at ${p.at.join(', ')}`);
-
-const world = new CollisionWorld({ heightAt });
-world.addCylinder(5, 0, 0.5, 0, 2);
+for (const p of floatingParts(meshParts(positions, indices, { heightAt, label: 'props' }))) console.log(p.label, p.gap, p.at);
 const near = routeClearance(world, [0, 0, 10, 0, 10, 10], { minY: 0, maxY: 1.8 });
 console.log(near.distance, near.solid);
 ```
 
 ## Mesh soundness
 
-`meshSoundness(positions, indices, options?)` of `wallhammer-web/tools` checks a generated mesh and returns structured
-findings (`MeshFinding`: `kind`, `label`, `count`, the first place `at`, a `detail` line), with the triangles, the
-connected parts and the signed volume. `indices` null reads a triangle soup in order. Positions are welded first
-(`weld`, default 1e-5 m), so a flat-shaded mesh that repeats its corners per face counts as one surface.
+`meshSoundness(positions, indices, options?)` returns `{ ok, findings, triangles, parts, volume }`; `ok` is true without findings. `indices: null` reads the vertices in order, three to a triangle. Positions are welded first, so a flat-shaded mesh that repeats its corners counts as one surface. A `MeshFinding` has `kind`, `label`, `count`, a point to look at (`at`; for `hovering` the vertex with the largest gap) and a `detail` line.
 
 | Kind | Found when |
 | --- | --- |
-| `open-edge` | an edge is used by one triangle only (with `closed`, the default; `closed: false` allows a rim) |
-| `non-manifold-edge` | an edge is used by more than two triangles |
-| `flipped-edge` | two triangles use an edge in the same direction: one of them is wound against its neighbours |
-| `inward` | a closed part has a negative volume: it is wound inside out |
-| `degenerate` | a triangle has no area |
-| `parts` | more connected parts than `maxParts` |
-| `budget` | more triangles than `maxTriangles` |
-| `floating` | with `heightAt`: a part neither near the ground nor touching, through a chain, one that is (`floatingParts`) |
-| `hovering` | with `heightAt`: vertices of the base of a part that rests on the ground stand more than `hoverToleranceM` over it (a flat base on a slope) |
+| `empty`, `incomplete` | Fewer than three indices; one or two indices after the last whole triangle. |
+| `open-edge` | An edge is used by one triangle only. |
+| `non-manifold-edge` | An edge is used by more than two triangles. |
+| `flipped-edge` | Two triangles use an edge in the same direction. |
+| `inward` | A part has a negative signed volume: it is wound inside out. |
+| `degenerate` | A triangle repeats a welded vertex or has no area. |
+| `parts`, `budget` | More connected parts than `maxParts`; more triangles than `maxTriangles`. |
+| `floating` | With `heightAt`: a part neither near the ground nor touching, through a chain, one that is. |
+| `hovering` | With `heightAt`: bottom vertices of a resting part stand more than `hoverToleranceM` over the ground. |
 
-`transform` (an instance record, 12 numbers) puts the mesh where it stands; `groundToleranceM`, `baseBandM` and
-`hoverToleranceM` (5 cm each) set what counts as on the ground and as the base. `ok` is true when nothing was found.
-
-Wiring it into a project's checks: run it over every family of generated meshes for a spread of seeds, print the
-findings and fail the script when one is left. A shape that is open on purpose (a trunk hidden in its crown) is
-checked with the open edges counted and shown rather than dropped, so a change that opens more of it is still seen.
+| Option | Unit | Default | Meaning |
+| --- | --- | --- | --- |
+| `label`, `stride`, `transform` | | `''`, 3, none | As in `meshParts`. |
+| `weld` | m | 0.00001 | Positions closer than this are one point. |
+| `closed` | boolean | true | `false` skips the `open-edge`, `non-manifold-edge`, `flipped-edge` and `inward` findings. |
+| `maxParts`, `maxTriangles` | count | unlimited | |
+| `heightAt` | m | none | Without it there are no ground findings. |
+| `groundToleranceM`, `baseBandM`, `hoverToleranceM` | m | 0.05 each | What rests on the ground, what counts as the bottom, the largest gap under it. |
 
 <!-- check: wrap -->
 ```ts
 import { meshSoundness } from 'wallhammer-web/tools';
-import type { MeshFinding } from 'wallhammer-web/tools';
-declare const families: { name: string; make: (seed: number) => { positions: Float32Array; indices: Uint32Array | null; stride: number } }[];
+declare const mesh: { positions: Float32Array; indices: Uint32Array | null };
 declare const heightAt: (x: number, z: number) => number;
 
-const left: MeshFinding[] = [];
-for (const f of families) {
-  for (let seed = 1; seed <= 32; seed++) {
-    const m = f.make(seed);
-    const s = meshSoundness(m.positions, m.indices, { label: `${f.name} ${seed}`, stride: m.stride, maxTriangles: 3000, heightAt });
-    left.push(...s.findings);
-  }
-}
-for (const x of left) console.log(`${x.kind}: ${x.detail}`);
-if (left.length > 0) throw new Error(`${left.length} findings`);
+const s = meshSoundness(mesh.positions, mesh.indices, { label: 'rock 7', maxTriangles: 3000, heightAt });
+for (const f of s.findings) console.log(`${f.kind}: ${f.detail}`);
+if (!s.ok) throw new Error(`${s.findings.length} findings`);
 ```
 
-check:mesh proves each kind on meshes made faulty on purpose (cases `sound-…`); the planet example runs it over its
-shapes in its verify script.
+Run it over every family of generated meshes for a spread of seeds. For a shape that is open on purpose, compare the count of its `open-edge` finding with the number you expect instead of failing on it.
 
 ## Mesh silhouettes
 
-Use `compareMeshSilhouettes` from `wallhammer-web/tools` to check generated variants before a handoff.
-Give both meshes the same placement, camera and pixel scale. Fitting each separately would hide a change
-in size or position. For example, project two centred meshes in a two-unit cube from the front.
+`compareMeshSilhouettes(reference, candidate, options)` compares the opaque outlines of two meshes, for example two levels of detail. Give both the same placement, camera and pixel scale; fitting each on its own would hide a change in size or position.
 
 <!-- check: wrap -->
 ```ts
@@ -175,95 +175,117 @@ import type { MeshData } from 'wallhammer-web/base';
 import { compareMeshSilhouettes } from 'wallhammer-web/tools';
 declare const fine: MeshData, coarse: MeshData;
 
-const difference = compareMeshSilhouettes(fine, coarse, {
-  width: 64, height: 64,
-  project: (x, y) => [32 + 32 * x, 32 - 32 * y],
-});
+// Two centred meshes in a two-unit cube, seen from the front.
+const difference = compareMeshSilhouettes(fine, coarse, { width: 64, height: 64, project: (x, y) => [32 + 32 * x, 32 - 32 * y] });
 console.log(difference.missing, difference.added, difference.mismatch);
 ```
 
-`reference` and `candidate` count covered pixel centres. `missing` counts those covered only by the
-reference, `added` only by the candidate. Their sum divided by the union gives `mismatch` (0 to 1).
-A null ratio means neither mesh hit a sample. Try a larger projection. Repeat at relevant sizes and angles
-and set a tolerance appropriate to the asset. The tool makes no change to streaming or level selection.
-
-Run `node tools/mesh/check.ts silhouette-generated-trees` in a source checkout for a complete
-procedural example. It rebuilds each tree species after a seed change and compares adjacent levels
-at two pixel sizes and four angles, with the same crown radius and trunk placement. The reported
-maximum measures opaque coverage in still air. Check wind, transparency and shadow changes in
-the renderer separately.
-
-This offline CPU check treats triangles as opaque and two-sided. It ignores materials, shader deformation,
-other objects and shadows. Positions use float32 xyz (`a_pos` by default, set `position` to override).
-Indexed and unindexed triangle lists use the mesh draw count. Each dimension must be an integer from 1
-to 4096. Projected vertices must fit in [0, width] × [0, height]. Out-of-frame points throw to avoid
-silently clipping a change in the outline. Coordinates snap to 1/256 pixel and samples on edges count.
+- `reference` and `candidate` count covered pixel centres; `missing` those only the reference covers, `added` those only the candidate covers. `mismatch` is their sum divided by the union (0 to 1), or null when neither mesh hit a sample: use a larger projection.
+- `width` and `height` are integers from 1 to 4096. Projected vertices must lie in [0, width] × [0, height]; a point outside throws. Coordinates snap to 1/256 pixel, and samples on an edge count.
+- Positions are float32 xyz in the attribute `a_pos` (`position` names another). Triangles count as opaque and two-sided; materials, shader deformation and shadows are ignored.
+- Repeat at the sizes and angles that matter and set your own tolerance. `node tools/mesh/check.ts silhouette-generated-trees` in the repository is a whole example.
 
 ## Pack check
 
-`pnpm check:pack` (`tools/pack/check.sh`) checks the package in the shape npm would get. It runs `pnpm pack` in `packages/wallhammer-web` (which builds `dist/` first: JavaScript and type declarations from `tsconfig.build.json`, and swaps the package's `exports` for the ones in `publishConfig`), installs the tarball into an empty project outside the workspace, imports every entry in plain Node and type-checks a small program against the packed declarations. It needs the network for the package's own dependency. Its last line is `ok: the packed package installs, loads and type-checks`.
+`pnpm check:pack` (`tools/pack/check.sh`) runs `pnpm pack` in `packages/wallhammer-web`. `prepack` builds `dist/` from `tsconfig.build.json` and the Node-only entries from `tsconfig.node.build.json`, and makes the command-line tool executable. The check then installs the tarball into an empty project outside the workspace and, there:
+
+- imports every entry in plain Node;
+- runs `wallhammer-marks list` on an empty folder;
+- type-checks a small program against the packed declarations (`nodenext`);
+- compares the entries with the tarball's `docs/entries.json` and runs the build plugin of `wallhammer-web/vite` on the cases of `tools/pack/worker-urls-cases.mjs` (worker URLs in code, in strings and in comments).
+
+Its last line is `ok: the packed package installs, loads and type-checks`.
 
 In the workspace the package exports its TypeScript sources (`exports` → `src/`); only the packed package points at `dist/`. Publish with `pnpm publish`, not `npm publish`: only pnpm applies `publishConfig.exports`.
 
 ## Screenshots
 
-`tools/shot/shot.mjs` takes reproducible screenshots of fixed views of the example pages. It runs **on the host**, not in Docker, because the real GPU decides the image. It drives the host's installed Chrome through `puppeteer-core` against the example pages that the `dev` container serves. Its own `node_modules` must be installed in `tools/shot/`.
+| Tool | Runs | Renderer |
+| --- | --- | --- |
+| `tools/shot/page-shot.mjs` | In Docker, as the compose service `shot` (profile `tools`). | Software (SwiftShader): independent of the host's graphics card, slow. |
+| `tools/shot/shot.mjs` | On the host, with the host's Chrome through `puppeteer-core` (`npm ci` in `tools/shot` once). | The real GPU. |
 
 ```sh
-cd tools/shot
-node shot.mjs --url http://127.0.0.1:5281/minimal-3d/ --tod 13,21   # the minimal-3d example
+docker compose run --rm shot --url http://dev:5281/planet/ --presets strip-orbit   # names of __wh.presets(); files in /out
+cd tools/shot && node shot.mjs --url http://127.0.0.1:5281/minimal-3d/ --tod 13,21
 ```
 
-Pictures in Docker, on the software renderer and independent of the host's graphics card, come from `tools/shot/page-shot.mjs` in the `shot` service (options in its header).
+`page-shot.mjs` needs a page with `window.__wh` (`ready`, `presets()`, `setView`); it awaits `settled()` when the page has it. Options: `--hash`, `--presets` (`@hash` for the view of the hash), `--size` (default `1600x900`), `--name`, `--timeout` (ms, default 600000). `shot.mjs` sets the animation time with `--time` (seconds, default 0), so the same input gives the same picture; always give it `--url`. On an example page it sets the default time first (when `--time` is not given), then the view, then the command line in the order `--tod`, `--time`, `--tick`, so a preset's own hour or time never overrides the command line (`tools/shot/plan.mjs`); a view of `--views` that the page does not have ends the run with exit code 1 and no picture. The script interface is described in [Automation](automation.md).
 
 ## Shader check
 
-`tools/shot/shader-check.mjs` compiles and links the shaders of a page in headless Chromium on the software renderer (SwiftShader), with no graphics card. The engine checks a program only on its first use, so a broken shader of a program that is made but not drawn stays silent in the browser. The tool does not rely on the page: before the page's scripts run it wraps the WebGL2 calls that make programs, and after the load it asks the context for the compile and link status of every program made. It works for any page, also one that throws on the way. In this repository it is the compose service `shaders` (profile `tools`):
+`tools/shot/shader-check.mjs` compiles and links the shaders of pages in headless Chromium on the software renderer. The engine checks a program only on its first use, so a broken shader of a program that is made but not drawn stays silent in the browser. The tool wraps the WebGL2 calls that make programs before the page's scripts run and afterwards reads the compile and link status of every program made, drawn or not. Inside a page, `engine.checkShaders()` reads the same of the live programs ([The shader check](automation.md#the-shader-check)).
 
 ```sh
-docker compose run --rm shaders                                # every example page the dev server lists, about 1 min
-docker compose run --rm shaders --variants                     # and the variants of shader-variants.mjs, about 2 min
+docker compose run --rm shaders                                # the index page of every example
+docker compose run --rm shaders --variants                     # and the pages and hashes of shader-variants.mjs
 docker compose run --rm shaders --pages planet,movement        # only these
 docker compose run --rm shaders --pages 'planet#strip=0'       # a page with a hash
 docker compose run --rm shaders --pages endless/sphere.html    # another page file of an example
-docker compose run --rm shaders --url http://host:port/page/   # any page by its whole address
+docker compose run --rm shaders --url http://host:port/page/   # one page by its whole address
 ```
 
-Options: `--base` (the examples' server, default `http://dev:5281`), `--pages` (names of examples or page files of them, each optionally with a `#hash`), `--variants` (also the pages of `tools/shot/shader-variants.mjs`), `--more` (further pages after those), `--url`, `--timeout` (one attempt at a page, ms, default 180000), `--wait` (after the page is ready, ms, default 1500). Each page runs in a browser of its own: the software renderer's GPU process is shared by the pages of one browser, and a page that draws more than it can render leaves work there that the next page would wait for (70–85 s were measured after `rivers`). Each page prints its programs, how many of them are new (their sources made by no earlier page of the run), its time and phases (load, `__wh.ready`, programs read). A page that fails for a reason other than a broken shader (an exception, a console error, no program, over `--timeout`) is tried once more in a fresh browser and counts only when it fails again; a broken shader is not retried. A failed program prints its info log with the lines of the source it names. The last line is `shaders: N programs on M pages, K failed, E page errors (T s)`; the exit code is 1 when K or E is not 0. A full run takes about a minute, the `system` page about 11 s of it; with `--variants` about two minutes. CI runs it on every example page and the variants (`checks.yml`, job `shaders`).
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--base` | `http://dev:5281` | The examples' server. |
+| `--pages` | every example the server lists | Names of examples or page files of them, comma separated, each optionally with `#hash`. |
+| `--variants` | off | Also the pages of `tools/shot/shader-variants.mjs`: pages and hashes that make programs the default pages do not. |
+| `--more` | none | Further pages, checked last. A line with `0 new` means the page adds no program. |
+| `--url` | none | One page instead of `--pages`. |
+| `--timeout` | 180000 ms | One attempt at a page. |
+| `--wait` | 1500 ms | The wait before the programs are read, for a page without `__wh.settled`. |
+| `--print-counts` | off | Print the pages' program counts as the JSON of `shader-counts.json`. |
 
-The variants are the pages and hashes that make programs the default pages do not: a second page of an example, a hash that changes the shadows, the depth mapping, the atmosphere or the clouds. `tools/shot/shader-variants.mjs` lists them. To see whether a hash belongs there, run the default pages with it after them (`--more 'endless#cam=free'`) and read its line: `0 new` means every program it makes is already checked.
+How a page is read:
 
-Limits: only the programs a page makes with the options it starts with are seen; a program made later, by a key or a mode, needs a `#hash` that turns it on. Contexts made in workers are not seen. The GLSL is validated by Chromium's translator (ANGLE), the same in every Chromium, but a fault of one graphics driver's own compiler cannot show. It does not judge the look.
+- **Readiness.** The tool waits for `window.__wh` and its `ready`, then for `__wh.settled()`, so the programs of everything the start view streams in are there. A page error also ends the wait. A healthy page without `window.__wh` therefore runs into `--timeout` and counts as a page error.
+- **Retries.** Each page runs in a browser of its own. A page that fails for a reason other than a broken shader (an exception, a console error, no program, not settled, over the time limit) is tried once more and counts only when it fails again.
+- **Counts.** `tools/shot/shader-counts.json` holds the number of programs of every page of the usual run. Another number prints `COUNT CHANGED` and fails the run. A whole run (no `--pages`, no `--url`) is also compared with the file page by page: `PAGE MISSING` (in the file, not in the run) and `PAGE NOT COUNTED` (in the run, not in the file) fail it too; the pages of `--more` are exempt. After a change that means to, run with `--print-counts` and write the numbers into the file by hand.
+- **Output.** Each page prints its programs, how many are new in the run, its time and phases. A compile fault prints its log with the source lines it names; a link fault prints the link log. The last line is `shaders: N programs on M pages, K failed, E page errors[, C count(s) changed] (T s[, R page(s) retried])`; the exit code is 1 when K, E or C is not 0.
 
-A project built on the package can run the script against its own dev server with `--url` (Node with `playwright-core` and a Chromium, as in `tools/shot/Dockerfile`).
-
-Animation time is frozen at the given value, so the same input gives the same image. Pages expose a small script interface on `window.__wh` (views, time, weather, stats, benchmark) that the tool uses.
+Limits: only the programs a page makes with the options it starts with are seen (a program made later, by a key or a mode, needs a `#hash` that turns it on); contexts made in workers are not seen; the GLSL is validated by Chromium's translator, so a fault of one graphics driver's own compiler cannot show. The tool does not judge the look.
 
 ## Marks
 
-Notes a developer pins to points of a dev page (key `N` in the planet example): the panel `installMarking` in `wallhammer-web/platform`, the dev-server store `marksStore` in `wallhammer-web/marks-store` (this repository keeps the records in `internal/marks/`) and the package's command-line tool `wallhammer-marks` (`list`, `set`); in this repository `tools/marks/list.mjs` and `set.mjs` run it with the repository's defaults, `shoot.mjs` takes after-pictures on the host GPU and `pnpm test:marks` checks the store and the tool on a scratch folder. See [Marks](marks.md).
+Notes a developer pins to points of a dev page: [Marks](marks.md). In this repository `tools/marks/list.mjs` and `set.mjs` run the package's tool with the repository's defaults (records in `internal/marks/`), `shoot.mjs` takes after-pictures on the host GPU, and `pnpm test:marks` checks the store and the tool.
 
 ## Benchmarks
 
-`tools/bench/` measures cost per frame, startup, hitches, memory and streaming. Like the screenshot tool it runs on the host and reuses its `puppeteer-core` and Chrome. `bench.mjs` has the commands (`frames`, `counts`, `startup`, `hitches`, `memory`, `scale`, `shadow`, `hit`, `flight`, `profile`); `run-all.sh` runs the whole set one after another. Results go to `tools/bench/out/`, which git ignores. Headless Chrome caps presentation at 30 fps, so results are cost per frame from synchronous renders, never fps.
+`tools/bench/bench.mjs` measures cost per frame, startup, hitches, memory and streaming. It runs on the host and reuses the `puppeteer-core` and Chrome of `tools/shot`. Results go to `tools/bench/out/`, which git ignores.
 
-Do not run two browser tools at once; they compete for the GPU.
+| Command | Measures |
+| --- | --- |
+| `frames --page <name>` | Cost per frame by pass and layer. |
+| `counts --page <name>` | Draws, triangles, state changes. |
+| `startup --page <name>` | Navigation to first frame. |
+| `memory --page endless` | GPU bytes by owner, heap growth. |
+| `flight` | The endless example: cell arrival during a flight. |
+| `profile --page village` | The page's own `__wh.profile()`. |
+
+Pages are `destruction`, `endless` and `village` (the fantasy village); `hitches`, `scale`, `shadow` and `hit` measure an app outside this repository. `run-all.sh [out-dir]` runs `counts`, `frames` and `startup` of `destruction` and `endless`, both `flight` runs and `memory`, one after another. All numbers are milliseconds per frame from synchronous renders, never frames per second. Do not run two browser tools at once; they compete for the GPU.
 
 ## Frame profile
 
-`profileFrame(renderer, view, options?)` from `wallhammer-web/tools` answers "what is slow" with numbers, inside the page, on whatever graphics card the page runs on. It renders the current view synchronously, waits for the graphics after every frame (`Device.finish`, which reads one pixel and so blocks until the frame is done) and keeps the median of `frames` frames (default 20, after two warm-up frames) per measurement:
+`profileFrame(renderer, view, options?)` from `wallhammer-web/tools` measures the current view inside the page, on the graphics card the page runs on. It renders synchronously, waits for the graphics after every frame (`Device.finish`) and keeps the median of the measured frames. It throws while the context is lost.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `frames` | 20 | Measured frames per measurement, each measurement after two warm-up frames. |
+| `layers` | true | Measure every layer: two measurements per layer. `false` keeps the counts and leaves `ms` null. |
+| `step` | none | `step(i)` advances the scene before every frame; adds the measurement `running`. |
 
 | Field | Measurement |
 | --- | --- |
-| `empty` | Only clearing and presenting the main target (no bounds, no layers). |
-| `kept` | The current frame; the shadow map is kept as the renderer keeps it. `shadowFrames` says in how many frames it was redrawn anyway (a layer's `cullStale`, `invalidateShadows` from the app). |
+| `empty` | Only clearing and presenting the main target. |
+| `kept` | The current frame, the shadow map kept as the renderer keeps it. `shadowFrames` says in how many frames it was redrawn anyway. |
 | `shadow` | The current frame with the shadow map redrawn in every frame. |
-| `running` | Only with `options.step`: `step(i)` advances the scene before every frame (clocks, extraction), so this is the frame of a moving scene with the shadow updates the motion causes. The step's own time is part of it. |
-| `layers` | Per layer in drawing order: `name` (`Layer.name`, else the class name and the material name), `passes` it drew in, and for `color` (the main passes with `prepare`) and `shadow` its triangles, calls and `ms`: the frame time with the layer minus the frame time without it (`kept` for colour, `shadow` for the shadow pass). Every layer is measured, also one that does not count its draws (`DrawContext.count`); its counts are then 0. `ms` is null only with `options.layers: false`. |
+| `running` | With `step`: the frame of a moving scene, the step's own time included. Otherwise null. |
+| `layers[]` | Per layer in drawing order: `name` (`Layer.name`, else the class and material name), `passes` in which it counted a draw call, and for `color` and `shadow` its `triangles`, `drawCalls` and `ms` (the frame time with the layer minus the time without it). A layer that never calls `DrawContext.count` has counts of 0 and no passes, but is still timed. |
+| `gpu`, `width`, `height`, `dpr`, `samples`, `shadowMapEdgePx`, `shadowMapPx` | The device and the targets. |
+| `syncMs` | The wait with nothing pending; contained in every time. |
+| `stats` | The `FrameStats` of one frame with the shadow map redrawn. |
 
-Besides that the profile holds the target size in physical pixels, `dpr`, `samples` of the main target, `shadowMapEdgePx` and `shadowMapPx` (texture edge and the part in use), the GPU name, `syncMs` (the wait with nothing pending, included in every time), the `FrameStats` of a frame with the shadow map redrawn, and `spreadMs` (interquartile range) for every timing: a layer cost below the spread is noise and may even come out negative.
-
-`formatProfile(profile)` returns the same as a fixed-width text table. A sample, given an app's renderer and view:
+Every timing has `ms`, `spreadMs` (interquartile range), `minMs`, `maxMs`, `shadowFrames` and `cpuMs`. `formatProfile(profile)` returns a fixed-width text table.
 
 <!-- check: wrap -->
 ```ts
@@ -273,16 +295,15 @@ import { formatProfile, profileFrame } from 'wallhammer-web/tools';
 declare const renderer: Renderer;
 declare const view: View;
 
-const profile = profileFrame(renderer, view, { frames: 20 });
-console.log(formatProfile(profile));
-const worst = [...profile.layers].sort((a, b) => (b.color.ms ?? 0) - (a.color.ms ?? 0))[0];
+console.log(formatProfile(profileFrame(renderer, view, { frames: 20 })));
 ```
 
-Rules for reading it:
+Reading it:
 
-- The page is blocked while it runs: about `frames × (3 + 2 × layers)` frames plus warm-ups. `options.layers: false` skips the per-layer measurements (counts stay).
-- Frames are waited for one by one, so a time is the frame's latency, processor and graphics in series. With the processor time per frame small (`cpuMs`), that is the graphics cost.
-- Leaving a layer out changes only that layer's draws; culling runs as before. The shadow map is marked for a redraw at the end, so the next normal frame is whole again.
-- Numbers from a software renderer (headless Chrome in Docker, SwiftShader) say nothing about a real graphics card. Profile in a browser on the machine in question.
+- The page is blocked for `(frames + 2) × (3 + r + 2 × layers) + 1` renders, where `r` is 1 with `step` and `layers` is 0 with `layers: false`.
+- Frames are waited for one by one, so a time is the frame's latency, processor and graphics in series. With `cpuMs` small, that is the graphics cost.
+- A layer cost below `spreadMs` is noise and may come out negative.
+- The colour measurement leaves out the layer's draws outside the shadow pass and its `prepare`; the shadow measurement leaves out its shadow draws. Culling runs as before. The shadow map is marked for a redraw at the end.
+- Numbers from a software renderer say nothing about a real graphics card. Profile in a browser on the machine in question.
 
-It uses two renderer hooks that are idle in normal use: `Layer.name` and `Renderer.probe` ([Rendering](rendering.md#statistics-and-benchmarks)). An example exposes it on `window.__wh` (the fantasy village: `__wh.profile(frames?)` and `__wh.profileText(frames?)`), so a browser tool or a person in the console can call it. The host-side benchmark tool (`tools/bench`) patches the renderer from outside for per-pass timer queries; it names layers by `Layer.name` when set.
+With the script interface a page has it as `__wh.profile(frames?)` and `__wh.profileText(frames?)`.

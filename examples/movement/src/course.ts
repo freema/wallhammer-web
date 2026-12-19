@@ -18,7 +18,7 @@ import { CollisionWorld } from 'wallhammer-web/world';
 
 /** Edge of the square, metres. */
 export const COURSE_SIZE_M = 120;
-/** Height above the highest ground at which the glider's lift has faded out (its `ceilingY`), m. */
+/** Height above the highest ground at which the glider's lift has faded out (its `ceilingM`), m. */
 export const FLIGHT_CEILING_M = 30;
 /** Grid step of the base surface, metres. */
 export const GROUND_STEP_M = 0.5;
@@ -139,49 +139,45 @@ const smooth = (a: number, b: number, x: number): number => {
 export function courseField(seed: number): HeightField {
   const s = streamSeed(`walk-${seed}`, 'ground');
   const n = Math.round(COURSE_SIZE_M / GROUND_STEP_M) + 1;
-  const heights = new Float32Array(n * n);
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const x = i * GROUND_STEP_M;
-      const z = j * GROUND_STEP_M;
+  return HeightField.sample({
+    stepM: GROUND_STEP_M,
+    cols: n,
+    rows: n,
+    heightAt: (x, z) => {
       const rolling = 2.6 * (0.7 * valueNoise2(x, z, 22, s) + 0.3 * valueNoise2(x, z, 9, s + 1) - 0.5);
       // Flat on the pads, rolling from 1 m to 7 m away from them.
       const k = smooth(1, 7, padDistance(x, z));
-      heights[j * n + i] = rolling * k + rampsHeight(x, z) + pitHeight(x, z);
-    }
-  }
-  return new HeightField(GROUND_STEP_M, n, n, heights);
+      return rolling * k + rampsHeight(x, z) + pitHeight(x, z);
+    },
+  });
 }
 
 /**
  * The open land round the square: `OUTER_M` wide on every side, at the square's edge as high as its ground and over
  * 30 m away rolling meadows, rising by up to 10 m to low hills toward the rim. Its grid starts at −`OUTER_M` (x and
- * z); under the square it lies 3 m below the lowest ground there (hidden, the square's own field is used).
+ * z: its origin); under the square it lies 3 m below the lowest ground there (hidden, the square's own field is used).
  */
 export function outerField(seed: number, field: HeightField): HeightField {
   const s = streamSeed(`walk-${seed}`, 'outer');
   const e = COURSE_SIZE_M;
   const n = Math.round((e + 2 * OUTER_M) / OUTER_STEP_M) + 1;
-  const heights = new Float32Array(n * n);
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const x = i * OUTER_STEP_M - OUTER_M;
-      const z = j * OUTER_STEP_M - OUTER_M;
+  return HeightField.sample({
+    stepM: OUTER_STEP_M,
+    cols: n,
+    rows: n,
+    originX: -OUTER_M,
+    originZ: -OUTER_M,
+    heightAt: (x, z) => {
       const dx = Math.max(-x, 0, x - e), dz = Math.max(-z, 0, z - e);
       const d = Math.sqrt(dx * dx + dz * dz);
-      let h: number;
-      if (d === 0 && x > 0 && x < e && z > 0 && z < e) h = field.minY - 3;
-      else {
-        const edge = field.heightAt(Math.min(Math.max(x, 0), e), Math.min(Math.max(z, 0), e));
-        const rolling = 4 * (0.65 * valueNoise2(x, z, 70, s) + 0.35 * valueNoise2(x, z, 27, s + 1) - 0.5);
-        const rim = 10 * smooth(120, 380, d) * (0.6 + 0.4 * valueNoise2(x, z, 90, s + 2));
-        const k = smooth(0, 30, d);
-        h = edge * (1 - k) + (rolling + rim) * k;
-      }
-      heights[j * n + i] = h;
-    }
-  }
-  return new HeightField(OUTER_STEP_M, n, n, heights);
+      if (d === 0 && x > 0 && x < e && z > 0 && z < e) return field.minY - 3;
+      const edge = field.heightAt(Math.min(Math.max(x, 0), e), Math.min(Math.max(z, 0), e));
+      const rolling = 4 * (0.65 * valueNoise2(x, z, 70, s) + 0.35 * valueNoise2(x, z, 27, s + 1) - 0.5);
+      const rim = 10 * smooth(120, 380, d) * (0.6 + 0.4 * valueNoise2(x, z, 90, s + 2));
+      const k = smooth(0, 30, d);
+      return edge * (1 - k) + (rolling + rim) * k;
+    },
+  });
 }
 
 // --- Surfaces of the base ---------------------------------------------------------------------------------------------
@@ -238,7 +234,7 @@ export const HEADROOM_LANES: readonly (readonly [number, number])[] = [
 export interface Course {
   seed: number;
   field: HeightField;
-  /** The open land round the square (`outerField`), its grid from −`OUTER_M`. */
+  /** The open land round the square (`outerField`), its grid from −`OUTER_M` (its origin). */
   outer: HeightField;
   world: CollisionWorld;
   /** Start: x, z and heading. */
@@ -251,7 +247,7 @@ export function buildCourse(seed: number): Course {
   const outer = outerField(seed, field);
   const e = COURSE_SIZE_M;
   const world = new CollisionWorld({
-    heightAt: (x, z) => (x >= 0 && x <= e && z >= 0 && z <= e ? field.heightAt(x, z) : outer.heightAt(x + OUTER_M, z + OUTER_M)),
+    heightAt: (x, z) => (x >= 0 && x <= e && z >= 0 && z <= e ? field.heightAt(x, z) : outer.heightAt(x, z)),
     baseMinY: Math.min(field.minY, outer.minY),
     baseMaxY: Math.max(field.maxY, outer.maxY),
     baseExtent: [-OUTER_M, -OUTER_M, e + OUTER_M, e + OUTER_M],
@@ -261,9 +257,9 @@ export function buildCourse(seed: number): Course {
 
   // Walls and a corner: an L of two walls 12 m long meeting at (10, 10), and a long wall with its face at z = 30.
   const walls = { tag: tag('walls') };
-  world.addBox(16, 9.8, 6.2, 0.2, 0, 0, 2.5, walls);
-  world.addBox(9.8, 16, 0.2, 6.2, 0, 0, 2.5, walls);
-  world.addBox(22, 30.2, 8, 0.2, 0, 0, 2.5, walls);
+  world.addBox({ x: 16, z: 9.8, halfX: 6.2, halfZ: 0.2, minY: 0, maxY: 2.5, ...walls });
+  world.addBox({ x: 9.8, z: 16, halfX: 0.2, halfZ: 6.2, minY: 0, maxY: 2.5, ...walls });
+  world.addBox({ x: 22, z: 30.2, halfX: 8, halfZ: 0.2, minY: 0, maxY: 2.5, ...walls });
 
   // A row of pillars with narrowing gaps.
   const pillars = { tag: tag('pillars') };
@@ -301,20 +297,20 @@ export function buildCourse(seed: number): Course {
   world.addPrism([HEADROOM_LANES[0]![0] + 2.4, 99, HEADROOM_LANES[1]![0], 99, HEADROOM_LANES[1]![0], 104, HEADROOM_LANES[0]![0] + 2.4, 104], 0, 2.5, passages);
 
   // A thin wall: 0.1 m thick, 16 m long, face toward the start at z = 99.95.
-  world.addBox(20, 100, 8, 0.05, 0, 0, 2.5, { tag: tag('thin-wall') });
+  world.addBox({ x: 20, z: 100, halfX: 8, halfZ: 0.05, minY: 0, maxY: 2.5, tag: tag('thin-wall') });
 
   // The footbridge: a plank 1.2 m wide over the pit, its top level with the ground on both sides.
-  world.addBox(20, 60, 7, 0.6, 0, -0.2, 0, { tag: tag('footbridge') });
+  world.addBox({ x: 20, z: 60, halfX: 7, halfZ: 0.6, minY: -0.2, maxY: 0, tag: tag('footbridge') });
 
   // Invisible limits round the square, 1 m inside its edge, high enough for the glider (it cannot climb past
   // `FLIGHT_CEILING_M` above the highest ground).
   const limit = { standable: false, blocksSight: false, tag: LIMIT_TAG };
   const lo = field.minY - 5;
   const hi = field.maxY + FLIGHT_CEILING_M + 30;
-  world.addBox(e / 2, 0.75, e / 2, 0.25, 0, lo, hi, limit);
-  world.addBox(e / 2, e - 0.75, e / 2, 0.25, 0, lo, hi, limit);
-  world.addBox(0.75, e / 2, 0.25, e / 2, 0, lo, hi, limit);
-  world.addBox(e - 0.75, e / 2, 0.25, e / 2, 0, lo, hi, limit);
+  world.addBox({ x: e / 2, z: 0.75, halfX: e / 2, halfZ: 0.25, minY: lo, maxY: hi, ...limit });
+  world.addBox({ x: e / 2, z: e - 0.75, halfX: e / 2, halfZ: 0.25, minY: lo, maxY: hi, ...limit });
+  world.addBox({ x: 0.75, z: e / 2, halfX: 0.25, halfZ: e / 2, minY: lo, maxY: hi, ...limit });
+  world.addBox({ x: e - 0.75, z: e / 2, halfX: 0.25, halfZ: e / 2, minY: lo, maxY: hi, ...limit });
 
   const st = STATIONS[0]!.spot;
   return { seed, field, outer, world, start: [st[0], st[1], st[2]] };

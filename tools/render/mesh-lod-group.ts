@@ -27,7 +27,7 @@ export function meshLodGroup(): Result {
   assert(a.passes.has('color'));
   const group = new MeshLodGroup(parent, [a, b], lod);
   function frame(expect: boolean, height = 800, fov = Math.PI / 2) {
-    assert.equal(group.update(1, 10, height, fov), expect);
+    assert.equal(group.update({ radiusM: 1, distanceM: 10, viewportHeightPx: height, fovYRad: fov }), expect);
     for (const p of ['color', 'data'] as const) {
       assert.equal(parent.passes.has(p), !expect);
       assert.equal(a.passes.has(p), expect);
@@ -54,5 +54,12 @@ export function meshLodGroup(): Result {
   frame(false, 500, Math.PI * 0.75);
   frame(true);
   assert.equal(group.pendingPrograms, 0);
-  return pass('late mesh and data program, reversal, eviction, projection changes and one stable shadow caster');
+  // A refused view (degrees for radians) throws before the group changes: counts and pass masks stay.
+  b.mesh = null;
+  assert.throws(() => group.update({ radiusM: 1, distanceM: 10, viewportHeightPx: 800, fovYRad: 50 }), RangeError);
+  assert.equal(group.readyCount, 2);
+  assert(a.passes.has('color') && b.passes.has('color') && !parent.passes.has('color'));
+  b.mesh = mesh;
+  frame(true);
+  return pass('late mesh and data program, reversal, eviction, projection changes and one stable shadow caster and a refused view that changes nothing');
 }

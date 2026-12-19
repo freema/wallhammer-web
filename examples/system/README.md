@@ -504,7 +504,7 @@ job at most 5 s in the worker, working memory at most 64 MB, bytes at most 12 MB
 
 | Phase | Target | Node in `dev` | Worker in the `shot` Chromium |
 | --- | --- | --- | --- |
-| heights | 2.2 | 2.30 (six faces in one thread; the page splits them into six `plan-heights` jobs) | not measured |
+| heights | 2.2 | 2.30 (six faces in one thread, as the page computes them: the split into six `plan-heights` jobs is off, `SPLIT_HEIGHTS` in `src/inhabited.ts`) | not measured |
 | drainage | 0.9 | 0.56 | not measured |
 | channels and lines | 0.3 | 0.40 | not measured |
 | tiles and bytes | 0.2 | 0.37 | not measured |

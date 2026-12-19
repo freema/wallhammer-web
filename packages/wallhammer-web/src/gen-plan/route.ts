@@ -2,11 +2,13 @@
 // sources (which source reaches each node most cheaply), and the cheapest step between every two regions that touch.
 // The caller gives the cost of a step and decides what a way stands for.
 //
-// One shared core: a binary heap ordered by (cost, source index, node index), neighbours in the order of
-// `gridNeighbours` (over the edges and corners of the cube), a predecessor replaced only by a strictly lower cost. No
+// One shared core: a binary heap ordered by (cost, source index, node index) with lazy deletion (`MinHeap` of gen-core,
+// the id source index · nodes + node), neighbours in the order of `gridNeighbours` (over the edges and corners of the
+// cube), a predecessor replaced only by a strictly lower cost. No
 // estimate of the rest of the way, so the result is exact for any cost. Arithmetic only: the same input gives the same
 // nodes in every runtime.
 
+import { MinHeap } from '../gen-core/min-heap.ts';
 import { gridNeighbours } from './grid.ts';
 import type { SphereGrid } from './grid.ts';
 
@@ -29,81 +31,7 @@ interface Scratch extends RouteScratch {
   readonly cost: Float64Array;
   readonly prev: Int32Array;
   stamp: number;
-  readonly heap: Heap;
-}
-
-/** A binary min-heap of (cost, source, node) triples with lazy deletion. */
-class Heap {
-  cost = new Float64Array(1024);
-  src = new Int32Array(1024);
-  node = new Int32Array(1024);
-  size = 0;
-
-  clear(): void {
-    this.size = 0;
-  }
-
-  private less(i: number, j: number): boolean {
-    const a = this.cost[i]!;
-    const b = this.cost[j]!;
-    if (a !== b) return a < b;
-    const s = this.src[i]! - this.src[j]!;
-    if (s !== 0) return s < 0;
-    return this.node[i]! < this.node[j]!;
-  }
-
-  private swap(i: number, j: number): void {
-    const c = this.cost[i]!;
-    this.cost[i] = this.cost[j]!;
-    this.cost[j] = c;
-    const s = this.src[i]!;
-    this.src[i] = this.src[j]!;
-    this.src[j] = s;
-    const n = this.node[i]!;
-    this.node[i] = this.node[j]!;
-    this.node[j] = n;
-  }
-
-  push(cost: number, src: number, node: number): void {
-    if (this.size === this.cost.length) {
-      const grow = this.size * 2;
-      const c = new Float64Array(grow);
-      c.set(this.cost);
-      this.cost = c;
-      const s = new Int32Array(grow);
-      s.set(this.src);
-      this.src = s;
-      const n = new Int32Array(grow);
-      n.set(this.node);
-      this.node = n;
-    }
-    let i = this.size++;
-    this.cost[i] = cost;
-    this.src[i] = src;
-    this.node[i] = node;
-    while (i > 0) {
-      const p = (i - 1) >> 1;
-      if (!this.less(i, p)) break;
-      this.swap(i, p);
-      i = p;
-    }
-  }
-
-  /** Removes the least triple; read it from index `size` afterwards (cost, src, node). */
-  pop(): void {
-    const last = --this.size;
-    this.swap(0, last);
-    let i = 0;
-    for (;;) {
-      const l = 2 * i + 1;
-      if (l >= last) break;
-      const r = l + 1;
-      const m = r < last && this.less(r, l) ? r : l;
-      if (!this.less(m, i)) break;
-      this.swap(i, m);
-      i = m;
-    }
-  }
+  readonly heap: MinHeap;
 }
 
 /** Scratch arrays for `routeGrid` on grid `g` (about 20 bytes per node). */
@@ -112,7 +40,7 @@ export function routeScratch(g: SphereGrid): RouteScratch {
 }
 
 function makeScratch(g: SphereGrid): Scratch {
-  return { count: g.count, mark: new Uint32Array(g.count), cost: new Float64Array(g.count), prev: new Int32Array(g.count), stamp: 0, heap: new Heap() };
+  return { count: g.count, mark: new Uint32Array(g.count), cost: new Float64Array(g.count), prev: new Int32Array(g.count), stamp: 0, heap: new MinHeap(1024) };
 }
 
 function checkCost(c: number, a: number, b: number): void {
@@ -146,12 +74,12 @@ export function routeGrid(g: SphereGrid, o: { from: number; to: number; cost: St
   mark[from] = open;
   best[from] = 0;
   prev[from] = -1;
-  heap.push(0, 0, from);
+  // One source: the id is the node.
+  heap.push(0, from);
   let settled = 0;
   while (heap.size > 0) {
-    heap.pop();
-    const c = heap.cost[heap.size]!;
-    const u = heap.node[heap.size]!;
+    const u = heap.pop();
+    const c = heap.poppedKey;
     if (mark[u] === done || c > best[u]!) continue;
     mark[u] = done;
     if (u === to) break;
@@ -168,11 +96,11 @@ export function routeGrid(g: SphereGrid, o: { from: number; to: number; cost: St
         mark[v] = open;
         best[v] = nc;
         prev[v] = u;
-        heap.push(nc, 0, v);
+        heap.push(nc, v);
       } else if (nc < best[v]!) {
         best[v] = nc;
         prev[v] = u;
-        heap.push(nc, 0, v);
+        heap.push(nc, v);
       }
     }
   }
@@ -205,7 +133,8 @@ export function routeRegions(g: SphereGrid, o: { sources: ArrayLike<number>; cos
   const best = new Float64Array(count).fill(Infinity);
   const prev = new Int32Array(count).fill(-1);
   const done = new Uint8Array(count);
-  const heap = new Heap();
+  // Ordered by (cost, source, node): the id is source · count + node.
+  const heap = new MinHeap(1024);
   const { cost } = o;
   for (let i = 0; i < o.sources.length; i++) {
     const s = o.sources[i]!;
@@ -213,14 +142,14 @@ export function routeRegions(g: SphereGrid, o: { sources: ArrayLike<number>; cos
     if (owner[s] !== -1) continue;
     owner[s] = i;
     best[s] = 0;
-    heap.push(0, i, s);
+    heap.push(0, i * count + s);
   }
   let settled = 0;
   while (heap.size > 0 && settled < o.maxNodes) {
-    heap.pop();
-    const c = heap.cost[heap.size]!;
-    const src = heap.src[heap.size]!;
-    const u = heap.node[heap.size]!;
+    const id = heap.pop();
+    const c = heap.poppedKey;
+    const src = Math.floor(id / count);
+    const u = id - src * count;
     if (done[u] === 1 || c > best[u]!) continue;
     done[u] = 1;
     settled++;
@@ -236,7 +165,7 @@ export function routeRegions(g: SphereGrid, o: { sources: ArrayLike<number>; cos
         best[v] = nc;
         owner[v] = src;
         prev[v] = u;
-        heap.push(nc, src, v);
+        heap.push(nc, src * count + v);
       }
     }
   }

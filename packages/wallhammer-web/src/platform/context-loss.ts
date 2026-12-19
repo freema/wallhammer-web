@@ -2,6 +2,8 @@
 // too many contexts, the tab slept on a phone) and hand a fresh, empty one back later. This watches the two events.
 // The browser only restores a context when the "lost" event was answered with `preventDefault`, which is done here.
 
+import type { Disposer } from '../base/dispose.ts';
+
 export interface ContextLossHandlers {
   /** The context is gone: nothing can be drawn or uploaded until `restored`. */
   lost?: () => void;
@@ -10,7 +12,7 @@ export interface ContextLossHandlers {
 }
 
 /** Calls the handlers when the canvas loses its context and when it has a new one. Returns a function that stops. */
-export function watchContextLoss(canvas: HTMLCanvasElement, handlers: ContextLossHandlers): () => void {
+export function watchContextLoss(canvas: HTMLCanvasElement, handlers: ContextLossHandlers): Disposer {
   const onLost = (e: Event): void => {
     e.preventDefault();
     handlers.lost?.();

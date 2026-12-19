@@ -3,16 +3,20 @@
 // commands stamped for ticks below N: never on the frame rate, the wall clock, rendering or the camera.
 //
 // - Input is only commands, each stamped with the tick it applies to. They are kept as a log, so seeking back
-//   restores a checkpoint and replays the log.
+//   restores a checkpoint and replays the log. A command a system or a handler queues inside a tick is part of the
+//   state that tick produces: replaying the tick queues it again, so going back to or before that tick drops it, and
+//   a snapshot of a later tick holds it while it is pending.
 // - Systems are plain functions run in registration order every tick. Commands of a tick are applied first.
 // - State lives in registered `SimState` parts (entity tables, path sets, the event queue). A snapshot is their bytes
 //   in registration order, the state hash is a hash of the snapshot.
 // - Pause, speed and single-step only decide how many ticks a frame runs; they are not state.
 // - Randomness only from named streams of the seed (`random`), keyed by the tick and integers. No `Math.random`.
 
+import type { Disposer } from '../base/dispose.ts';
 import { hashInts, streamSeed } from '../gen-core/hash.ts';
 import { ByteReader, ByteWriter, hashBytes } from './bytes.ts';
 import { EventQueue } from './events.ts';
+import { readData, writeData } from './events.ts';
 import type { SimData } from './events.ts';
 
 /** A part of the simulation state: saved into snapshots in a fixed order and hashed. */
@@ -29,7 +33,13 @@ export interface Command {
   /** Tick the command applies to (applied before the systems of that tick). */
   readonly tick: number;
   readonly kind: string;
+  /** A frozen copy of the data it was queued with. */
   readonly data: SimData;
+  /**
+   * The tick whose systems or command handlers queued it; undefined for input queued between ticks. Replaying that
+   * tick queues it again, so `restore` and `seek` to a tick at or before it drop it from the log.
+   */
+  readonly issuedIn?: number;
 }
 
 export type CommandHandler = (cmd: Command, sim: Simulation) => void;
@@ -109,6 +119,11 @@ export class Simulation {
     return this.running && this.rate > 0 && (this.systems.length > 0 || this.cursor < this.commands.length);
   }
 
+  /** How many systems are registered: none means a tick changes nothing but the queued commands. */
+  get systemCount(): number {
+    return this.systems.length;
+  }
+
   /** Converts seconds to whole ticks. */
   ticks(seconds: number): number {
     return Math.round(seconds * this.hz);
@@ -116,10 +131,41 @@ export class Simulation {
 
   // --- Setup -------------------------------------------------------------------------------------------------------
 
-  /** Adds a system after the ones already registered. Names must be unique. */
+  /**
+   * Adds a system after the ones already registered. Names must be unique. Systems define the simulation: one added
+   * after ticks ran makes a seek back replay those ticks with it. Not during a tick.
+   */
   addSystem(name: string, run: System): void {
+    if (this.inTick) throw new Error(`Simulation: system "${name}" added during a tick`);
     if (this.systems.some((s) => s.name === name)) throw new Error(`Simulation: system "${name}" is already registered`);
+    const animating = this.animating;
     this.systems.push({ name, run });
+    this.systemsChanged(animating);
+  }
+
+  /**
+   * Removes a system; returns whether it was registered (with `run`: registered with that function). As with
+   * `addSystem` after ticks ran, a seek back then replays the past ticks without it. Not during a tick.
+   */
+  removeSystem(name: string, run?: System): boolean {
+    if (this.inTick) throw new Error(`Simulation: system "${name}" removed during a tick`);
+    const i = this.systems.findIndex((s) => s.name === name && (run === undefined || s.run === run));
+    if (i < 0) return false;
+    const animating = this.animating;
+    this.systems.splice(i, 1);
+    this.systemsChanged(animating);
+    return true;
+  }
+
+  /**
+   * After a system was added or removed. Every checkpoint but the one of tick 0 was made by ticks of the systems as
+   * they were, so a seek back must not start from one: they go, and the replay from tick 0 makes them anew. The first
+   * system makes a simulation move by itself (`animating`), the last one removed stops it: the listeners of
+   * `onChange` are told, so a frame loop at rest wakes up.
+   */
+  private systemsChanged(wasAnimating: boolean): void {
+    for (const t of [...this.checkpoints.keys()]) if (t > 0) this.checkpoints.delete(t);
+    if (this.animating !== wasAnimating) this.changed();
   }
 
   /** Adds a state part; snapshots save the parts in registration order. Names must be unique. */
@@ -135,15 +181,18 @@ export class Simulation {
   }
 
   /** Called after every tick (also during seeking), e.g. to record hashes. Returns an unsubscribe function. */
-  onTick(listener: (sim: Simulation) => void): () => void {
+  onTick(listener: (sim: Simulation) => void): Disposer {
     this.tickListeners.add(listener);
-    return () => this.tickListeners.delete(listener);
+    return () => void this.tickListeners.delete(listener);
   }
 
-  /** Called when pause, speed or the tick change from outside the frame (step, seek, restore). */
-  onChange(listener: () => void): () => void {
+  /**
+   * Called when pause, speed or the tick change from outside the frame (step, seek, restore), when a command is queued
+   * from outside the ticks, and when a system added or removed changes `animating`.
+   */
+  onChange(listener: () => void): Disposer {
     this.changeListeners.add(listener);
-    return () => this.changeListeners.delete(listener);
+    return () => void this.changeListeners.delete(listener);
   }
 
   private changed(): void {
@@ -153,24 +202,36 @@ export class Simulation {
   // --- Input -------------------------------------------------------------------------------------------------------
 
   /**
-   * Queues a command for `tick` (default: the next tick). Commands of one tick apply in the order they were queued.
-   * A command for a tick that already ran is an error. Queued from inside a tick, the default is the tick after it.
+   * Queues a command for `tick` (default: the next tick). A command for a tick that already ran is an error. Queued
+   * from inside a tick (by a system or a handler), the default is the tick after it. The commands of one tick apply
+   * in this order: those queued from outside the ticks, in the order they were queued, then those queued inside ticks,
+   * in the order they were queued; so a replay applies them in the same order however the outside input interleaved
+   * with the ticks. `data` is copied, so changing the object afterwards changes neither this run nor a replay.
    */
   command(kind: string, data: SimData = {}, tick = this.tickNow): Command {
     if (this.inTick && tick === this.tickNow) tick++;
     if (!Number.isInteger(tick) || tick < this.tickNow) throw new Error(`Simulation: command "${kind}" for tick ${tick}, but tick ${this.tickNow} is next`);
-    const cmd: Command = { tick, kind, data };
-    let i = this.commands.length;
-    while (i > this.cursor && this.commands[i - 1]!.tick > tick) i--;
-    this.commands.splice(i, 0, cmd);
-    // Checkpoints after this tick belong to a log without this command.
+    const copy: SimData = Object.freeze({ ...data });
+    const inside = this.inTick;
+    const cmd: Command = inside ? { tick, kind, data: copy, issuedIn: this.tickNow } : { tick, kind, data: copy };
+    const log = this.commands;
+    let i = log.length;
+    // After every command of a later tick moves back; an outside command also goes before the inside ones of its tick.
+    while (i > this.cursor && (log[i - 1]!.tick > tick || (!inside && log[i - 1]!.tick === tick && log[i - 1]!.issuedIn !== undefined))) i--;
+    log.splice(i, 0, cmd);
+    if (inside) return cmd;
+    // Checkpoints after this tick belong to a log without this command. (A command queued inside a tick needs no such
+    // care: a checkpoint after that tick was made by a run that queued the same command.)
     for (const t of [...this.checkpoints.keys()]) if (t > tick) this.checkpoints.delete(t);
     // A queued command can wake a simulation without systems.
-    if (!this.inTick) this.changed();
+    this.changed();
     return cmd;
   }
 
-  /** The command log (applied and pending). */
+  /**
+   * The command log (applied and pending). Commands queued inside ticks carry `issuedIn`; the input of a run is the
+   * commands without it.
+   */
   get commandLog(): readonly Command[] {
     return this.commands;
   }
@@ -187,14 +248,18 @@ export class Simulation {
     if (t % this.checkpointEvery === 0 && !this.checkpoints.has(t)) this.keepCheckpoint(t);
     this.events.beginTick(t);
     this.inTick = true;
-    while (this.cursor < this.commands.length && this.commands[this.cursor]!.tick === t) {
-      const cmd = this.commands[this.cursor++]!;
-      const h = this.handlers.get(cmd.kind);
-      if (!h) throw new Error(`Simulation: no handler for command "${cmd.kind}" (tick ${t})`);
-      h(cmd, this);
+    // An error thrown by a handler or a system leaves the tick: what is refused during a tick works again afterwards.
+    try {
+      while (this.cursor < this.commands.length && this.commands[this.cursor]!.tick === t) {
+        const cmd = this.commands[this.cursor++]!;
+        const h = this.handlers.get(cmd.kind);
+        if (!h) throw new Error(`Simulation: no handler for command "${cmd.kind}" (tick ${t})`);
+        h(cmd, this);
+      }
+      for (const s of this.systems) s.run(this);
+    } finally {
+      this.inTick = false;
     }
-    for (const s of this.systems) s.run(this);
-    this.inTick = false;
     this.tickNow = t + 1;
     for (const l of this.tickListeners) l(this);
   }
@@ -282,7 +347,11 @@ export class Simulation {
 
   // --- State -------------------------------------------------------------------------------------------------------
 
-  /** All state as bytes: the tick and every state part in registration order. Commands are input, not state. */
+  /**
+   * All state as bytes: the tick, every state part in registration order and, when there are any, the pending commands
+   * that were queued inside earlier ticks (the state those ticks produced; without one the bytes end after the parts).
+   * Commands queued from outside the ticks are input, not state: they stay in the log.
+   */
   snapshot(): Uint8Array {
     const w = new ByteWriter();
     w.u32(MAGIC);
@@ -295,10 +364,25 @@ export class Simulation {
       w.u32(part.length);
       w.bytes(part.finish());
     }
+    const pending = this.commands.filter((c, i) => i >= this.cursor && c.issuedIn !== undefined);
+    if (pending.length > 0) {
+      w.u32(pending.length);
+      for (const c of pending) {
+        w.i32(c.tick);
+        w.i32(c.issuedIn!);
+        w.str(c.kind);
+        writeData(w, c.data);
+      }
+    }
     return w.finish();
   }
 
-  /** Restores a snapshot of this simulation (same state parts). Commands for later ticks are replayed from the log. */
+  /**
+   * Restores a snapshot of this simulation (same state parts). Commands queued from outside for its tick and later
+   * ones are replayed from the log. Of those queued inside ticks, the pending ones become the snapshot's own (queued
+   * before its tick, also when a seek back has dropped them from the log since); those queued inside the snapshot's
+   * tick or a later one are dropped, as running those ticks queues them again.
+   */
   restore(bytes: Uint8Array): void {
     const r = new ByteReader(bytes);
     if (r.u32() !== MAGIC) throw new Error('Simulation: not a snapshot');
@@ -313,11 +397,32 @@ export class Simulation {
       r.into(part);
       s.load(new ByteReader(part));
     }
+    const pending: Command[] = [];
+    if (!r.done) {
+      const count = r.u32();
+      for (let i = 0; i < count; i++) {
+        const at = r.i32();
+        const issuedIn = r.i32();
+        const kind = r.str();
+        pending.push({ tick: at, kind, data: Object.freeze(readData(r)), issuedIn });
+      }
+    }
     this.tickNow = tick;
     this.acc = 0;
+    const log = this.commands;
     let c = 0;
-    while (c < this.commands.length && this.commands[c]!.tick < tick) c++;
+    while (c < log.length && log[c]!.tick < tick) c++;
     this.cursor = c;
+    // The commands from outside for `tick` and later stay; every pending one queued inside a tick goes: one queued at
+    // or after `tick` is queued again by the replay, an earlier one is the snapshot's.
+    const outside = log.splice(c).filter((cmd) => cmd.issuedIn === undefined);
+    // Merged as `command` orders them: by tick, the outside ones of a tick first; the snapshot's keep their order.
+    let o = 0;
+    for (const cmd of pending) {
+      while (o < outside.length && outside[o]!.tick <= cmd.tick) log.push(outside[o++]!);
+      log.push(cmd);
+    }
+    while (o < outside.length) log.push(outside[o++]!);
     this.changed();
   }
 

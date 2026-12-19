@@ -1,11 +1,9 @@
 name: Checks
 
-# The same checks as in the dev container (README.md, section "Checks"), on every push to main and every pull request.
-# Other workflows call it before they publish (workflow_call).
+# The same checks as in the dev container (README.md, section "Checks"). It has no trigger of its own: it runs neither
+# on a push nor on a pull request, where the checks are run locally in the dev container. Other workflows call it
+# before they publish (workflow_call; publish.yml).
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_call:
 
 permissions:
@@ -40,6 +38,7 @@ jobs:
       - run: pnpm check:streaming
       - run: pnpm check:post
       - run: pnpm check:render
+      - run: pnpm check:runtime
       - run: pnpm test:marks
       - run: pnpm check:pack
       # The planet example's own headless check (generator, flight, streaming, movie); about 10 s.
@@ -50,8 +49,8 @@ jobs:
   # The shader check (README.md, section "Shader check"): every program the example pages make is compiled and linked
   # in headless Chromium on the software renderer. It runs as on a developer's machine, through docker-compose.yml:
   # `shaders` builds its image and the dev image, starts `dev` (which installs the dependencies and serves the
-  # examples) and waits until it is healthy. A job of its own, so the other checks do not wait for it; about two
-  # minutes of pages after the images and the install. `--variants` adds the pages and hashes of
+  # examples) and waits until it is healthy. A job of its own, so the other checks do not wait for it; three to
+  # four minutes of pages after the images and the install. `--variants` adds the pages and hashes of
   # tools/shot/shader-variants.mjs, whose programs the default pages do not make.
   shaders:
     runs-on: ubuntu-latest

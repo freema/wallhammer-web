@@ -297,7 +297,8 @@ Cells of smooth levels are baked and verified with `--smooth` (`pnpm bake --seed
 
 ## Screenshots
 
-`__wh` supports the shot tool (`settled()` waits until every wanted cell is drawn). Presets: `origin`, `far`,
+`__wh` (the engine's `exposeScriptApi`; `__wh.help()` lists every member) supports the shot tool (`settled()` waits
+until every wanted cell is drawn). Presets: `origin`, `far`,
 `far-close`, `flight` (a fast flight frozen mid-way, with level tint and overlay) and `night`; with `#strip=1` also
 `strip-far`, `strip-near` and `strip-levels`; with `#dmg=1` also `dmg-intact`, `dmg-hit`, `dmg-away`, `dmg-back`,
 `dmg-far` and `dmg-levels` (in this order: `dmg-back` checks what `dmg-hit` left). `__wh.hash()` returns the URL hash of the current view.

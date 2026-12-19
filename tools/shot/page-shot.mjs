@@ -13,10 +13,11 @@
 // --timeout   how long the page may take to load and each view to settle, in ms (default 600000); a view that does
 //             not settle in time is shot as it is and marked `NOT settled`
 //
-// The page must provide `window.__wh` with `ready`, `presets()` and `setView(view)`; `settled()` is awaited when the
-// page has it, otherwise two frames are. Every console error and exception of the page is printed. WebGL2 runs on the
-// software renderer (SwiftShader): slow, and independent of the host's graphics card. Frame times measured here say
-// nothing about a real graphics card.
+// The page provides `window.__wh`: the engine's script interface (`exposeScriptApi`, docs/automation.md), as every
+// example makes it, or any object with `ready`, `presets()` and `setView(view)`. `settled()` is awaited when the page
+// has it, otherwise two frames are; `hash()` and `hud()` (the text of the page's panel) are printed when it has them.
+// Every console error and exception of the page is printed. WebGL2 runs on the software renderer (SwiftShader): slow,
+// and independent of the host's graphics card. Frame times measured here say nothing about a real graphics card.
 // Last line: `shot: N pictures, M page errors`.
 
 import dns from 'node:dns/promises';
@@ -104,7 +105,8 @@ try {
     }
   }
   await page.addStyleTag({ content: 'body * { visibility: hidden !important; } canvas#view { visibility: visible !important; }' });
-  const names = await page.evaluate(() => window.__wh.presets().map((v) => v.name));
+  // A page without named views has no `presets` (only `@hash` then).
+  const names = await page.evaluate(() => (typeof window.__wh.presets === 'function' ? window.__wh.presets().map((v) => v.name) : []));
   for (const name of PRESETS) {
     const t0 = Date.now();
     if (name !== '@hash' && !names.includes(name)) {
@@ -117,8 +119,11 @@ try {
         if (n !== '@hash') wh.setView(wh.presets().find((v) => v.name === n));
         const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))));
         const late = new Promise((r) => setTimeout(() => r(false), ms));
-        const settled = await Promise.race([typeof wh.settled === 'function' ? wh.settled() : frames(), late]);
-        return { settled, hash: typeof wh.hash === 'function' ? wh.hash() : location.hash.slice(1), hud: typeof wh.hud === 'function' ? wh.hud() : '' };
+        // The engine's `settled(timeoutMs)` gives up after its own limit (60 s by default): it gets the tool's.
+        const settled = await Promise.race([typeof wh.settled === 'function' ? wh.settled(ms) : frames(), late]);
+        // `hud()` returns the text of the page's panel (a getter on every example).
+        const hud = typeof wh.hud === 'function' ? wh.hud() : '';
+        return { settled, hash: typeof wh.hash === 'function' ? wh.hash() : location.hash.slice(1), hud: typeof hud === 'string' ? hud : '' };
       },
       [name, TIMEOUT],
     );
@@ -128,7 +133,7 @@ try {
     pictures++;
     console.log(`${path.basename(file)}: ${info.settled ? 'settled' : 'NOT settled'}, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
     console.log(`  #${info.hash}`);
-    if (info.hud) console.log(`  ${info.hud}`);
+    for (const line of info.hud.split('\n').filter(Boolean)) console.log(`  ${line}`);
   }
   await context.close();
 } catch (e) {

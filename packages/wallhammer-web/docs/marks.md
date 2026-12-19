@@ -1,19 +1,12 @@
 # Marks
 
-Marks are notes a developer pins to points of a scene while moving through it: press a key, click a fault, type a
-note. Each mark keeps the picked point in world metres, the clicked pixel, a view that puts the camera back exactly,
-a picture of the canvas with the pick circled and what the page can say about the place. Marks show in the page as
-numbered pins coloured by their status, carry an append-only log with pictures taken after a repair, and agents read
-and update them from the command line.
+Marks are notes a developer pins to points of a scene: press a key, click a fault, type a note. A mark records the note, the clicked pixel, the view (a URL hash) and what the page can say about the place; the picked point in world metres and a picture of the canvas when there are any. Marks show in the page as numbered pins coloured by status. Agents read and update them from the command line.
 
 ## Quick start: use marks to debug your procedurally generated worlds
 
-Fly or walk through a generated world, press N, click what looks wrong and type a note. The mark keeps the point, the
-exact view and a picture; you (or an agent) list the marks later, open each at its view and close them when fixed.
-It takes two lines in a project on Vite whose engine draws through a `FreeRig`, a `FollowRig` or a
-`PerspectiveOrbitRig`.
+For a project on Vite whose engine draws through a `FreeRig`, a `FollowRig` or a `PerspectiveOrbitRig`.
 
-1. The store, a dev-server plugin (Node only, never in a build):
+1. The store, a dev-server plugin (Node only, active in the dev server only):
 
 <!-- check: skip -->
 ```ts
@@ -24,22 +17,7 @@ import { marksStore } from 'wallhammer-web/marks-store';
 export default defineConfig({ plugins: [marksStore()] }); // the marks go to .marks/ in Vite's root
 ```
 
-2. One call in the page, after the engine is made. Wrap it in `if (import.meta.env.DEV) { … }` so the build of the page
-has none of it. With a `FreeRig` and the height function the terrain is built from:
-
-<!-- check: wrap -->
-```ts
-import type { FreeRig } from 'wallhammer-web/camera';
-import { heightPick, installEngineMarking } from 'wallhammer-web/runtime';
-import type { Engine } from 'wallhammer-web/runtime';
-
-declare const engine: Engine<FreeRig>;
-declare function heightAt(x: number, z: number): number; // metres, +y up
-
-installEngineMarking(engine, { pick: heightPick(heightAt) });
-```
-
-With a `FollowRig` over a collision world, `placeTarget` puts the followed thing back when a mark's view is opened:
+2. One call in the page, after the engine is made. Wrap it in `if (import.meta.env.DEV) { … }` so a build has none of it.
 
 <!-- check: wrap -->
 ```ts
@@ -52,187 +30,169 @@ declare const engine: Engine<FollowRig>;
 declare const world: CollisionWorld;
 declare const walker: Walker;
 
-const marks = installEngineMarking(engine, { pick: collisionPick(world), placeTarget: (t) => walker.teleport(t[0], t[1], t[2]) });
-console.log(marks?.list().length);
+const marks = installEngineMarking(engine, {
+  pick: collisionPick(world), // or heightPick(heightAt) over a height function
+  placeTarget: (t) => walker.teleport(t[0], t[1], t[2]), // a FollowRig only: put the followed thing back
+});
+if (marks) console.log(await marks.reload()); // the number of marks, once loaded
 ```
 
-3. Open the page from the dev server and press **N**: a crosshair and a panel appear; a click picks a point, Enter
-saves the note. Pins show the marks in the scene, coloured by status. N or Escape leaves the mode.
+3. Open the page from the dev server and press **N**: a crosshair and a panel appear, a click picks a point, Enter saves the note. Outside a text field N toggles the mode. Escape first drops an edit or closes a comparison, then leaves the mode.
 
-4. Read and follow up the marks from a shell, with the dev server running:
+4. Follow the marks up from a shell, with the dev server running:
 
 ```sh
 npx wallhammer-marks list --open
 npx wallhammer-marks set m0001 --status seen --by me
 ```
 
-What the call does: it builds a `MarkHost` (`engineMarkHost`) from the engine's current view and hands it to
-`installMarking` with key N, the store under the page's path (`pageMarking`) and the pins on. Options: `key`,
-`endpoint`, `pins`, `hash` (the page's own URL hash that rebuilds its scene: seed, place, settings; default the address
-bar's), `allowed`, `facts`, `view` (extra fields of a mark's view), `clocks`, `hidden` (a world point hidden from the eye:
-no pin). It returns the script interface (`MarkingApi`), or null in a page driven by a script (`navigator.webdriver`)
-unless the hash says `marks=1`; `marks=0` hides the pins.
+### Options of `installEngineMarking`
 
-The view of a mark is exact: `rigViewText` writes the rig's state in shortest round-trip numbers, and the hour and
-the animation time are recorded too. The mark's hash is the page's own hash plus `mkview=` and `mkclock=`, which
-`installEngineMarking` restores when the page opens, so `page#hash` shows the very view. Limits:
+It returns the `MarkingApi`, or null in a page driven by a script (`navigator.webdriver`) unless the hash says `marks=1`.
 
-- **`FollowRig`**: the view is the rig's own state (followed point, pivot, yaw, pitch, wanted and drawn boom). The
-  followed point belongs to the game, which moves it every frame. Without `placeTarget` a restored view holds only until
-  the game's next `follow`; with it the game puts its followed thing at the recorded point first. What else the game
-  shows (a figure's heading, pose or speed) is the game's and is not recorded; put it in the page's own `hash`. A pivot
-  that was trailing a moving point comes back as it was, and the next `update` closes the gap as before. The following
-  view's space is the world's (no render origin).
-- **`FreeRig`**: the position, heading, pitch and roll come back; the render origin is the page's, as before.
-- **`PerspectiveOrbitRig`**: the target, the yaw and the pitch (in radians, the rig's own fields) and the distance come
-  back as they were, past the clamps of `setState`; the field of view is the page's (put it in its `hash` if the page
-  changes it). In the mark mode the layer over the canvas takes the pointer, so the drag and the wheel of the orbit
-  wait until the mode is left; a page whose click does something (a blast, say) gets the pick instead while it is on.
-- **Other views** (`SteppedOrthoRig`, a page's own camera): marking is off while the engine draws through one. A page
-  with another camera writes its own `MarkHost`.
-- **The pick** sees only its surface: `heightPick` a height function over a flat world (+y up), `gapPick` any signed
-  gap function, `collisionPick` the base surface and the solids that block sight of a `CollisionWorld`. Instances and
-  effects drawn without such a surface are not picked; a mark there has no point (its view and picture are kept).
-- The store keeps the marks of every page of a dev server in one folder; each mark records its page's path, and a
-  page lists and pins only its own.
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `pick` | required | The point under a click: `heightPick`, `collisionPick`, `gapPick` or your own `MarkPick`. |
+| `key` | `'KeyN'` | The `KeyboardEvent.code` that switches the mode. |
+| `endpoint` | `__marks` in the folder of the page's path | The store's URL path. |
+| `pins` | true, false when the hash says `marks=0` | Whether the pins are drawn. |
+| `hash` | the address bar's hash | The page's own hash that rebuilds its scene (seed, place, settings). |
+| `placeTarget` | none | Puts the point a `FollowRig` follows back before a view is restored. |
+| `allowed` | none | Whether marking is possible now. |
+| `facts`, `view` | the camera and the eye; none | What a mark says about the place; further fields of its view. |
+| `clocks` | true | Record and restore the hour and the animation time. |
+| `hidden` | none | True where a world point is hidden from the eye: no pin. |
+
+### What a view restores
+
+A mark's hash is the page's own hash plus `mkview=` (the rig's state, `rigViewText`) and `mkclock=`. `MarkingApi.goto(id)` applies the rig and the clocks; it does not apply the page's own hash. `installEngineMarking` restores a view found in the address when the page opens; under `navigator.webdriver` only with `marks=1` in the hash. Clocks are set, not paused. What the page owns (seed, place, a figure's pose) the page restores from its hash.
+
+| Rig | Restored | Not restored |
+| --- | --- | --- |
+| `FreeRig` | Position, heading, pitch (through `setState`: the pitch limits and the ground clearance apply, the velocity is reset), then roll. | |
+| `FollowRig` | The followed point, pivot, yaw, pitch, zoom distance and drawn boom. | What the game sets every frame (`extraBoomM`, `extraPivotM`, the figure). Without `placeTarget` the view holds only until the game's next `follow`. |
+| `PerspectiveOrbitRig` | Target, yaw, pitch and distance as they were, past the clamps of `setState`. | The field of view. |
+| Others (`SteppedOrthoRig`, your own camera) | Marking is off; write your own `MarkHost`. | |
+
+While the mode is on, the layer over the canvas takes the pointer: orbit drag and wheel wait, and the page's own click handlers do not run.
 
 ## The parts
 
-Marks ship in the package, split by where each part runs:
-
-| Part | Where | What it is |
-| --- | --- | --- |
-| The record | `wallhammer-web/base` (`Mark`, `MarkDraft`, `MarkLogEntry`, `MarkPatch`, `PickHit`, `MarkView`, `MARK_STATUSES`, `MARK_CATEGORIES`, `statusOf`, `lastLog`, `lastAfterPicture`) | Plain data, shared by the page, the store and the command line. |
-| The pick | `marchRay` in `wallhammer-web/world` | A ray marched against a signed gap function, pure. |
-| The page's part | `wallhammer-web/platform` (`installMarking`, `MarkHost`, `MarkingOptions`, `MarkingApi`, `markStore`, `captureCanvas`, `MARK_STATUS_COLOURS`) | The mark mode, the pins, the panel, the picture and the store client (DOM). |
-| The store | `marksStore` in `wallhammer-web/marks-store` (Node only) | A Vite dev-server plugin that keeps the marks in a folder. |
-| The command line | the package's `bin` `wallhammer-marks` (`list`, `set`) | List the marks, change a status. |
-| The ready host | `wallhammer-web/runtime` (`installEngineMarking`, `engineMarkHost`, `heightPick`, `gapPick`, `collisionPick`, `rigViewText`, `restoreRigView`) | The marks for an engine that draws through a `FreeRig`, a `FollowRig` or a `PerspectiveOrbitRig`, in one call. |
-| Pages that use it | `examples/endless`, `examples/movement`, `examples/minimal-3d`, `examples/destruction`, `examples/fantasy-village`, `examples/outpost`, `examples/rivers` (the ready host), `examples/planet/src/marks.ts` (a host of its own), `examples/system/src/marks.ts` (the ready host's `engineMarkHost` with a pick, a view and pins of its own) (in the repository, not in the package) | Key `N` in each; `K` in `system`, whose N toggles the names. |
-
-The record types are plain data in `base`, so every layer may read them. `MarkHost` holds the page's canvas
-(`HTMLCanvasElement`) and `MarkingOptions` a key of the keyboard, so they sit in `platform` with the panel, the only
-layer that touches the DOM. The picture is taken with `toBlob` alone; no 2D context is opened outside `gpu`. The store
-and the command-line tool use Node's file system and run only in a dev server or a shell: they are an entry of their own
-that nothing else in the engine imports and the root entry does not re-export. The panel's labels are the tool's own,
-in English.
+The record types are plain data in `wallhammer-web/base`; the pick (`marchRay`) is in `world`; the panel (`installMarking`, the only part with the DOM) in `platform`; the ready host (`installEngineMarking`) in `runtime`; the store in the Node-only `wallhammer-web/marks-store`; the command line is the package's `bin` `wallhammer-marks`. [Reference](reference.md) lists the names.
 
 ## The pick: `marchRay`
 
-`marchRay(ray, gap, options)` walks a ray (`dir` a unit vector) against a function that says how far a point is from
-a surface, positive on the eye's side. Each step is a share of the gap and never shorter than a floor that grows with
-the distance; the first step that ends at or behind the surface is halved down to `toleranceM`. Unlike
-`raycastHeightField`, which walks a sampled grid, it asks a function, so any surface a caller can measure works: a height
-function over a sphere, a level, the lower of the two.
+A pick sees only what its function describes:
+
+| Pick | Sees | `maxDistanceM` |
+| --- | --- | --- |
+| `heightPick(heightAt, options?)` | A height function over a flat world (+y up). `topM`: above it a ray that does not descend stops. | 20 000 |
+| `collisionPick(world, options?)` | The base surface of a `CollisionWorld` and its solids that block sight. | 1000 |
+| `gapPick(gap, options)` | Any signed gap function, through `marchRay`, with a least step of half a pixel. | required |
+
+A click on something the pick does not describe gives the surface behind it, or a mark without a point when the ray meets nothing (its view and picture are kept).
+
+`marchRay(ray, gap, options)` of `wallhammer-web/world` walks a ray (`dir` a unit vector) against a function that says how far a point is from a surface, positive on the eye's side. Each step is `max(minStepM, stepPerM × t, gapShare × gap)`, cut to the distance left; the first step that ends at or behind the surface is halved down to `toleranceM`. It returns `{ point, distanceM, steps, lastStepM }`, or null when it finds nothing within `maxDistanceM`, when `escaped` says so or when the steps run out. A ray that starts at or behind the surface hits at 0 m. A part of the surface thinner than one step can be missed.
+
+| Option | Unit | Default | Meaning |
+| --- | --- | --- | --- |
+| `maxDistanceM` | m | required | Farthest distance looked at. |
+| `gapShare` | share | 0.35 | Share of the gap one step takes. |
+| `minStepM` | m | 0.05 | Least step. |
+| `stepPerM` | m per m | 0.0002 | Least step per metre of distance. |
+| `toleranceM` | m | 0.005 | The halving stops below this. |
+| `maxSteps` | evaluations | 50 000 | Evaluations of `gap` before giving up (the halving may add 64). |
+| `escaped(p, t)` | | none | True when the ray can no longer meet the surface. |
 
 <!-- check: wrap -->
 ```ts
+import { dot } from 'wallhammer-web/base';
 import type { Ray, Vec3 } from 'wallhammer-web/base';
 import { SphereWorld, marchRay } from 'wallhammer-web/world';
 
-declare const ray: Ray; // in world metres, from a camera's screen ray
-declare function heightAt(direction: Vec3): number; // metres above the base sphere
+declare const ray: Ray; // world metres
+declare function heightAt(direction: Vec3): number; // metres above the base sphere, at most 8000
 
 const shape = new SphereWorld(100_000);
-const hit = marchRay(ray, (p) => shape.altitude(p) - Math.max(0, heightAt(shape.directionOf(p))), {
+const hit = marchRay(ray, (p) => shape.altitude(p) - heightAt(shape.directionOf(p)), {
   maxDistanceM: 50_000,
-  // The least step: half a pixel at every distance for a 900-pixel canvas and a 50° field of view.
-  stepPerM: (0.5 * 2 * Math.tan((50 * Math.PI) / 360)) / 900,
-  // A ray above the highest ground that climbs meets nothing more.
-  escaped: (p) => shape.altitude(p) > 8000,
+  // Above the highest ground and climbing: nothing more to meet.
+  escaped: (p) => shape.altitude(p) > 8000 && dot(ray.dir, shape.directionOf(p)) > 0,
 });
 if (hit) console.log(hit.point, hit.distanceM, hit.steps, hit.lastStepM);
 ```
 
-The result says how coarse the search was where it found the surface (`lastStepM`) and how many times it asked the
-function (`steps`). A part of the surface thinner than one step can be missed, and the pick sees only what the function
-describes: instances, structures and effects drawn over the surface are not in it.
+Give `escaped` only with a true upper bound of the surface, and test the direction too: a descending ray above the bound still meets the ground.
 
 ## In a page
 
-A page installs the marks with `installMarking(host, options)` from `wallhammer-web/platform` and gets the script
-interface `MarkingApi` back (`list`, `add`, `update`, `remove`, `goto`, `compare`, `mode`, `reload`, `snapshot`).
-`options` are the store's URL path (`${import.meta.env.BASE_URL}__marks` in a Vite page), the key
-(`KeyboardEvent.code`) and whether the pins are drawn. The `MarkHost` it hands over is small: the canvas and its size,
-the ray under a pixel, where a world point lands on the canvas, the pick, the current view as a URL hash that restores
-it, the facts of a place, a synchronous render, a frame hook and a way to put the camera at a view.
-For an engine that draws through a `FreeRig`, a `FollowRig` or a `PerspectiveOrbitRig`, `installEngineMarking` of
-`runtime` makes it (Quick start above). `examples/planet/src/marks.ts` in the repository is a complete host of its own in under 200 lines: a free
-camera over a sphere, a pick under the sea and latitude and longitude in its records. `examples/system/src/marks.ts`
-builds on `engineMarkHost` instead and changes what a page with several bodies and a clock of its own needs: the pick
-against the body the camera is near in its turning frame (the pins stay on the ground as it turns, and only that
-body's pins are drawn), `clocks: false` with the page's exact time and `rate=0` in its own hash, and a `goto` that puts
-the page on the mark's body and moment before the rig is restored.
+`installMarking(host, options)` of `wallhammer-web/platform` installs the marks for any camera and returns the `MarkingApi`. `options`: `endpoint` (`${import.meta.env.BASE_URL}__marks` in a Vite page), `key` and `pins`.
 
-The examples with marks (`planet`, `endless`, `movement`, `minimal-3d`, `destruction`, `fantasy-village`, `outpost`,
-`rivers`, `system`) load them only when `import.meta.env.DEV` holds, so the static build of the live demos has none of them, and a page driven by a script (`navigator.webdriver`: the picture and benchmark tools) has none unless
-its hash says `marks=1`. Pictures and golden hashes are therefore unchanged.
+| `MarkingApi` | Does |
+| --- | --- |
+| `list()` | The marks of this page loaded so far (copies). The first load is asynchronous: await `reload()` first. |
+| `reload()` | Loads the list from the store; resolves to the number of marks. The panel also reloads every 4 s while the mode is on. |
+| `add(note, px?, py?)` | Picks at a canvas point (physical pixels; the middle by default) and saves a mark. |
+| `update(id, patch)` | Changes note, category or status and appends a log entry. `fixed` needs `png`. |
+| `remove(id)` | Deletes a mark and its pictures. |
+| `goto(id)`, `compare(id)` | Puts the camera at the mark's view (false when the mark is not loaded); `compare` also shows its picture beside the newest after-picture. |
+| `mode(on?)` | Switches the mark mode; returns whether it is on. |
+| `snapshot()` | Renders a frame and returns the canvas as `{ png, note }`; `png` is null when no picture could be made. |
+| `dispose()` | Takes the panel, the pins, the key and the frame hook away. The saved marks stay. |
 
-The picture of a mark is the canvas alone: the page renders a frame and calls `toBlob` in the same task (a WebGL canvas
-without `preserveDrawingBuffer` is empty once shown); the store circles the clicked pixel and refuses a picture that
-reads back empty.
+A `MarkHost` implements `canvas`, `allowed()`, `size()`, `ray(px, py)`, `toScreen(world)`, `pick(ray)`, `view()`, `facts(hit, ray)`, `renderNow()`, `invalidate()`, `onFrame(f)` (returns a `Disposer`) and `goto(view)`. `examples/planet/src/marks.ts` in the repository is a whole host of its own (a free camera over a sphere); `examples/system/src/marks.ts` builds on `engineMarkHost`.
+
+The picture is the canvas alone: the page renders a frame and reads the canvas in the same task. The store circles the clicked pixel in a PNG it can decode; a picture that decodes blank is saved as `picture: null` with a `pictureNote`.
 
 ## Records
 
-The store keeps one JSON line per mark in `marks.jsonl` of its folder, the picture as `<id>.png` and after-pictures as
-`<id>-after-<n>.png`. A mark:
+The store keeps one JSON line per mark in `marks.jsonl` of its folder, the picture as `<id>.png` and after-pictures as `<id>-after-<n>.png`.
 
 | Field | Meaning |
 | --- | --- |
 | `id`, `seq` | `m0007` and 7; the sequence never repeats. |
-| `note`, `category` | The developer's text; `bug`, `look` or `idea`. |
-| `page` | The page's path (`/planet/`). |
+| `savedAt` | When the store wrote it (ISO). |
+| `note`, `category?` | The developer's text; `bug`, `look` or `idea`. |
+| `page` | The page's path (`/planet/`). A page lists and pins only its own marks. |
 | `point` | `world` (metres), `distanceM`, `surface`, `place` (the host's coordinates), `accuracy` (how it was picked); null when the ray met nothing. |
 | `pixel`, `canvas` | The click in physical canvas pixels; the canvas in physical and CSS pixels. |
-| `view` | `hash` (restores the camera) and what else the host records. |
+| `view` | `hash` and what else the host records. |
 | `facts` | What the host can say about the place. |
-| `picture`, `pictureNote` | The picture's path (relative to the dev server's working folder when the store's folder lies in it), or null and why. |
-| `status` | `new` (also when missing), `seen`, `working`, `fixed`, `accepted`, `reopened`, `wontfix`. |
-| `log` | Entries `{ seq, status, by, text, picture?, at, was? }`; it only grows. |
+| `picture`, `pictureNote?` | The picture's path, or null and why. |
+| `status?` | `new`, `seen`, `working`, `fixed`, `accepted`, `reopened`, `wontfix`. Missing until the first change: read it with `statusOf` (`new`). |
+| `log?` | Entries `{ seq, status, by, text, picture?, at?, was? }`; created by the first change, it only grows. |
 
 ## The store and the command line
 
-The store is a Vite plugin from the Node-only entry `wallhammer-web/marks-store`; it is active in the dev server only
-(`apply: 'serve'`), and the package does not depend on Vite (the plugin types the hooks it uses itself):
+`marksStore({ dir? })` is a Vite plugin (`apply: 'serve'`); the package does not depend on Vite. Its folder is `WH_MARKS_DIR` when set, else `dir` (relative to Vite's root), else `.marks/` in Vite's root (`marksFolder`). Add the folder to `.gitignore`. Pages served from one store folder share the records.
 
-<!-- check: skip -->
-```ts
-// vite.config.ts
-import { defineConfig } from 'vite';
-import { marksStore } from 'wallhammer-web/marks-store';
+The store answers wherever the path contains `/__marks`:
 
-export default defineConfig({ plugins: [marksStore()] });
-```
+| Request | Does |
+| --- | --- |
+| `GET …/__marks` | Lists the marks. |
+| `POST …/__marks` | Saves a mark. |
+| `PATCH …/__marks/<id>` | Changes a mark and appends to its log; `fixed` needs an after-picture in the same request. |
+| `DELETE …/__marks/<id>` | Removes a mark and its pictures. |
 
-Its folder is the environment variable `WH_MARKS_DIR` when set (a scratch folder for a test), else the option `dir`
-(relative to Vite's root), else `.marks/` in Vite's root (`marksFolder`). This repository passes `internal/marks/`
-(ignored by git) in the `vite.config.ts` of every example with marks; their marks share the folder, each page showing
-its own. The store answers under the page's base (`/planet/__marks`):
-`GET` lists, `POST` saves, `PATCH /<id>` changes a mark and appends to its log (`fixed` needs an after-picture in the
-same request), `DELETE /<id>` removes a mark and its pictures. It takes only same-origin requests on localhost, and a
-change needs the header `x-marks: 1`.
-
-The command-line tool is the package's `bin`:
+It accepts requests whose host is `localhost`, `127.0.0.1` or `[::1]`; an `Origin` header must be `http:` with the same host and port, and `Sec-Fetch-Site` absent, `same-origin` or `none`. A change needs the header `x-marks: 1`. A request body is at most 48 MiB.
 
 ```sh
-npx wallhammer-marks list --open                                  # the open marks (fixed ones stay listed)
-npx wallhammer-marks list --md                                    # also marks.md with links, facts and logs
-npx wallhammer-marks set m0007 --status seen --by agent:clouds    # through the dev server's store
+npx wallhammer-marks list --open       # all but accepted and wontfix (fixed ones stay listed)
+npx wallhammer-marks list --md         # also writes marks.md with links, facts and logs
+npx wallhammer-marks list --json       # one JSON array
+npx wallhammer-marks set m0007 --status working --by agent:clouds --text "the shadow edge of the deck"
 npx wallhammer-marks set m0007 --status fixed --by agent:clouds --text "the edge fades over 200 m" --after after.png
 ```
 
-The folder is `--dir`, else `WH_MARKS_DIR`, else `.marks` in the working folder; the dev server (for `set` and the links
-of `list`) is `--url`, else `WH_MARKS_URL`, else `http://localhost:5173`. An agent sets `seen`, `working`, `fixed`
-(with an after-picture of the same view) or `wontfix`; `accepted` and `reopened` are the developer's, in the panel.
+- **Folder and server.** `--dir`, else `WH_MARKS_DIR`, else `.marks` in the working folder. `--url` (for `set` and the links of `list`), else `WH_MARKS_URL`, else `http://localhost:5173`.
+- **`set`** needs `--by` and one of `--status` (`seen`, `working`, `fixed`, `wontfix`), `--text`, `--after`, `--category` (`bug`, `look`, `idea`, `none`). The id may be `m0007`, `7` or `#7`. `accepted` and `reopened` are the developer's, in the panel.
+- **`fixed`** needs `--after`, a picture of the mark's view after the repair. A file `<id>-after-<n>.png` already in the store's folder is referred to; any other PNG is sent and saved there.
+- **Open.** `list --open` keeps `fixed` marks; the panel's Open filter does not.
+- **Limit.** `set` sends to `<server><mark.page>__marks/<id>`: it works for marks of a page whose path ends in `/` and that uses the default endpoint. For another page use `MarkingApi.update` in the page.
 
-The panel asks everything in itself and opens no dialog of the browser, so a page driven by a script is never blocked
-by one: `reopen` and `wontfix` put a text field for the reason into the mark's row (or into the bar of the comparison;
-Enter saves, also with no text, Escape drops it), and `×` turns into `delete` and `keep` in the row before a mark is
-removed.
+To verify a repair: `await reload()`, check that `goto(id)` returned true, restore what the page owns, wait until the view has settled, take `snapshot()`, look at the picture, and only then `update(id, { by, status: 'fixed', png })`.
 
 ## In this repository
 
-`node tools/marks/list.mjs` and `set.mjs` run the same tool from the package's source with this repository's defaults
-(`internal/marks/` and the example server on port 5281); `shoot.mjs` takes an after-picture of a mark's view on the
-host GPU and is not part of the package. `pnpm test:marks` checks the store and the tool on a scratch folder. The
-workflow for agents is the skill `wallhammer-marks` (`.claude/skills/wallhammer-marks/`).
+`node tools/marks/list.mjs` and `set.mjs` run the same tool from the package's source with the repository's defaults (`internal/marks/`, the example server on port 5281); `shoot.mjs` takes an after-picture of a mark's view on the host GPU. `pnpm test:marks` checks the store and the tool on a scratch folder. The examples load the marks only under `import.meta.env.DEV`: key `N`, in `system` key `K`.

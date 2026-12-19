@@ -64,14 +64,16 @@ export interface WalkInputOptions {
   deadZone?: number;
   /** CSS pixels of turn per second at the full deflection of the right stick. Default 600. */
   stickTurnPx?: number;
+  /** Longest real-time step of `read()` without `dtS`, seconds. Default 0.1. */
+  maxStepS?: number;
 }
 
 export interface WalkInput {
   /**
    * Reads keys and the gamepad into `out` and passes pointer turns and wheel zoom to the view. Call once per frame.
-   * The right stick turns the view by the real time since the previous call (at most 0.1 s), or by `dtSeconds`.
+   * The right stick turns the view by the real time since the previous call (at most `maxStepS`), or by `dtS`.
    */
-  read(out: WalkInputState, dtSeconds?: number): WalkInputState;
+  read(out: WalkInputState, dtS?: number): WalkInputState;
   /**
    * `false` hands the view and the body to someone else: held keys are released, a drag ends, a locked pointer is let
    * go, and nothing touches the view any more; `read` gives no movement. `true` takes them back.
@@ -117,7 +119,7 @@ function deadZoned(x: number, y: number, zone: number, out: [number, number]): [
  * jumps, pressing the left stick or RT runs. Call `read` of the result every frame.
  */
 export function bindWalkInput(canvas: Canvas, view: WalkView, options: WalkInputOptions = {}): WalkInput {
-  const { onChange, wheelFactor = 1.15, pointerLock = false, draggingClass = 'dragging', gamepad = true, deadZone = 0.15, stickTurnPx = 600 } = options;
+  const { onChange, wheelFactor = 1.15, pointerLock = false, draggingClass = 'dragging', gamepad = true, deadZone = 0.15, stickTurnPx = 600, maxStepS = 0.1 } = options;
   const keys: WalkKeys = { ...DEFAULT_WALK_KEYS, ...options.keys };
   const changed = (): void => onChange?.();
   const abort = new AbortController();
@@ -226,11 +228,11 @@ export function bindWalkInput(canvas: Canvas, view: WalkView, options: WalkInput
   let last = 0;
 
   return {
-    read(out: WalkInputState, dtSeconds?: number): WalkInputState {
-      let dt = dtSeconds;
+    read(out: WalkInputState, dtS?: number): WalkInputState {
+      let dt = dtS;
       if (dt === undefined) {
         const now = performance.now();
-        dt = last > 0 ? Math.min(0.1, (now - last) / 1000) : 0;
+        dt = last > 0 ? Math.min(maxStepS, (now - last) / 1000) : 0;
         last = now;
       }
       out.forward = 0;

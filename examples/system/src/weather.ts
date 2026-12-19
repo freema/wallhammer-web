@@ -15,7 +15,7 @@ import type { PlanView } from './inhabited.ts';
 import { latLonOf } from './world.ts';
 
 /** The wind of Hearth's page and how fast the clouds move with it (`CloudConfig.speedFactor`). */
-export const HEARTH_WIND = { fromDeg: 240, speedMs: 6 } as const;
+export const HEARTH_WIND = { fromDeg: 240, speedMps: 6 } as const;
 export const HEARTH_CLOUD_SPEED = 1.5;
 /**
  * Cover by |up · axis| = 0, 1/7 … 1: wet tropics, dry belts, wet middle latitudes, clearer poles. The profile alone
@@ -42,7 +42,7 @@ const smooth = (a: number, b: number, x: number): number => {
 export function hearthCloudField(timeS: number, cover: number | null = null): CloudCoverField {
   // The wind blows from `fromDeg` (0 = from +z, 90 = from +x); the patches drift at half the speed of the clouds.
   const toward = ((HEARTH_WIND.fromDeg + 180) * Math.PI) / 180;
-  const drift = 0.5 * HEARTH_WIND.speedMs * HEARTH_CLOUD_SPEED * timeS;
+  const drift = 0.5 * HEARTH_WIND.speedMps * HEARTH_CLOUD_SPEED * timeS;
   return {
     axis: [0, 1, 0],
     zonal: cover === null ? ZONAL : Array.from({ length: 8 }, () => cover),

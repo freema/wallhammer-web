@@ -41,8 +41,7 @@ void main() {
 
 const FS = /* glsl */ `#include <header>
 #include <noise>
-#include <lighting>
-#include <sky>
+#include <surface>
 in vec3 v_world;
 in vec3 v_normal;
 in vec3 v_color;
@@ -93,8 +92,7 @@ void main() {
     n = normalize(n + vec3(toPath.x, 0.0, toPath.y) / max(pd, 1e-4) * 0.38 * side);
   }
   float sun = sunVisibility(v_world, n, 1.0);
-  vec3 c = toDisplay(col * u_warmTint.rgb * lightOn(n, sun, 1.0));
-  o_color = vec4(aerialPerspective(applyFog(c, v_world), v_world), 1.0);
+  o_color = vec4(shadeSurface(col, n, v_world, sun, 1.0), 1.0);
 }`;
 
 export const GROUND_MATERIAL: MaterialDesc = {

@@ -38,7 +38,7 @@ const slideWall: Scenario = {
   name: 'slide-wall-30deg',
   run() {
     const w = flat();
-    w.addBox(0, 0.1, 50, 0.1, 0, 0, 3); // wall face at z = 0
+    w.addBox({ x: 0, z: 0.1, halfX: 50, halfZ: 0.1, minY: 0, maxY: 3 }); // wall face at z = 0
     const ux = Math.cos(Math.PI / 6);
     const uz = Math.sin(Math.PI / 6);
     let minGap = Infinity;
@@ -78,7 +78,7 @@ const cornerAcute: Scenario = {
       const dx = -Math.cos(a);
       const dz = Math.sin(a);
       // yaw turns local +x to (cos yaw, −sin yaw); the wall runs along (dx, dz).
-      w.addBox(dx * 2.5, dz * 2.5, 2.5, 0.05, Math.atan2(-dz, dx), 0, 3);
+      w.addBox({ x: dx * 2.5, z: dz * 2.5, halfX: 2.5, halfZ: 0.05, yawRad: Math.atan2(-dz, dx), minY: 0, maxY: 3 });
     }
     let at1 = [0, 0];
     const end = drive(w, -4, 0.01, 1, 0, 2, 1 / 60, 3, (x, z, s) => {
@@ -99,7 +99,7 @@ const thinWall: Scenario = {
     let ok = true;
     for (const dt of [1 / 10, 1 / 30, 1 / 120]) {
       const w = flat();
-      w.addBox(5, 0, 0.05, 20, 0, 0, 3); // 0.1 m thick, near face x = 4.95
+      w.addBox({ x: 5, z: 0, halfX: 0.05, halfZ: 20, minY: 0, maxY: 3 }); // 0.1 m thick, near face x = 4.95
       let maxX = -Infinity;
       drive(w, 0, 0, 1, 0, 10, dt, 1.5, (x) => {
         maxX = Math.max(maxX, x);
@@ -116,7 +116,7 @@ const startInside: Scenario = {
   name: 'start-inside-pushed-out',
   run() {
     const w = flat();
-    w.addBox(0, 0, 2, 1, 0, 0, 3);
+    w.addBox({ x: 0, z: 0, halfX: 2, halfZ: 1, minY: 0, maxY: 3 });
     const out = w.slide(0.5, 0.6, R, LO, HI, 0, 0, newSlideResult());
     const c = w.addCylinder(10, 0, 1, 0, 3);
     const out2 = w.slide(10.2, 0, R, LO, HI, 0, 0, newSlideResult());
@@ -130,23 +130,23 @@ const ground: Scenario = {
   name: 'ground-at',
   run() {
     const w = flat();
-    w.addBox(0, 0, 0.5, 0.5, 0, 0, 0.3); // step 0.3
-    w.addBox(5, 0, 0.5, 0.5, 0, 0, 0.5); // step 0.5
-    w.addBox(10, 0, 0.5, 0.5, 0, 0, 0.2, { standable: false });
-    w.addBox(15, 0, 2, 0.5, Math.PI / 2, 0, 1); // turned: long along z
+    w.addBox({ x: 0, z: 0, halfX: 0.5, halfZ: 0.5, minY: 0, maxY: 0.3 }); // step 0.3
+    w.addBox({ x: 5, z: 0, halfX: 0.5, halfZ: 0.5, minY: 0, maxY: 0.5 }); // step 0.5
+    w.addBox({ x: 10, z: 0, halfX: 0.5, halfZ: 0.5, minY: 0, maxY: 0.2, standable: false });
+    w.addBox({ x: 15, z: 0, halfX: 2, halfZ: 0.5, yawRad: Math.PI / 2, minY: 0, maxY: 1 }); // turned: long along z
     const got = [
-      w.groundAt(0, 0, 0, 0.35), // 0.3
-      w.groundAt(5, 0, 0, 0.35), // 0 (too high)
-      w.groundAt(5, 0, 0.3, 0.35), // 0.5
-      w.groundAt(10, 0, 0, 0.35), // 0 (not standable)
-      w.groundAt(0.7, 0, 0, 0.35), // 0 (off the edge, a point)
-      w.groundAt(0.7, 0, 0, 0.35, R), // 0.3 (the disc still touches)
-      w.groundAt(15, 1.5, 1, 0.35), // 1 (turned box reaches z 1.5)
-      w.groundAt(16.5, 0, 1, 0.35), // 0 (it does not reach x 16.5)
+      w.groundBelow(0, 0, 0, 0.35), // 0.3
+      w.groundBelow(5, 0, 0, 0.35), // 0 (too high)
+      w.groundBelow(5, 0.3, 0, 0.35), // 0.5
+      w.groundBelow(10, 0, 0, 0.35), // 0 (not standable)
+      w.groundBelow(0.7, 0, 0, 0.35), // 0 (off the edge, a point)
+      w.groundBelow(0.7, 0, 0, 0.35, R), // 0.3 (the disc still touches)
+      w.groundBelow(15, 1, 1.5, 0.35), // 1 (turned box reaches z 1.5)
+      w.groundBelow(16.5, 1, 0, 0.35), // 0 (it does not reach x 16.5)
     ];
     const want = [0.3, 0, 0.5, 0, 0, 0.3, 1, 0];
     const slope = new CollisionWorld({ heightAt: (x) => 0.5 * x });
-    const sg = slope.groundAt(2, 0, 0, 0.35);
+    const sg = slope.groundBelow(2, 0, 0, 0.35);
     const ok = got.every((g, i) => Math.abs(g - want[i]!) < 1e-6) && Math.abs(sg - 1) < 1e-9;
     return verdict(ok, `got ${got.map((g) => f(g, 2)).join(' ')}, slope ${f(sg, 2)}; want ${want.map((g) => f(g, 2)).join(' ')}, 1.00`);
   },
@@ -156,9 +156,9 @@ const ceiling: Scenario = {
   name: 'ceiling-at',
   run() {
     const w = flat();
-    w.addBox(0, 0, 1, 1, 0, 2, 3);
-    w.addBox(0, 0, 1, 1, 0, 4, 5, { blocksSight: false, standable: false });
-    const got = [w.ceilingAt(0, 0, 1.7), w.ceilingAt(0, 0, 2.5), w.ceilingAt(0, 0, 3), w.ceilingAt(3, 0, 0), w.ceilingAt(1.2, 0, 1.7), w.ceilingAt(1.2, 0, 1.7, R)];
+    w.addBox({ x: 0, z: 0, halfX: 1, halfZ: 1, minY: 2, maxY: 3 });
+    w.addBox({ x: 0, z: 0, halfX: 1, halfZ: 1, minY: 4, maxY: 5, blocksSight: false, standable: false });
+    const got = [w.ceilingAbove(0, 1.7, 0), w.ceilingAbove(0, 2.5, 0), w.ceilingAbove(0, 3, 0), w.ceilingAbove(3, 0, 0), w.ceilingAbove(1.2, 1.7, 0), w.ceilingAbove(1.2, 1.7, 0, R)];
     const want = [2, 4, 4, Infinity, Infinity, 2];
     return verdict(got.every((g, i) => g === want[i]), `got ${got.join(' ')}, want ${want.join(' ')}`);
   },
@@ -168,10 +168,10 @@ const raycast: Scenario = {
   name: 'raycast',
   run() {
     const w = flat();
-    const box = w.addBox(5, 0, 0.5, 0.5, 0, 0, 2, { tag: 7 });
+    const box = w.addBox({ x: 5, z: 0, halfX: 0.5, halfZ: 0.5, minY: 0, maxY: 2, tag: 7 });
     const cyl = w.addCylinder(0, 5, 0.5, 0, 2, { tag: 8 });
-    w.addBox(2, 0, 0.1, 3, 0, 0, 3, { blocksSight: false }); // invisible limit in front of the box
-    const diamond = w.addBox(10, 0, 0.5, 0.5, Math.PI / 4, 0, 2);
+    w.addBox({ x: 2, z: 0, halfX: 0.1, halfZ: 3, minY: 0, maxY: 3, blocksSight: false }); // invisible limit in front of the box
+    const diamond = w.addBox({ x: 10, z: 0, halfX: 0.5, halfZ: 0.5, yawRad: Math.PI / 4, minY: 0, maxY: 2 });
     const hit = newRayHit();
     const errors: string[] = [];
     const expect = (name: string, got: boolean, t: number, n: [number, number, number], solid: number, tag: number): void => {
@@ -202,8 +202,8 @@ const clearance: Scenario = {
   name: 'clearance',
   run() {
     const w = flat();
-    w.addBox(0, 3.5, 5, 0.5, 0, 0, 5); // face at z = 3
-    w.addBox(0, -3.5, 5, 0.5, 0, 0, 5, { blocksSight: false });
+    w.addBox({ x: 0, z: 3.5, halfX: 5, halfZ: 0.5, minY: 0, maxY: 5 }); // face at z = 3
+    w.addBox({ x: 0, z: -3.5, halfX: 5, halfZ: 0.5, minY: 0, maxY: 5, blocksSight: false });
     const got = [
       w.clearance(0, 1.5, 0, 0, 0, 1, 6, 0.2), // 2.8
       w.clearance(0, 1.5, 0, 0, 0, -1, 6, 0.2), // 6 (invisible limit)
@@ -222,7 +222,7 @@ const longTurned: Scenario = {
     // A 200 m wall turned by 37°: listed only in the cells it reaches, yet found from every point along it.
     const w = flat();
     const yaw = (37 * Math.PI) / 180;
-    w.addBox(0, 0, 100, 0.1, yaw, 0, 3);
+    w.addBox({ x: 0, z: 0, halfX: 100, halfZ: 0.1, yawRad: yaw, minY: 0, maxY: 3 });
     const ax = Math.cos(yaw);
     const az = -Math.sin(yaw); // along the wall
     const nx = Math.sin(yaw);
@@ -254,9 +254,9 @@ const remove: Scenario = {
   name: 'remove-keeps-ids',
   run() {
     const w = flat();
-    const a = w.addBox(-5, 0, 0.5, 0.5, 0, 0, 2, { tag: 1 });
-    const b = w.addBox(3, 0, 0.1, 5, 0, 0, 2, { tag: 2 });
-    const c = w.addBox(8, 0, 0.5, 0.5, 0, 0, 2, { tag: 3 });
+    const a = w.addBox({ x: -5, z: 0, halfX: 0.5, halfZ: 0.5, minY: 0, maxY: 2, tag: 1 });
+    const b = w.addBox({ x: 3, z: 0, halfX: 0.1, halfZ: 5, minY: 0, maxY: 2, tag: 2 });
+    const c = w.addBox({ x: 8, z: 0, halfX: 0.5, halfZ: 0.5, minY: 0, maxY: 2, tag: 3 });
     const blocked = drive(w, 0, 0, 1, 0, 2, 1 / 60, 2).x;
     w.remove(b);
     w.remove(b);
@@ -276,7 +276,7 @@ export function scattered(count: number, size: number, seed: number): CollisionW
   for (let j = 0; j < cols; j++) {
     for (let i = 0; i < cols; i++) heights[j * cols + i] = 3 * Math.sin(i * 0.11) * Math.cos(j * 0.07);
   }
-  const field = new HeightField(step, cols, cols, heights);
+  const field = new HeightField({ stepM: step, cols, rows: cols, heights });
   const w = new CollisionWorld({ heightAt: (x, z) => field.heightAt(x, z), baseMinY: field.minY, baseMaxY: field.maxY });
   const rnd = seeded(seed);
   for (let k = 0; k < count; k++) {
@@ -284,7 +284,7 @@ export function scattered(count: number, size: number, seed: number): CollisionW
     const z = rnd() * size;
     const y = field.heightAt(x, z) - 0.5;
     if (k % 3 === 0) w.addCylinder(x, z, 0.2 + rnd() * 0.6, y, y + 1 + rnd() * 6);
-    else w.addBox(x, z, 0.3 + rnd() * 3, 0.3 + rnd() * 3, rnd() * Math.PI, y, y + 1 + rnd() * 8, { standable: k % 2 === 0 });
+    else w.addBox({ x, z, halfX: 0.3 + rnd() * 3, halfZ: 0.3 + rnd() * 3, yawRad: rnd() * Math.PI, minY: y, maxY: y + 1 + rnd() * 8, standable: k % 2 === 0 });
   }
   return w;
 }
@@ -305,7 +305,7 @@ const determinism: Scenario = {
         w.slide(x, z, R, LO, HI, Math.cos(a) * 0.2, Math.sin(a) * 0.2, out);
         x = out.x;
         z = out.z;
-        const y = w.groundAt(x, z, 0, 100);
+        const y = w.groundBelow(x, 0, z, 100);
         w.raycast(x, y + 1.6, z, Math.cos(a), -0.1, Math.sin(a), 30, hit);
         t[s * 4] = x;
         t[s * 4 + 1] = z;
@@ -339,7 +339,7 @@ const timing: Scenario = {
     for (let i = 0; i < N; i++) {
       ox[i] = 20 + rnd() * (size - 40);
       oz[i] = 20 + rnd() * (size - 40);
-      oy[i] = w.groundAt(ox[i]!, oz[i]!, 0, 0) + 1.7;
+      oy[i] = w.groundBelow(ox[i]!, 0, oz[i]!, 0) + 1.7;
       const a = rnd() * 6.283185307179586;
       dx[i] = Math.cos(a);
       dz[i] = Math.sin(a);
@@ -355,7 +355,7 @@ const timing: Scenario = {
       w.slide(ox[i]!, oz[i]!, R, oy[i]! - 1.35, oy[i]!, dx[i]! * 0.075, dz[i]! * 0.075, out);
     });
     const ground = meanMs(N, (i) => {
-      w.groundAt(ox[i]!, oz[i]!, oy[i]! - 1.7, 0.35, R);
+      w.groundBelow(ox[i]!, oy[i]! - 1.7, oz[i]!, 0.35, R);
     });
     const boom = meanMs(N, (i) => {
       w.clearance(ox[i]!, oy[i]!, oz[i]!, -dx[i]!, 0.5, -dz[i]!, 4, 0.2);

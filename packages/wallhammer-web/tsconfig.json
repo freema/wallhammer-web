@@ -5,6 +5,6 @@
     "types": []
   },
   "include": ["src"],
-  // The Node-only entry has its own program with Node's types and without the DOM (tsconfig.node.json).
-  "exclude": ["src/marks-store"]
+  // The Node-only entries have their own program with Node's types and without the DOM (tsconfig.node.json).
+  "exclude": ["src/marks-store", "src/vite"]
 }

@@ -20,6 +20,7 @@ import { PLANE_FACE_M } from './layout.ts';
 import { fontGlsl } from './glyphs.ts';
 import { lineKeyGlsl } from './lanes.ts';
 import { LAMP_ON_DEG, SUN_GLSL } from './sun.ts';
+import { LEVEL_TINT_GLSL } from '../../shared/src/glsl/streamed-cells.ts';
 
 /**
  * The far light map as the ground shows it: `gain · v / (1 + knee · v)` of the decoded linear light `v` (cell.ts
@@ -122,11 +123,7 @@ vec3 neonColor(float hueByte) {
   return k < 0.5 ? vec3(1.0, 0.18, 0.55) : k < 1.5 ? vec3(0.2, 0.85, 1.0) : k < 2.5 ? vec3(1.0, 0.45, 0.1)
        : k < 3.5 ? vec3(0.55, 0.3, 1.0) : k < 4.5 ? vec3(0.25, 1.0, 0.55) : vec3(1.0, 0.85, 0.3);
 }
-vec3 levelTint(float level) {
-  float k = mod(level, 6.0);
-  return k < 1.0 ? vec3(1.0, 0.45, 0.4) : k < 2.0 ? vec3(1.0, 0.8, 0.35) : k < 3.0 ? vec3(0.5, 0.95, 0.45)
-       : k < 4.0 ? vec3(0.4, 0.85, 1.0) : k < 5.0 ? vec3(0.6, 0.55, 1.0) : vec3(1.0, 0.5, 0.95);
-}
+${LEVEL_TINT_GLSL}
 // Mean of exp(−h / hs) between two heights (the height taken as linear along a ray).
 float meanExp(float y0, float y1, float hs) {
   return (y1 - y0) < 1.0 ? exp(-y0 / hs) : hs * (exp(-y0 / hs) - exp(-y1 / hs)) / (y1 - y0);

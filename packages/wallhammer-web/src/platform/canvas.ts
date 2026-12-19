@@ -1,6 +1,8 @@
 // Canvas size in physical pixels. Taken directly from the browser (devicePixelContentBoxSize),
 // otherwise the image gets resampled and moire appears on fine patterns.
 
+import type { Disposer } from '../base/dispose.ts';
+
 /** The drawing surface as modules above platform see it (they must not name browser DOM types). */
 export type Canvas = HTMLCanvasElement;
 
@@ -56,8 +58,9 @@ export function syncCanvasSize(canvas: HTMLCanvasElement, target: CanvasSizeTarg
 /**
  * Watches the canvas size and keeps it in physical pixels. `onResize` is called only on a real change.
  * `maxPixelRatio` caps the pixels per CSS pixel (`canvasPixelRatio`); default: no cap, the device's own pixels.
+ * Returns the function that stops watching.
  */
-export function observeCanvasSize(canvas: HTMLCanvasElement, target: CanvasSizeTarget, onResize?: () => void, maxPixelRatio?: number): ResizeObserver {
+export function observeCanvasSize(canvas: HTMLCanvasElement, target: CanvasSizeTarget, onResize?: () => void, maxPixelRatio?: number): Disposer {
   const observer = new ResizeObserver((entries) => {
     const entry = entries[0];
     if (!entry) return;
@@ -83,5 +86,5 @@ export function observeCanvasSize(canvas: HTMLCanvasElement, target: CanvasSizeT
     observer.observe(canvas);
   }
   syncCanvasSize(canvas, target, maxPixelRatio);
-  return observer;
+  return () => observer.disconnect();
 }

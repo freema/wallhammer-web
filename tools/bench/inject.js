@@ -374,10 +374,11 @@ async function __benchAttach() {
     };
     if (layer.cull) {
       const cull = layer.cull;
-      layer.cull = function (vol, purpose) {
+      // Every argument is passed on (the view as well), so a layer culls as it would without the bench.
+      layer.cull = function (vol, purpose, ...rest) {
         const t = B.timing;
         const t0 = performance.now();
-        const r = cull.call(this, vol, purpose);
+        const r = cull.call(this, vol, purpose, ...rest);
         if (t) {
           const k = `cull-${purpose}|${name}`;
           t.layers[k] = (t.layers[k] ?? 0) + performance.now() - t0;
@@ -405,16 +406,19 @@ async function __benchAttach() {
     B.pass = prevPass === 'startup' ? 'idle' : prevPass;
     return r;
   };
-  proto.drawPass = function (pass, view, stats) {
+  // Every argument is passed on: the kept shadow map draws its static and its dynamic casters in two calls that differ
+  // only in the fourth (`casters`); dropping it would draw every caster in both.
+  proto.drawPass = function (pass, ...rest) {
     const t = B.timing;
     B.pass = pass;
     const q = B.query === 'pass' ? beginQ(`${pass}|all`) : null;
     const t0 = performance.now();
-    origDrawPass.call(this, pass, view, stats);
+    const r = origDrawPass.call(this, pass, ...rest);
     const dt = performance.now() - t0;
     endQ(q);
     B.pass = 'frame';
     if (t) t.passes[pass] = (t.passes[pass] ?? 0) + dt;
+    return r;
   };
   proto.fitLight = function (...a) {
     const t = B.timing;

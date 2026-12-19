@@ -8,6 +8,7 @@
 // build, and what a job makes from it (the bytes of a cell) is the same with the share, without it, or after a
 // timeout. Built values may be kept between page loads in a byte store, encoded by a codec the caller gives.
 
+import type { Disposer } from '../base/dispose.ts';
 import type { ByteStore } from './byte-store.ts';
 import type { ShareMessage } from './share-thread.ts';
 import type { WorkerPoolShare } from './worker.ts';
@@ -135,7 +136,7 @@ export class KeyedShare {
    * posted to that worker first, the others when they are built, and the job waits in the worker for them (at most
    * `waitMs`). A pool may be served by several shares. Returns the function that stops it.
    */
-  serve(pool: WorkerPool, needs: (message: unknown) => readonly string[]): () => void {
+  serve(pool: WorkerPool, needs: (message: unknown) => readonly string[]): Disposer {
     const hook: WorkerPoolShare = {
       beforeJob: (worker, _thread, message) => {
         const keys = needs(message);

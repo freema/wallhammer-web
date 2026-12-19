@@ -28,12 +28,14 @@ import type { WeatherState } from 'wallhammer-web';
 import type { WorldPos } from 'wallhammer-web/gen-core';
 import { FreeRig } from 'wallhammer-web/camera';
 import { atmosphereFor } from 'wallhammer-web/env';
-import { bindFreeInput, workersAvailable } from 'wallhammer-web/platform';
+import { bindFreeInput, bindKeys, pageParams, workersAvailable } from 'wallhammer-web/platform';
 import { DEFAULT_STREAMING, GeneratorCellProvider, streamingProjectionScale } from 'wallhammer-web/world';
 import type { CellProvider, StreamingConfig } from 'wallhammer-web/world';
 import { MeshLayer, PointLightSet } from 'wallhammer-web/render';
 import type { PointLight } from 'wallhammer-web/render';
 import { StreamedWorld, WorkerCellProvider, createEngine, viewerTickets } from 'wallhammer-web/runtime';
+import { exposeScriptApi } from 'wallhammer-web/tools';
+import type { ScriptView } from 'wallhammer-web/tools';
 import { BLOCK_M, CAR_PERIOD_S, planBlock, strongestCentre } from './blocks.ts';
 import type { BlockPlan } from './blocks.ts';
 import { LEAF_LEVEL, ROOT_LEVEL, blockAt, generateCell } from './cell.ts';
@@ -50,11 +52,13 @@ import { DAY_MINUTES, SUN_NIGHT_DEG, dayShare, lampOn, lampThresholdByte, sunCir
 import type { SunAnchor } from './sun.ts';
 
 type V3 = [number, number, number];
-const q = new URLSearchParams(location.hash.slice(1));
+const startHash = location.hash.slice(1);
+// The parameters of the URL hash, read once at the start (`q.text(name)`: the raw text or null, `q.given(name)`).
+const q = pageParams({});
 /** A number of the hash: finite and inside [lo, hi], else the default (a hash cannot ask for 1e30 or NaN). */
 const num = (k: string, d: number, lo = -1e9, hi = 1e9): number => {
-  const v = Number(q.get(k));
-  return q.has(k) && Number.isFinite(v) && v >= lo && v <= hi ? v : d;
+  const v = Number(q.text(k));
+  return q.given(k) && Number.isFinite(v) && v >= lo && v <= hi ? v : d;
 };
 const seed = Math.round(num('seed', 7, -2147483648, 2147483647));
 const WEATHER: Record<string, Partial<WeatherState>> = {
@@ -65,11 +69,11 @@ const WEATHER: Record<string, Partial<WeatherState>> = {
 };
 /** Only the table's own names (not `constructor` or other inherited properties). */
 const weatherKnown = (name: string | null): name is string => name !== null && Object.prototype.hasOwnProperty.call(WEATHER, name);
-let weatherName = weatherKnown(q.get('w')) ? q.get('w')! : 'rain';
-const fadeOn = q.get('fade') !== '0';
-const reuseOn = q.get('reuse') !== '0';
-const lightsOn = q.get('lights') !== '0';
-let showLevels = q.get('levels') === '1';
+let weatherName = weatherKnown(q.text('w')) ? q.text('w')! : 'rain';
+const fadeOn = q.text('fade') !== '0';
+const reuseOn = q.text('reuse') !== '0';
+const lightsOn = q.text('lights') !== '0';
+let showLevels = q.text('levels') === '1';
 let glowGain = num('glow', 1, 0, 100);
 const fogDensity = num('fog', 0.00045, 0, 1);
 const FOV_DEG = 55;
@@ -78,7 +82,7 @@ const MB = 1024 * 1024;
 // --- Bloom ------------------------------------------------------------------------------------------------------------
 // BLOOM: the one place that switches the renderer's bloom on (`RendererOptions.bloom`). Every material keeps its
 // emissive part apart and adds it unclamped after the fog (shaders.ts, `cityOut`), with values meant to exceed 1.
-const BLOOM = { asked: q.get('bloom') !== '0', wired: true };
+const BLOOM = { asked: q.text('bloom') !== '0', wired: true };
 const bloomAsked = Object.fromEntries(
   ([['bs', 'strength', 0, 10], ['bt', 'threshold', 0, 100], ['bk', 'knee', 0, 10], ['br', 'radius', 0, 1]] as const).flatMap(([k, n, lo, hi]) => {
     const v = num(k, NaN, lo, hi);
@@ -152,7 +156,7 @@ const setSun = (deg: number): void => void (sunAnchor = { deg, clockS: env.time.
 const AIR_M = 4000;
 const ORBIT_M = Math.round(wholeSphereHeight(RADIUS_M, AIR_M, FOV_DEG) * 1.12);
 const rig = new FreeRig(
-  { fovYDeg: FOV_DEG, maxPitchDeg: 90, minClearance: 1.2, minSpeed: 4, maxSpeed: 30_000, nearPerHeight: 0.25, minNear: 0.2 },
+  { fovYDeg: FOV_DEG, maxPitchDeg: 90, minClearanceM: 1.2, minSpeedMps: 4, maxSpeedMps: 30_000, nearPerHeight: 0.25, minNearM: 0.2 },
   { shape: SHAPE, heightAbove: (p) => SHAPE.altitude(p) },
 );
 const fogRgb: V3 = [0.105, 0.06, 0.105];
@@ -162,21 +166,17 @@ const engine = createEngine({
   palette: definePalette({ sky: '#05040a' }),
   background: [0.01, 0.008, 0.02],
   renderer: {
-    shadowSoftnessM: 1,
-    shadowDistanceM: 800,
-    shadowMapSize: 1024,
-    shadows: { mode: 'single', ...(reuseOn ? { reuse: true } : {}) },
+    shadows: { softnessM: 1, distanceM: 800, mapSizePx: 1024, mode: 'single', ...(reuseOn ? { reuse: true } : {}) },
     depth: 'reversed',
     radialUp: SHAPE.radial,
     ...bloomRendererOptions,
   },
-  environment: { mode: 'day', site: { latitudeDeg: 0, longitudeDeg: 0, dayOfYear: 300, utcOffsetHours: 0 }, hour: 0, hoursPerSecond: 0, weather: WEATHER[weatherName] ?? {}, wind: { fromDeg: 200, speedMs: 7 } },
+  environment: { mode: 'day', site: { latitudeDeg: 0, longitudeDeg: 0, dayOfYear: 300, utcOffsetHours: 0 }, hour: 0, hoursPerSecond: 0, weather: WEATHER[weatherName] ?? {}, wind: { fromDeg: 200, speedMps: 7 } },
   atmosphere: atmosphereFor(RADIUS_M, AIR_M),
   orbitControls: false,
   precipitation: true,
 });
 const { renderer, env } = engine;
-env.day.pause();
 // With radial up the fog layer is given in heights above the sphere: the rain haze sits on the street.
 env.fogLayer = { bottomY: 0, topY: 160 };
 
@@ -197,7 +197,7 @@ const sky = new MeshLayer({ name: 'neon-sky', material: skyMat, mesh: renderer.c
 engine.add(sky);
 
 // --- Streaming -------------------------------------------------------------------------------------------------------
-const src = q.get('src') === 'main' || !workersAvailable() ? 'main' : 'workers';
+const src = q.text('src') === 'main' || !workersAvailable() ? 'main' : 'workers';
 const provider: CellProvider = src === 'main' ? new GeneratorCellProvider(seed, generateCell) : new WorkerCellProvider(new URL('./cell-worker.ts', import.meta.url), seed);
 /**
  * A cell is split while it is nearer than about three of its edges (errorPerEdge · pixelsPerRadian / maxErrorPx):
@@ -236,9 +236,9 @@ const world = new StreamedWorld({
   // The additive glow goes after everything opaque (lamps, flames, puffs, searchlights test depth but write none).
   materialOrder: { glow: 10 },
   archetypes: {
-    car: { material: 'car', lods: [{ mesh: carMeshNear(), maxDistance: 650 }, { mesh: carMeshFar(), maxDistance: 7000 }] },
+    car: { material: 'car', lods: [{ mesh: carMeshNear(), maxDistanceM: 650 }, { mesh: carMeshFar(), maxDistanceM: 7000 }] },
     // People: the faceted figure near, a stood-up quad farther, none past WALKER_FAR_M.
-    walker: { material: 'walker', lods: [{ mesh: walkerMeshNear(), maxDistance: WALKER_NEAR_M }, { mesh: walkerMeshFar(), maxDistance: WALKER_FAR_M }] },
+    walker: { material: 'walker', lods: [{ mesh: walkerMeshNear(), maxDistanceM: WALKER_NEAR_M }, { mesh: walkerMeshFar(), maxDistanceM: WALKER_FAR_M }] },
   },
   uploadMsPerFrame: 4,
   blockingMsPerFrame: 8,
@@ -248,7 +248,7 @@ engine.add(world);
 const deckMat = renderer.material(CLOUD_MATERIAL);
 const deck = new MeshLayer({ name: 'neon-deck', material: deckMat, mesh: renderer.createMesh(shellMesh(40), deckMat) });
 // `deck=0` leaves the cloud deck out (the city seen bare from above, as the light measurements take it).
-if (q.get('deck') !== '0') engine.add(deck);
+if (q.text('deck') !== '0') engine.add(deck);
 // Ships of light on their own orbits a few kilometres over the deck (seen from above it).
 const shipMat = renderer.material(SHIP_MATERIAL);
 const ships = new MeshLayer({ name: 'neon-ships', material: shipMat, mesh: renderer.createMesh(shipsMesh(seed, 160), shipMat) });
@@ -328,7 +328,7 @@ function setDriving(on: boolean, fromLane = false): void {
   craftLayer.mesh = on ? craftMeshes[craftVariant]! : null;
   plumeLayer.mesh = on ? plumeMeshes[craftVariant]! : null;
   if (!on) {
-    rig.roll = 0;
+    rig.rollRad = 0;
     return;
   }
   if (fromLane || !craft) craft = fromLane ? laneStart() : null;
@@ -393,7 +393,7 @@ function drive(now: number): void {
   // From behind the camera looks ahead of the craft; turned to the side or the front it looks at the craft.
   const ahead = 25 * Math.max(0, cy) * Math.max(0, Math.cos(orbit.pitch));
   rig.lookAt([c.pos[0] + c.fwd[0] * ahead + up[0] * 1.5, c.pos[1] + c.fwd[1] * ahead + up[1] * 1.5, c.pos[2] + c.fwd[2] * ahead + up[2] * 1.5]);
-  rig.roll = c.bank * 0.5;
+  rig.rollRad = c.bank * 0.5;
 }
 const hud = document.querySelector<HTMLDivElement>('#hud') ?? document.createElement('div');
 
@@ -477,7 +477,7 @@ interface Flight {
   target: V3;
 }
 let flight: Flight | null = null;
-let pendingFlight = q.get('fly') === '1';
+let pendingFlight = q.text('fly') === '1';
 /** The street the descent ends in: the avenue south of the tallest tower, looking at it. */
 const streetEnd = { pos: at(avenueX + 3, 60, tallest.z + 420), target: at(avenueX + 3, 120, tallest.z) };
 function newFlight(held = false): Flight {
@@ -502,7 +502,7 @@ function applyFlight(f: Flight): void {
 // --- Frame -----------------------------------------------------------------------------------------------------------
 let raining = true;
 function applyWeather(): void {
-  env.weather = { ...DEFAULT_WEATHER, ...(WEATHER[weatherName] ?? {}), ...(raining ? {} : { precipitation: 0 }) };
+  env.setWeather({ ...DEFAULT_WEATHER, ...(WEATHER[weatherName] ?? {}), ...(raining ? {} : { precipitation: 0 }) });
 }
 const input = bindFreeInput(engine.canvas, rig, { onChange: () => engine.invalidate() });
 // While driving, a drag turns the chase camera round the craft and the wheel moves it nearer or farther (the free
@@ -524,9 +524,9 @@ engine.canvas.addEventListener('wheel', (e) => {
 let scripted = false;
 function ticketPixels(): number {
   const se = config.screenError!;
-  return streamingProjectionScale(engine.canvas.clientHeight || engine.canvas.height, (FOV_DEG * Math.PI) / 180, MIN_SPLIT_EDGES, se.maxErrorPx, se.errorPerEdge);
+  return streamingProjectionScale({ viewportHeightPx: engine.canvas.clientHeight || engine.canvas.height, fovYRad: (FOV_DEG * Math.PI) / 180, minSplitEdges: MIN_SPLIT_EDGES, maxErrorPx: se.maxErrorPx, errorPerEdge: se.errorPerEdge });
 }
-renderer.beforeFrame.unshift(() => {
+renderer.onBeforeFrame(() => {
   const now = performance.now();
   if (scripted) help?.classList.add('hidden');
   if (pendingFlight && world.settled && !world.busy) {
@@ -603,7 +603,7 @@ renderer.beforeFrame.unshift(() => {
     craftLayer.uniforms = { ...uniforms, u_craftPos: { vec3: [craft.pos[0] - o[0], craft.pos[1] - o[1], craft.pos[2] - o[2]] }, u_craftRight: { vec3: mb.x }, u_craftUp: { vec3: mb.y }, u_craftFwd: { vec3: mb.z }, u_craftThrust: { float: thrustShown } };
     plumeLayer.uniforms = craftLayer.uniforms;
   }
-});
+}, { early: true });
 
 /** The lightning uniform: the flash as the eye's air feels it, and the strike's direction times its flash. */
 /** The strike of the current lightning window: its world direction, fixed when the window's first flash is seen. */
@@ -632,7 +632,8 @@ function normalize(v: V3): V3 {
 }
 
 // --- Views -----------------------------------------------------------------------------------------------------------
-interface ViewSpec {
+/** A view of the page's own as `__wh.setView` takes it: a place, a point to look at, the sun and the clocks. */
+interface ViewSpec extends ScriptView {
   name?: string;
   /** World position (metres from the planet's centre) and a point to look at. */
   position?: V3;
@@ -648,6 +649,8 @@ interface ViewSpec {
   /** The sun's angle from the start's zenith (degrees); without it `setView` puts the sun where the page started it. */
   sun?: number;
 }
+/** A named view of `__wh.presets()`. */
+type Preset = ViewSpec & { name: string };
 /** A street of low houses with shops: the first block of low houses east of the tallest tower. */
 function lowStreet(): { x: number; z: number } {
   const bj = Math.floor(tallest.z / BLOCK_M);
@@ -658,7 +661,7 @@ function lowStreet(): { x: number; z: number } {
   return { x: tallest.x, z: tallest.z };
 }
 const low = lowStreet();
-function signClose(): ViewSpec {
+function signClose(): Preset {
   const bi = Math.floor(low.x / BLOCK_M);
   const bj = Math.floor(low.z / BLOCK_M);
   const p = plan(FACE0, bi, bj);
@@ -701,7 +704,7 @@ const SUN_EDGE_DEG = 84;
  * stands 34° from the start toward the sun's side, the sun behind the planet, so the whole disc it sees is night. */
 const SUN_ORBIT_DEG = 131;
 const SUN_HIGH_DEG = 180;
-const PRESETS: ViewSpec[] = [
+const PRESETS: Preset[] = [
   // The whole disc, the start's night side in the middle, the dawn on one rim.
   { name: 'orbit', position: roundFrom(0.35, ORBIT_M), target: [0, 0, 0], time: 12, sun: SUN_ORBIT_DEG },
   // Low over the night side, looking along the limb toward the sun's side.
@@ -732,19 +735,19 @@ function applyView(v: ViewSpec): void {
 }
 // The start: a view of the hash, a position of the hash, or the street.
 {
-  const named = PRESETS.find((p) => p.name === q.get('view'));
+  const named = PRESETS.find((p) => p.name === q.text('view'));
   const hx = num('x', NaN);
   const hy = num('y', NaN);
   const hz = num('z', NaN);
   const r = Math.hypot(hx, hy, hz);
   if (named) applyView(named);
   // A view of the hash with its own sun (the day and dusk views) starts there, unless the hash names the sun.
-  if (named?.sun !== undefined && !q.has('sun')) sunAnchor = { deg: named.sun, clockS: 0 };
+  if (named?.sun !== undefined && !q.given('sun')) sunAnchor = { deg: named.sun, clockS: 0 };
   else if (Number.isFinite(r) && r >= RADIUS_M + 1 && r <= RADIUS_M + 300_000) rig.setState({ position: [hx, hy, hz], yawDeg: num('yaw', 0, -720, 720), pitchDeg: num('pitch', 0, -90, 90) });
   else applyView(PRESETS.find((p) => p.name === 'street')!);
 }
-const driveAtStart = q.get('drive') === '1';
-const driveFromPlace = driveAtStart && Number.isFinite(num('x', NaN)) && !q.get('view');
+const driveAtStart = q.text('drive') === '1';
+const driveFromPlace = driveAtStart && Number.isFinite(num('x', NaN)) && !q.text('view');
 // Driving wins over a pending descent.
 if (driveAtStart) pendingFlight = false;
 
@@ -817,10 +820,7 @@ const KEYS: Record<string, () => void> = {
   Digit1: () => (setDriving(false), applyView(PRESETS[0]!)),
   Digit2: () => (setDriving(false), applyView(PRESETS.find((p) => p.name === 'street')!)),
 };
-window.addEventListener('keydown', (e) => {
-  const k = KEYS[e.code];
-  if (k && !e.repeat) (k(), engine.invalidate());
-});
+bindKeys(window, KEYS, { afterKey: () => engine.invalidate() });
 const fmt = (v: number, d = 0): string => v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 const mb = (b: number): string => `${(b / MB).toFixed(1)} MB`;
 const height = (): number => SHAPE.altitude(rig.position);
@@ -849,7 +849,7 @@ function overlayText(): string {
 /** The hash of the view: the page's own keys, with every other key of the hash kept as it came. */
 function viewHash(): string {
   const s = rig.state();
-  const h = new URLSearchParams(q);
+  const h = new URLSearchParams(startHash);
   for (const k of ['view', 'fly']) h.delete(k);
   // A driving URL is written only while driving: it keeps the camera's place and heading, and a reload starts the
   // craft there (a URL without a place starts in the lane by the tallest tower).
@@ -868,7 +868,7 @@ function viewHash(): string {
   else h.delete('levels');
   // The sun as it stands now (a reload starts it there); left out while it is where the page starts by default.
   const sd = Math.round(sunDegNow() * 10) / 10;
-  if (sd !== SUN_NIGHT_DEG || q.has('sun')) h.set('sun', String(sd));
+  if (sd !== SUN_NIGHT_DEG || q.given('sun')) h.set('sun', String(sd));
   else h.delete('sun');
   return h.toString();
 }
@@ -892,110 +892,120 @@ setInterval(() => {
 
 // --- Script interface (tools/shot) -----------------------------------------------------------------------------------
 const pictureReady = (): boolean => world.settled && !world.busy && (heldTime !== null || !world.fading);
-const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
-async function settle(limit = 8000): Promise<boolean> {
-  for (let i = 0; i < limit; i++) {
-    engine.renderNow();
-    if (pictureReady()) {
-      engine.renderNow();
-      return true;
-    }
-    await tick();
-  }
-  return false;
-}
-(window as unknown as { __wh: unknown }).__wh = {
-  kind: 'free',
-  ready: new Promise<void>((resolve) => requestAnimationFrame(() => (engine.renderNow(), resolve()))),
-  presets: (): ViewSpec[] => PRESETS.map((p) => ({ ...p })),
-  hash: viewHash,
-  tallest: () => ({ ...tallest, face: FACE0 }),
-  radiusM: RADIUS_M,
-  orbitM: ORBIT_M,
-  setView: (v: ViewSpec): void => {
+/**
+ * Renders frames until the picture is complete (`pictureReady`), as the engine's `settle`: no program still compiling, one more frame after that (it draws
+ * the last uploads and makes the programs they need), and no longer than `timeoutMs` (false then).
+ */
+const settle = (timeoutMs = 180_000): Promise<boolean> => engine.settle({ until: pictureReady, timeoutMs });
+// `window.__wh` (the engine's `exposeScriptApi`), made last so its members follow the finished setup. A view is the
+// page's own (`ViewSpec`: a place, a point to look at, the sun, the clocks); `settled` is the page's, so the overlay
+// shows its numbers. The page puts the sun where its own clock says, so the environment's hour sets nothing (no
+// `setTimeOfDay`).
+exposeScriptApi(engine, {
+  timeOfDay: false,
+  presets: () => PRESETS.map((p) => ({ ...p })),
+  applyView: (view) => {
+    const v = view as ViewSpec;
     scripted = true;
     setDriving(false);
     const named = v.name ? PRESETS.find((p) => p.name === v.name) : undefined;
     applyView(named ? { ...named, ...v } : v);
     if (v.hour !== undefined) env.day.set(v.hour);
-    if (v.time !== undefined) (env.time.pause(), env.time.set(v.time));
+    if (v.time !== undefined) engine.setTime(v.time);
     // The sun of the view, or where the page started it (the night presets near the start: the release's night).
     setSun((named ? { ...named, ...v } : v).sun ?? startSunDeg);
     showLevels = v.levels ?? false;
     overlay.classList.toggle('hidden', !v.overlay);
     info?.classList.toggle('hidden', true);
-    engine.renderNow();
+    return true;
   },
-  /** The descent held at `t` seconds (the camera stays there until the next call or `setView`). */
-  setDescent: (t: number): void => {
-    scripted = true;
-    flight = newFlight(true);
-    flight.t = Math.max(0, Math.min(flight.plan.seconds, t));
-    applyFlight(flight);
-    overlay.classList.toggle('hidden', true);
-    info?.classList.toggle('hidden', true);
-    engine.renderNow();
+  viewFields: () => ({ heightM: height() }),
+  settled: pictureReady,
+  hash: viewHash,
+  stats: () => ({ seed, heightM: height(), streaming: world.stats(), lights: { selected: lights.count, near: lights.lights.length }, bloom: { asked: BLOOM.asked, pass: renderer.bloom?.stats() ?? null }, deckM: DECK_M, radiusM: RADIUS_M, orbitM: ORBIT_M }),
+  commands: {
+    settled: {
+      run: async (timeoutMs?: number): Promise<boolean> => {
+        const ok = await settle(timeoutMs);
+        overlay.textContent = overlayText();
+        return ok;
+      },
+      description: 'Renders until every wanted cell of the view is drawn, nothing is in flight, no fade runs (one held by holdTime counts as done) and no program is compiling; resolves true when settled, false after timeoutMs.',
+      args: 'timeoutMs = 180000',
+    },
+    setWeather: {
+      run: (name: string) => ((weatherName = weatherKnown(name) ? name : weatherName), applyWeather(), engine.renderNow()),
+      description: `Sets a named weather (${Object.keys(WEATHER).join(', ')}; the w= of the hash; an unknown name keeps the current one) and draws.`,
+      args: 'name',
+    },
+    setDescent: {
+      run: (t: number): void => {
+        scripted = true;
+        flight = newFlight(true);
+        flight.t = Math.max(0, Math.min(flight.plan.seconds, t));
+        applyFlight(flight);
+        overlay.classList.toggle('hidden', true);
+        info?.classList.toggle('hidden', true);
+        engine.renderNow();
+      },
+      description: 'The descent from orbit held at t seconds (the camera stays there until the next call or setView); draws.',
+      args: 't',
+    },
+    descentSeconds: { run: (): number => newFlight().plan.seconds, description: 'Seconds of the scripted descent.' },
+    drive: {
+      run: (o: { lane?: boolean; position?: V3; toward?: V3; speed?: number; bank?: number; variant?: number; input?: CraftInput; seconds?: number } = {}): { position: V3; heightM: number; speed: number; hit: boolean } => {
+        // Every number is checked at the boundary: positions within 100 km of the centre (and not inside the planet),
+        // speed within ±1,000 m/s, bank ±1.5, inputs −1…1, at most 120 s simulated in whole steps of 0.05 s.
+        const finite = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+        const vec = (v: unknown): v is V3 => Array.isArray(v) && v.length === 3 && v.every((x) => finite(x, -1e5, 1e5)) && Math.hypot(...(v as V3)) > RADIUS_M - 50;
+        if (o.position !== undefined && !vec(o.position)) throw new RangeError('drive: position must be three finite metres outside the planet');
+        if (o.toward !== undefined && !vec(o.toward)) throw new RangeError('drive: toward must be three finite metres outside the planet');
+        if (o.speed !== undefined && !finite(o.speed, -1000, 1000)) throw new RangeError('drive: speed must be within ±1000 m/s');
+        if (o.bank !== undefined && !finite(o.bank, -1.5, 1.5)) throw new RangeError('drive: bank must be within ±1.5');
+        if (o.seconds !== undefined && !finite(o.seconds, 0, 120)) throw new RangeError('drive: seconds must be within 0–120');
+        if (o.input !== undefined && !(['thrust', 'turn', 'climb'] as const).every((k) => finite(o.input![k], -1, 1))) throw new RangeError('drive: input thrust, turn and climb must be within −1…1');
+        scripted = true;
+        if (o.variant !== undefined) craftVariant = ((Math.round(o.variant) % CRAFT_VARIANTS) + CRAFT_VARIANTS) % CRAFT_VARIANTS;
+        craft = o.position && o.toward ? newCraft(o.position, o.toward, o.speed ?? 0) : laneStart();
+        if (o.bank !== undefined) craft.bank = o.bank;
+        scriptedInput = o.input ? { ...o.input, boost: o.input.boost === true } : null;
+        setDriving(true);
+        let hit = false;
+        const steps = o.input && o.seconds ? Math.round(o.seconds / 0.05) : 0;
+        for (let k = 0; k < steps; k++) if (advanceCraft(craft, scriptedInput!, 0.05, solids).hit) hit = true;
+        chase = null;
+        lastDriveMs = 0;
+        drive(performance.now());
+        overlay.classList.toggle('hidden', true);
+        info?.classList.toggle('hidden', true);
+        engine.renderNow();
+        return { position: [...craft.pos], heightM: SHAPE.altitude(craft.pos), speed: craft.speed, hit };
+      },
+      description: 'Puts the craft somewhere (a lane start without arguments) and holds it there for a picture, or flies it with an input for seconds of simulated time in fixed steps of 0.05 s. Every number is checked. Returns the position, the height, the speed and whether it hit something.',
+      args: '{ lane?, position?, toward?, speed?, bank?, variant?, input?, seconds? }',
+    },
+    setSun: {
+      run: (deg: number): void => {
+        if (typeof deg !== 'number' || !Number.isFinite(deg)) throw new RangeError('setSun: degrees must be a finite number');
+        setSun(deg);
+        engine.renderNow();
+      },
+      description: "The sun at an angle from the start's zenith (0 noon over the start, 90 sunset, 112 the default night, 270 sunrise); it turns on from there while the clock runs. Draws.",
+      args: 'degrees',
+    },
+    sun: {
+      run: () => {
+        const deg = sunDegNow();
+        const dir = sunDirection(startDir, deg);
+        return { deg, dir, elevationHereDeg: sunElevationDeg(SHAPE.directionOf(rig.position), dir), dayMinutes, startDeg: startSunDeg };
+      },
+      description: "The sun now: its angle from the start's zenith, its direction, its height over the horizon here, the length of a day and the angle the page started it at.",
+    },
+    tallest: { run: () => ({ ...tallest, face: FACE0 }), description: 'The tallest tower near the start: its place and its face of the cube.' },
+    overlay: { run: overlayText, description: 'The text of the overlay (its numbers change from run to run).' },
+    holdTime: { run: (ms: number | null): void => ((heldTime = ms), engine.renderNow()), description: "Holds the clock of the world's fades at ms, or lets it run with null; draws.", args: 'ms | null' },
+    finishFades: { run: (): void => (world.finishFades(), engine.renderNow()), description: 'Ends every fade at once and draws.' },
   },
-  descentSeconds: (): number => newFlight().plan.seconds,
-  /**
-   * Puts the craft somewhere (a lane start without arguments) and holds it there for a picture, or flies it with an
-   * input for some seconds of simulated time (fixed steps, the same result at any frame rate).
-   */
-  drive: (o: { lane?: boolean; position?: V3; toward?: V3; speed?: number; bank?: number; variant?: number; input?: CraftInput; seconds?: number } = {}): { position: V3; heightM: number; speed: number; hit: boolean } => {
-    // Every number is checked at the boundary: positions within 100 km of the centre (and not inside the planet),
-    // speed within ±1,000 m/s, bank ±1.5, inputs −1…1, at most 120 s simulated in whole steps of 0.05 s.
-    const finite = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
-    const vec = (v: unknown): v is V3 => Array.isArray(v) && v.length === 3 && v.every((x) => finite(x, -1e5, 1e5)) && Math.hypot(...(v as V3)) > RADIUS_M - 50;
-    if (o.position !== undefined && !vec(o.position)) throw new RangeError('drive: position must be three finite metres outside the planet');
-    if (o.toward !== undefined && !vec(o.toward)) throw new RangeError('drive: toward must be three finite metres outside the planet');
-    if (o.speed !== undefined && !finite(o.speed, -1000, 1000)) throw new RangeError('drive: speed must be within ±1000 m/s');
-    if (o.bank !== undefined && !finite(o.bank, -1.5, 1.5)) throw new RangeError('drive: bank must be within ±1.5');
-    if (o.seconds !== undefined && !finite(o.seconds, 0, 120)) throw new RangeError('drive: seconds must be within 0–120');
-    if (o.input !== undefined && !(['thrust', 'turn', 'climb'] as const).every((k) => finite(o.input![k], -1, 1))) throw new RangeError('drive: input thrust, turn and climb must be within −1…1');
-    scripted = true;
-    if (o.variant !== undefined) craftVariant = ((Math.round(o.variant) % CRAFT_VARIANTS) + CRAFT_VARIANTS) % CRAFT_VARIANTS;
-    craft = o.position && o.toward ? newCraft(o.position, o.toward, o.speed ?? 0) : laneStart();
-    if (o.bank !== undefined) craft.bank = o.bank;
-    scriptedInput = o.input ? { ...o.input, boost: o.input.boost === true } : null;
-    setDriving(true);
-    let hit = false;
-    const steps = o.input && o.seconds ? Math.round(o.seconds / 0.05) : 0;
-    for (let k = 0; k < steps; k++) if (advanceCraft(craft, scriptedInput!, 0.05, solids).hit) hit = true;
-    chase = null;
-    lastDriveMs = 0;
-    drive(performance.now());
-    overlay.classList.toggle('hidden', true);
-    info?.classList.toggle('hidden', true);
-    engine.renderNow();
-    return { position: [...craft.pos], heightM: SHAPE.altitude(craft.pos), speed: craft.speed, hit };
-  },
-  getView: () => ({ ...rig.state(), heightM: height() }),
-  settled: async (): Promise<boolean> => {
-    const ok = await settle();
-    overlay.textContent = overlayText();
-    return ok;
-  },
-  isSettled: pictureReady,
-  setTime: (s: number) => (env.time.pause(), env.time.set(s), engine.renderNow()),
-  /** The sun at an angle from the start's zenith (0 noon over the start, 90 sunset, 112 the default night, 270 sunrise);
-   * it turns on from there while the clock runs. */
-  setSun: (deg: number): void => {
-    if (typeof deg !== 'number' || !Number.isFinite(deg)) throw new RangeError('setSun: degrees must be a finite number');
-    setSun(deg);
-    engine.renderNow();
-  },
-  sun: () => {
-    const deg = sunDegNow();
-    const dir = sunDirection(startDir, deg);
-    return { deg, dir, elevationHereDeg: sunElevationDeg(SHAPE.directionOf(rig.position), dir), dayMinutes, startDeg: startSunDeg };
-  },
-  setTick: (): void => {},
-  setWeather: (name: string) => ((weatherName = weatherKnown(name) ? name : weatherName), applyWeather(), engine.renderNow()),
-  stats: () => ({ ...renderer.lastStats, renderer: engine.device.name, seed, heightM: height(), gpu: engine.device.memory(), streaming: world.stats(), lights: { selected: lights.count, near: lights.lights.length }, bloom: { asked: BLOOM.asked, pass: renderer.bloom?.stats() ?? null }, deckM: DECK_M }),
-  overlay: overlayText,
-  benchmark: (n: number): number => renderer.benchmark(engine.view, n),
-  holdTime: (ms: number | null): void => ((heldTime = ms), engine.renderNow()),
-  finishFades: (): void => (world.finishFades(), engine.renderNow()),
-};
+});
 if (driveAtStart) setDriving(true, !driveFromPlace);
 engine.start();

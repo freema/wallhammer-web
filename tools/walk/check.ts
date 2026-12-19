@@ -1,5 +1,5 @@
-// Headless check of walking in the engine: the collision world, the walker, the follow camera, the wheeled body and ground contacts' traces, in plain Node,
-// without a browser or graphics. One line per scenario; exit code 1 when a check fails or the run takes over 8 s.
+// Headless check of walking in the engine: the collision world, the walker, wading and swimming, the follow camera, the wheeled body and ground contacts' traces, in plain Node,
+// without a browser or graphics. One line per scenario; exit code 1 when a check fails or the run uses over 12 s of CPU time.
 //
 //   node tools/walk/check.ts            all scenarios      (pnpm check:walk)
 //   node tools/walk/check.ts slide      only scenarios whose name contains "slide"
@@ -7,10 +7,12 @@
 // To add a package of scenarios: write `<package>-scenarios.ts` next to this file exporting a `Scenario[]`
 // (see scenario.ts), import it below and append it to PACKAGES. Names must be unique.
 
+import { BODY_API_SCENARIOS } from './body-api-scenarios.ts';
 import { COLLIDE_SCENARIOS } from './collide-scenarios.ts';
 import { CAR_SCENARIOS } from './car-scenarios.ts';
 import { COURSE_SCENARIOS } from './course-scenarios.ts';
 import { FLYING_SCENARIOS } from './flying-scenarios.ts';
+import { FLYING_LATCH_SCENARIOS } from './flying-latch-scenarios.ts';
 import { GLIDE_SCENARIOS } from './glide-scenarios.ts';
 import { RIDE_SCENARIOS } from './ride-scenarios.ts';
 import type { Scenario } from './scenario.ts';
@@ -36,13 +38,21 @@ const PACKAGES: { label: string; scenarios: Scenario[] }[] = [
   { label: 'riding (examples/movement)', scenarios: RIDE_SCENARIOS },
   { label: 'driving (examples/movement)', scenarios: CAR_SCENARIOS },
   { label: 'wheeled body', scenarios: [...WHEELED_SCENARIOS, ...WHEELED_LOAD_SCENARIOS] },
-  { label: 'flying body', scenarios: FLYING_SCENARIOS },
+  { label: 'flying body', scenarios: [...FLYING_SCENARIOS, ...FLYING_LATCH_SCENARIOS] },
   { label: 'gliding (examples/movement)', scenarios: GLIDE_SCENARIOS },
   { label: 'contact trail, bursts and surface tags', scenarios: TRACE_SCENARIOS },
+  { label: 'shared body API (queries, setting down, step hooks, rates)', scenarios: BODY_API_SCENARIOS },
 ];
 
-// Wall time of the whole run. Measured: 162 scenarios in about 3.7 s on a developer machine; 151 scenarios took 5.2 s on a GitHub runner.
-const LIMIT_MS = 8000;
+// The limit of the whole run, there to catch a scenario that became pathologically slow. It is CPU time of this process
+// (user + system, `process.cpuUsage`), not wall time: on a loaded machine the run waits for a core and its wall time
+// grows several times while the work it does stays the same, so a wall limit failed without any fault. Measured
+// (wall, idle machine): 162 scenarios in about 3.7 s on a developer machine; 151 scenarios took 5.2 s on a GitHub runner.
+// CPU time is about 1.6 times the wall time here (worker threads of the streaming scenarios, the garbage collector and
+// the compiler run beside the main thread): 178 scenarios took 3.3 s of wall time and 5.2 s of CPU. 12 s keeps the
+// margin the wall limit of 8 s had.
+const LIMIT_MS = 12000;
+const cpuStart = process.cpuUsage();
 const filter = process.argv[2] ?? '';
 const start = performance.now();
 let failed = 0;
@@ -76,6 +86,8 @@ for (const pkg of PACKAGES) {
 }
 
 const total = performance.now() - start;
-const late = total > LIMIT_MS;
-console.log(`walk: ${run - failed} of ${run} scenarios ok, ${total.toFixed(0)} ms${late ? ` (over the limit of ${LIMIT_MS} ms)` : ''}`);
+const used = process.cpuUsage(cpuStart);
+const cpuMs = (used.user + used.system) / 1000;
+const late = cpuMs > LIMIT_MS;
+console.log(`walk: ${run - failed} of ${run} scenarios ok, ${total.toFixed(0)} ms (${cpuMs.toFixed(0)} ms of CPU${late ? `, over the limit of ${LIMIT_MS} ms` : ''})`);
 if (failed > 0 || late || run === 0) process.exit(1);

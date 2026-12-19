@@ -5,7 +5,7 @@
 // figure's own motions: stand ↔ walk ↔ run cross-fade on the walker's ground speed, a state in the air (`leap`) after a
 // short time off the ground or at once on a jump, and back by the speed on landing. Walk and run take their phase from
 // the distance the walker has travelled over the stride of the speed, so the feet do not slide; the walker turns toward
-// its heading at `WALK_SETUP.turnSpeed` and the figure faces where it is drawn. The pose is solved in the walker's
+// its heading at `WALK_SETUP.turnSpeedRadPerS` and the figure faces where it is drawn. The pose is solved in the walker's
 // chart, where +y is up, and stood on the sphere with the chart's frame at the feet. `WalkScene` adds a second figure
 // standing near the start (solid for the walker), a box and a book, and the acts (keys E, T, J, X: greet and give the
 // box, wave, read, sit). The parts are instance sets of one layer per figure and one for the props, lit as the
@@ -35,7 +35,7 @@ import type { WalkInput, WalkInputState } from 'wallhammer-web/platform';
 import { BoneInstances, DEPTH_FS, INSTANCE_SET_GLSL, InstanceSetLayer, instanceSet, instanceSetAttribs } from 'wallhammer-web/render';
 import type { BonePart, InstanceSet, Renderer } from 'wallhammer-web/render';
 import type { MeshData } from 'wallhammer-web/base';
-import { ChartWalker, SolidFeed, newWalkIntent } from 'wallhammer-web/world';
+import { ChartWalker, SolidFeed, newWalkIntent, walkIntentFromView } from 'wallhammer-web/world';
 import type { RadiusAt, SolidIndex } from 'wallhammer-web/world';
 import { FigureParts } from '../../shared/src/figures/parts.ts';
 import { PATHFINDER_TAIL } from '../../shared/src/figures/pathfinder.ts';
@@ -218,7 +218,6 @@ export class PlanetWalk {
   private readonly radiusAt: RadiusAt;
   private readonly state: WalkInputState = { forward: 0, right: 0, run: false, jump: false };
   private readonly intent = newWalkIntent();
-  private readonly fw = [0, 0, 0];
   private readonly at = new Float64Array(3);
 
   constructor(o: {
@@ -226,7 +225,7 @@ export class PlanetWalk {
     canvas: HTMLCanvasElement;
     heightAt: (x: number, y: number, z: number) => number;
     split?: SpherePatchSplit;
-    fovDeg: number;
+    fovYDeg: number;
     onChange: () => void;
     solids?: SolidIndex;
     /** Where the second figure stands: the walk's start (feet, world) and the way the walker faces there. */
@@ -257,9 +256,9 @@ export class PlanetWalk {
     const w = this.walker;
     this.rig = new FollowRig(
       // The pivot a little over the head, so a low boom keeps the figure in the lower third and the horizon in frame.
-      { fovDeg: o.fovDeg, near: 0.1, far: 1e7, minDistance: 0, maxDistance: 40, pivotHeight: 2.1 },
+      { fovYDeg: o.fovYDeg, nearM: 0.1, farM: 1e7, minDistanceM: 0, maxDistanceM: 40, pivotHeightM: 2.1 },
       // The boom stops 0.25 m short of the ground of the current chart.
-      { clearance: (ox, oy, oz, dx, dy, dz, max) => w.world.clearance(ox, oy, oz, dx, dy, dz, max, 0.25) },
+      { clearance: w.boomClearance(0.25) },
     );
     this.rig.distance = 6.5;
     this.rig.pitchDeg = 8;
@@ -292,7 +291,7 @@ export class PlanetWalk {
     this.rig.yawDeg = (w.yaw * 180) / Math.PI;
     this.rig.pitchDeg = pitchDeg;
     w.renderChartPosition(this.at);
-    this.rig.setState({ target: [this.at[0]!, this.at[1]!, this.at[2]!], pivot: [this.at[0]!, this.at[1]! + this.rig.setup.pivotHeight, this.at[2]!] });
+    this.rig.setState({ target: [this.at[0]!, this.at[1]!, this.at[2]!], pivot: [this.at[0]!, this.at[1]! + this.rig.setup.pivotHeightM, this.at[2]!] });
     this.rig.snap();
     this.scene.reset(w);
     this.input.enabled = true;
@@ -402,12 +401,7 @@ export class PlanetWalk {
   private step(s: WalkInputState, dt: number): boolean {
     const rig = this.rig;
     const w = this.walker;
-    rig.forward(this.fw);
-    const fw = this.fw;
-    this.intent.moveX = fw[0]! * s.forward - fw[2]! * s.right;
-    this.intent.moveZ = fw[2]! * s.forward + fw[0]! * s.right;
-    this.intent.run = s.run;
-    this.intent.jump = s.jump;
+    walkIntentFromView(rig, s, this.intent);
     this.scene.steer(w, this.intent, s.forward !== 0 || s.right !== 0, s.run && (s.forward !== 0 || s.right !== 0), s.jump);
     w.advance(dt, this.intent);
     this.scene.update(dt, w);
@@ -420,7 +414,7 @@ export class PlanetWalk {
     const t = rig.target;
     const p = rig.pivot;
     // The pivot's lag and a boom growing back also need frames.
-    const settling = Math.abs(p[0] - t[0]) + Math.abs(p[1] - t[1] - rig.setup.pivotHeight) + Math.abs(p[2] - t[2]) > 1e-4 || rig.boom < rig.distance;
+    const settling = Math.abs(p[0] - t[0]) + Math.abs(p[1] - t[1] - rig.setup.pivotHeightM) + Math.abs(p[2] - t[2]) > 1e-4 || rig.boom < rig.distance;
     // The figure moves on its own while standing (breath, the cloak in the wind): the page draws on while walking.
     // The figure moves on its own while standing (breath, the cloak in the wind): the page draws on while walking or
     // while an act plays.

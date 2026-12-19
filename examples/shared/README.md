@@ -52,3 +52,13 @@ Each example keeps its own layer that draws the figures (its `cast.ts`), because
   its hinge; `compactRoofLoadMesh`, a load for its roof in the body's frame (a rack on four feet with three strapped
   wooden crates and a rolled bundle of canvas), and `COMPACT_ROOF_LOAD`, where that load's mass is. Meshes only: the
   example that drives it chooses the physics and draws it.
+
+## `src/glsl/`
+
+- `streamed-cells.ts`: GLSL that the pages with streamed cells share, text for text (the programs each page makes
+  are the same as with its own copy): `LEVEL_TINT_GLSL` (the tint of a cell by its quadtree level, for the level view
+  of `planet`, `system`, `endless` and `neon-city`; each page mixes it in by its own share), `PATTERN_POS_GLSL` (the
+  place of a pattern fixed to a sphere) and, for the instanced objects on a sphere's cells, `SPHERE_OBJECT_INPUTS_GLSL`
+  (`planet`, `system`, `endless`'s sphere), `SPHERE_OBJECT_FRAME_GLSL` and `SPHERE_OBJECT_VS_BODY_GLSL` (`planet`,
+  `system`). Only text that is equal in every page lives here; what differs (the canopy, the light, the fades) stays in
+  the page.

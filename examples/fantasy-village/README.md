@@ -86,18 +86,19 @@ shadows are kilometres wide and would darken the whole village at once.
 `movie=1` in the hash starts movie mode once the village is built, `walk=1` walk mode. Neither is written back: the
 hash is rewritten when the mode ends or a key is pressed, and then it is gone.
 
-`window.__wh` serves the screenshot tool and scripts:
+`window.__wh` (the engine's `exposeScriptApi`; `__wh.help()` lists every member) serves the screenshot tool and
+scripts:
 
-- `ready`, `presets()`, `setView`, `getView`, `hash()`, `settled()`;
-- `setEvening`, `setTimeOfDay`, `setTime`;
+- `ready`, `presets()`, `setView`, `getView`, `hash()`, `settled()` (waits for a mood switch to finish);
+- `setEvening`, `setTimeOfDay` (through the mood switch), `setTime` (pauses the village), `setBloom`;
 - `hud()`, `stats()` (the counts below and the measured frame times), `inspect(filter)`;
-- `movie.start()`, `movie.stop()`, `movie.active()`, `movie.seek(t)` (show the tour at `t` seconds, camera and mood at
+- `movieStart()`, `movieStop()`, `movieActive()`, `movieSeek(t)` (show the tour at `t` seconds, camera and mood at
   once, also outside the mode; inside it the tour runs on from there);
-- `walk.start()`, `walk.stop()`, `walk.active()`, `walk.state()` (feet, speed, `grounded`, `steep`, heading,
-  `firstPerson`, boom length, solid count; null before the first start), `walk.walkTo(x, z, seconds, { run })` (fixed
-  walker steps toward a point, synchronously, the same path as `pnpm collisions`; then draws), `walk.teleport(x, y, z,
-  yawDeg?)` (`y` NaN or undefined: on the ground there), `walk.firstPerson()` (toggles) and `walk.solids()` (solids
-  per label). `walkTo` and `teleport` start the mode when it is off;
+- `walkStart()`, `walkStop()`, `walkActive()`, `walkState()` (feet, speed, `grounded`, `steep`, heading,
+  `firstPerson`, boom length, solid count; null before the first start), `walkTo(x, z, seconds, { run })` (fixed
+  walker steps toward a point, synchronously, the same path as `pnpm collisions`; then draws), `walkTeleport(x, y, z,
+  yawDeg?)` (`y` NaN or undefined: on the ground there), `walkFirstPerson()` (toggles) and `walkSolids()` (solids
+  per label). `walkTo` and `walkTeleport` start the mode when it is off;
 - `profile(frames = 20)` and `profileText(frames)`: the engine's frame profile of the current view (`profileFrame`):
   frame time with the shadow kept, with it redrawn every frame, while the animation runs, and the cost of every layer
   (`statics-casting`, `statics-flat`, `parts`, `water`, `particles`, the sky). It waits for the GPU after each frame,

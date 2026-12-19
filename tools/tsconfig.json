@@ -1,0 +1,14 @@
+{
+  // The checks and tools of the repository (`tools/**/*.ts`), run by Node as they are: type-checked here, with Node's
+  // types and the DOM (they import the engine's sources and the examples'). The compiler and `@types/node` are the
+  // engine package's. Not covered: the `.mjs` tools (bench, shot, marks: plain JavaScript) and the layer check's
+  // fixtures, which are wrong on purpose.
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "typeRoots": ["../packages/wallhammer-web/node_modules/@types"],
+    "types": ["node"]
+  },
+  "include": ["."],
+  "exclude": ["layers/fixtures"]
+}

@@ -10,12 +10,12 @@ const canvas = document.querySelector('canvas')!;
 const output = document.querySelector('output')!;
 const engine = createEngine({
   canvas, background: [0.61, 0.73, 0.83], slots: [glowSlot()], palette: definePalette({ sky: '#9bbbd4' }),
-  view: new PerspectiveOrbitRig({ fovYDeg: 40, minDistance: 1 }, { target: [0, 1, 0], distance: 25, yawDeg: 22, pitchDeg: 35 }),
-  renderer: { shadowDistanceM: 50, shadowMapSize: 2048, shadowSoftnessM: 0.12, shadows: { reuse: true } },
+  bounds: { min: [-30, -2, -30], max: [30, 8, 30] },
+  view: new PerspectiveOrbitRig({ fovYDeg: 40, minDistanceM: 1 }, { state: { target: [0, 1, 0], distance: 25, yawDeg: 22, pitchDeg: 35 } }),
+  renderer: { shadows: { softnessM: 0.12, distanceM: 50, mapSizePx: 2048, reuse: true } },
   environment: { mode: 'day', site: { latitudeDeg: 47, longitudeDeg: 0, dayOfYear: 180, utcOffsetHours: 0 }, hour: 15, hoursPerSecond: 0 },
 });
 const { renderer } = engine;
-renderer.bounds = { min: [-30, -2, -30], max: [30, 8, 30] };
 const material = renderer.material(SOLID_MATERIAL);
 const floor = new MeshLayer({ material, mesh: renderer.createMesh(seaMesh(0, 30), material), uniforms: { u_albedo: { vec3: [0.68, 0.73, 0.71] } } });
 const caster = new MeshLayer({ material, uniforms: { u_albedo: { vec3: [0.85, 0.29, 0.11] } } });

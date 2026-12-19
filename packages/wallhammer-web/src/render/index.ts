@@ -1,11 +1,16 @@
 // Layer 5, render: the renderer (passes, shadow map, layers), materials, texture bakes, shared GLSL pieces, the
-// shadow pass shaders, culled mesh pieces, instances in cells with levels of detail, instanced rigs and bloom.
+// shadow pass shaders, culled mesh pieces, instances in cells with levels of detail, instanced rigs and bloom, shader
+// includes that bring what they need, ready lit materials.
 
 export { NOISE, PIXEL_SIZE_GLSL, frameBlockFloats, shaderHeader } from './glsl.ts';
 export type { FrameSlotSizes, FrameSlotsGlsl, HeaderExtra } from './glsl.ts';
 export { DEPTH_FS, DEPTH_VS, SHADOW_AREAS_MAX, SHADOW_HORIZON_UNIT } from './shadow-glsl.ts';
-export { InstancedLayer, Material, MeshLayer, Renderer, SHADOW_MAP_UNIT, cullInstances, passDrawState } from './renderer.ts';
+export { InstancedLayer, Material, MeshLayer, Renderer, SHADOW_MAP_UNIT, cullInstances } from './renderer.ts';
 export { PieceLayer } from './pieces.ts';
+export { checkInclude, expandIncludes } from './includes.ts';
+export type { ExpandedSource, IncludeEntry, IncludeOptions } from './includes.ts';
+export { litMaterial, slopeShadedMaterial } from './lit-material.ts';
+export type { LitMaterialOptions, SlopeShadedOptions } from './lit-material.ts';
 export { BloomPass } from './bloom.ts';
 export type { BloomStats } from './bloom.ts';
 export { BLOOM_MAX_LEVELS, DEFAULT_BLOOM, DOWN_BOXES, DOWN_TAPS, UP_TAPS, bloomBytes, bloomCpu, bloomLevels, compositeCpu, resolveBloom, softThreshold } from './bloom-plan.ts';
@@ -24,6 +29,7 @@ export { MeshLodGroup } from './mesh-lod-group.ts';
 export { InstanceCellLayer, cellDetail } from './cells.ts';
 export type { CellDetail, InstanceCellGroup, InstanceCellLayerOptions } from './cells.ts';
 export type {
+  BeforeFrameOptions,
   DrawContext,
   FrameStats,
   HeldUnitClash,
@@ -39,6 +45,8 @@ export type {
   ShadowHorizon,
   ShadowMode,
   ShadowOptions,
+  ShadowSettings,
+  ShadowState,
 } from './renderer.ts';
 export { DUST_LIFE_S, TransientLayer } from './transient.ts';
 export type { TransientBatch, TransientStats } from './transient.ts';

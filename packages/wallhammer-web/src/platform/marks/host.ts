@@ -1,6 +1,7 @@
 // What the marks need of a page (`MarkHost`) and how they are switched on (`MarkingOptions`). The record types are
 // plain data in `base` (marks.ts); these two live here because they hold the page's canvas and a key of the keyboard.
 
+import type { Disposer } from '../../base/dispose.ts';
 import type { MarkView, PickHit } from '../../base/marks.ts';
 import type { Vec3 } from '../../base/math.ts';
 import type { Ray } from '../../base/view.ts';
@@ -26,8 +27,8 @@ export interface MarkHost {
   renderNow(): void;
   /** Asks for a frame. */
   invalidate(): void;
-  /** Calls `f` before every frame. */
-  onFrame(f: () => void): void;
+  /** Calls `f` before every frame; returns the function that stops it (`MarkingApi.dispose` calls it). */
+  onFrame(f: () => void): Disposer;
   /** Puts the camera at a mark's view. */
   goto(view: MarkView): void;
 }

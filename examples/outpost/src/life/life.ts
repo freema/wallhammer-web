@@ -15,6 +15,7 @@
 // Written here: the rover's ground following and wheel turn (rover.ts), the motions of the suit (astronaut.ts) and
 // the route steering of the walker.
 
+import { yawToward } from 'wallhammer-web/base';
 import { MotionGraph, Pose, solvePose } from 'wallhammer-web/motion';
 import { Movers, POSE_STRIDE } from 'wallhammer-web/sim';
 import type { Simulation } from 'wallhammer-web/sim';
@@ -88,23 +89,23 @@ export function lifeModule(sim: Simulation): OutpostModule {
       const fwd: V3 = [Math.sin(A.angle), 0, Math.cos(A.angle)];
       const portalMid = al.depth / 2 - 0.2, stairMid = al.depth + al.stairRun / 2;
       // The portal, then the stairs with the handrails as one block 0.2 m wider than the steps on each side.
-      world.addBox(A.at[0] + fwd[0] * portalMid, A.at[2] + fwd[2] * portalMid, al.width / 2 + 0.05, al.depth / 2 + 0.2, A.angle, -1, al.height);
-      world.addBox(A.at[0] + fwd[0] * stairMid, A.at[2] + fwd[2] * stairMid, al.stairW / 2 + 0.2, al.stairRun / 2, A.angle, -1, al.sill + 1.0);
+      world.addBox({ x: A.at[0] + fwd[0] * portalMid, z: A.at[2] + fwd[2] * portalMid, halfX: al.width / 2 + 0.05, halfZ: al.depth / 2 + 0.2, yawRad: A.angle, minY: -1, maxY: al.height });
+      world.addBox({ x: A.at[0] + fwd[0] * stairMid, z: A.at[2] + fwd[2] * stairMid, halfX: al.stairW / 2 + 0.2, halfZ: al.stairRun / 2, yawRad: A.angle, minY: -1, maxY: al.sill + 1.0 });
       const bench = transformPoint(onWall(c, WALL.board, 0.66), [0, 0, 0]);
-      world.addBox(bench[0], bench[2], 1.25, 0.5, WALL.board, -1, 1.2);
-      for (const k of layout.crates) world.addBox(k.x, k.z, k.size[0] / 2 + 0.05, k.size[2] / 2 + 0.05, k.yaw, -1, k.size[1]);
-      world.addBox(-0.9, 8.1, 0.4, 0.3, -0.3, -1, 0.5);
+      world.addBox({ x: bench[0], z: bench[2], halfX: 1.25, halfZ: 0.5, yawRad: WALL.board, minY: -1, maxY: 1.2 });
+      for (const k of layout.crates) world.addBox({ x: k.x, z: k.z, halfX: k.size[0] / 2 + 0.05, halfZ: k.size[2] / 2 + 0.05, yawRad: k.yaw, minY: -1, maxY: k.size[1] });
+      world.addBox({ x: -0.9, z: 8.1, halfX: 0.4, halfZ: 0.3, yawRad: -0.3, minY: -1, maxY: 0.5 });
       world.addCylinder(-6.6, 11.0, 0.7, -1, 2.3);
       world.addCylinder(-4.8, 12.1, 0.65, -1, 1.2);
 
       const route = layout.walkerPath;
-      const walker = new Walker(world, { radius: 0.3, height: SUIT.hip + 0.9, walkSpeed: WALK_SPEED, acceleration: 3, turnSpeed: 2.6, jumpSpeed: 0, stepHz: hz });
+      const walker = new Walker(world, { radiusM: 0.3, heightM: SUIT.hip + 0.9, walkSpeedMps: WALK_SPEED, accelerationMps2: 3, turnSpeedRadPerS: 2.6, jumpSpeedMps: 0, stepHz: hz });
       const intent = newWalkIntent();
       /** Route state: the point aimed at, the direction along the route and ticks left at an end. */
       const st = { target: 1, dir: 1, wait: Math.round(1.5 * hz) };
       const [rx, rz] = route[0]!;
-      walker.teleport(rx, heightAt(rx, rz), rz, Math.atan2(-(route[1]![0] - rx), -(route[1]![1] - rz)));
-      sim.addState(walker.simState('walker'));
+      walker.teleport(rx, heightAt(rx, rz), rz, yawToward(route[1]![0] - rx, route[1]![1] - rz));
+      sim.addState(walker.simState('walker', sim));
       sim.addState({
         name: 'walker route',
         save: (w) => (w.i32(st.target), w.i32(st.dir), w.i32(st.wait)),

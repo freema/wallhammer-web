@@ -147,6 +147,6 @@ export class SolidFeed {
     }
     const lo = y - h.below;
     const hi = y + h.height;
-    return h.halfX > 0 ? w.addBox(x, z, h.halfX, h.halfZ, yaw, lo, hi, options) : w.addCylinder(x, z, h.radius, lo, hi, options);
+    return h.halfX > 0 ? w.addBox({ x, z, halfX: h.halfX, halfZ: h.halfZ, yawRad: yaw, minY: lo, maxY: hi, ...options }) : w.addCylinder(x, z, h.radius, lo, hi, options);
   }
 }

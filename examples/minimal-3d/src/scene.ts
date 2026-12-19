@@ -45,19 +45,18 @@ export function islandField(seed: number): HeightField {
   const s = streamSeed(String(seed), 'ground');
   const n = Math.round(ISLAND_SIZE_M / STEP_M) + 1;
   const c = ISLAND_SIZE_M / 2;
-  const heights = new Float32Array(n * n);
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const x = i * STEP_M;
-      const z = j * STEP_M;
+  return HeightField.sample({
+    stepM: STEP_M,
+    cols: n,
+    rows: n,
+    heightAt: (x, z) => {
       const r = Math.hypot(x - c, z - c) / (ISLAND_SIZE_M * 0.46);
       const hills = 0.55 * valueNoise2(x, z, 48, s) + 0.3 * valueNoise2(x, z, 21, s + 1) + 0.15 * valueNoise2(x, z, 9, s + 2);
       // A gentle bowl where the ring stands, so the stones read against the sky from every side.
       const bowl = 1 - 0.35 * Math.exp(-(((r * ISLAND_SIZE_M * 0.46 - RING_RADIUS_M) / 14) ** 2));
-      heights[j * n + i] = (2 + 9 * hills * bowl) * smooth(1.02, 0.7, r) - 3 * smooth(0.85, 1.1, r);
-    }
-  }
-  return new HeightField(STEP_M, n, n, heights);
+      return (2 + 9 * hills * bowl) * smooth(1.02, 0.7, r) - 3 * smooth(0.85, 1.1, r);
+    },
+  });
 }
 
 /** Writes one vertex. */

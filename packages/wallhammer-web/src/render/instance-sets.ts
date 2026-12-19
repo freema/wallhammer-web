@@ -4,7 +4,7 @@
 // covers the fixed set of rig motions, `InstancedLayer` many static copies with culling.
 //
 // The owner writes a set's `data` (`writeInstance`, `pushInstance`) and `count`, and sets `dirty`; the layer uploads
-// dirty sets at the start of the next frame (`Renderer.beforeFrame`) with `Device.writeBuffer` over the set's own
+// dirty sets at the start of the next frame (`Renderer.onBeforeFrame`) with `Device.writeBuffer` over the set's own
 // array, so nothing is allocated per frame. The layer is a dynamic shadow caster: `shadowDirty()` tells the renderer
 // whether a set that casts shadows changed since the layer was last drawn into the shadow map (never, when the
 // layer has no shadow pass or none of its sets casts shadows).
@@ -19,6 +19,7 @@
 // `instanceNormal(n)`.
 
 import type { MeshData, VertexLayout } from '../base/data.ts';
+import type { Disposer } from '../base/dispose.ts';
 import type { Device, InstanceBuffer, Mesh } from '../gpu/index.ts';
 import type { PointLightSet } from './point-lights.ts';
 import { MeshLayer } from './renderer.ts';
@@ -170,15 +171,14 @@ export class InstanceSetLayer extends MeshLayer {
   private readonly device: Device;
   /** A caster was added, removed, moved, shown or hidden since the last shadow pass. */
   private shadowChanged = false;
-  private readonly hook: () => void;
+  private readonly stopUpload: Disposer;
 
   constructor(renderer: Renderer, o: InstanceSetLayerOptions) {
     super(o);
     this.renderer = renderer;
     this.device = renderer.device;
     this.lights = o.lights ?? null;
-    this.hook = () => this.upload();
-    renderer.beforeFrame.push(this.hook);
+    this.stopUpload = renderer.onBeforeFrame(() => this.upload());
   }
 
   /** The sets in the order they were added. */
@@ -226,8 +226,7 @@ export class InstanceSetLayer extends MeshLayer {
 
   /** Stops the per-frame upload hook (call when the layer is dropped for good). */
   dispose(): void {
-    const i = this.renderer.beforeFrame.indexOf(this.hook);
-    if (i >= 0) this.renderer.beforeFrame.splice(i, 1);
+    this.stopUpload();
   }
 
   /** Uploads the dirty sets. Runs at the start of every frame; call it yourself only to upload earlier. */

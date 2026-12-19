@@ -31,7 +31,7 @@ function fakeEngine(view: View & { width: number; height: number }): MarkEngine 
     canvas: {} as Canvas,
     view,
     env: { day: new Clock({ time: 13.25, wrap: 24 }), time: new Clock({ time: 41.5 }) },
-    renderer: { beforeFrame: [] },
+    renderer: { onBeforeFrame: () => () => {} },
     frames: 0,
     renderNow() {
       this.frames++;
@@ -41,8 +41,8 @@ function fakeEngine(view: View & { width: number; height: number }): MarkEngine 
 }
 
 function freeRig(): FreeRig {
-  const r = new FreeRig({ fovYDeg: 50, minClearance: 2 }, { heightAbove: (p) => p[1] - ground(p[0], p[2]) }, { position: [1_000_123.456, 80, -2_000_765.25], yawDeg: 37.123, pitchDeg: 14.7 });
-  r.roll = 0.0125;
+  const r = new FreeRig({ fovYDeg: 50, minClearanceM: 2 }, { heightAbove: (p) => p[1] - ground(p[0], p[2]), state: { position: [1_000_123.456, 80, -2_000_765.25], yawDeg: 37.123, pitchDeg: 14.7 } });
+  r.rollRad = 0.0125;
   r.origin = [1_000_000, 0, -2_000_000];
   r.width = 1280;
   r.height = 720;
@@ -50,7 +50,7 @@ function freeRig(): FreeRig {
 }
 
 function followRig(clearance: FollowRig['clearance'] = null): FollowRig {
-  const r = new FollowRig({ followLag: 0.15, boomReturn: 0.3, pivotHeight: 1.5, minDistance: 0, maxDistance: 12 }, clearance ? { clearance } : {});
+  const r = new FollowRig({ followLagS: 0.15, boomReturnS: 0.3, pivotHeightM: 1.5, minDistanceM: 0, maxDistanceM: 12 }, clearance ? { clearance } : {});
   r.width = 1280;
   r.height = 720;
   r.distance = 6;
@@ -68,7 +68,7 @@ export function runMarkChecks(): FollowCase[] {
   {
     const a = freeRig();
     const text = rigViewText(a);
-    const b = new FreeRig({ fovYDeg: 50, minClearance: 2 }, { heightAbove: (p) => p[1] - ground(p[0], p[2]) });
+    const b = new FreeRig({ fovYDeg: 50, minClearanceM: 2 }, { heightAbove: (p) => p[1] - ground(p[0], p[2]) });
     b.origin = a.origin;
     b.width = a.width;
     b.height = a.height;
@@ -76,7 +76,7 @@ export function runMarkChecks(): FollowCase[] {
     const ax = a.axes();
     const bx = b.axes();
     const axErr = Math.max(dist(ax.forward, bx.forward), dist(ax.right, bx.right), dist(ax.up, bx.up));
-    add('free view round trip', ok && same(a.position, b.position) && b.roll === a.roll && axErr < 1e-12 && a.key() === b.key(), `restored ${ok}, position ${same(a.position, b.position) ? 'same' : `${dist(a.position, b.position)} m off`}, axes ${axErr.toExponential(1)}, key ${a.key() === b.key() ? 'same' : 'differs'}`);
+    add('free view round trip', ok && same(a.position, b.position) && b.rollRad === a.rollRad && axErr < 1e-12 && a.key() === b.key(), `restored ${ok}, position ${same(a.position, b.position) ? 'same' : `${dist(a.position, b.position)} m off`}, axes ${axErr.toExponential(1)}, key ${a.key() === b.key() ? 'same' : 'differs'}`);
   }
 
   // 2. A following view whose pivot trails a moving point comes back bit for bit, and the followed point is handed to
@@ -121,7 +121,7 @@ export function runMarkChecks(): FollowCase[] {
     const hashOk = v.hash.startsWith('seed=7&cam=free&x=1&') && hashParam(v.hash, 'mkview') === text && hashParam(v.hash, 'mkclock') === '13.25,41.5';
     const key = rig.key();
     rig.setState({ position: [1_000_500, 300, -2_000_100], yawDeg: -120, pitchDeg: 40 });
-    rig.roll = 0;
+    rig.rollRad = 0;
     eng.env.day.set(20);
     eng.env.time.set(3);
     host.goto(v);
@@ -153,7 +153,7 @@ export function runMarkChecks(): FollowCase[] {
     const centre = rig.screenRay(640, 360);
     // A box 8 m ahead of the eye along the centre ray, 1 m on each side.
     const c: Vec3 = [centre.origin[0] + centre.dir[0] * 8, centre.origin[1] + centre.dir[1] * 8, centre.origin[2] + centre.dir[2] * 8];
-    const id = world.addBox(c[0], c[2], 1, 1, 0, 0, c[1] + 1, { tag: 7 });
+    const id = world.addBox({ x: c[0], z: c[2], halfX: 1, halfZ: 1, minY: 0, maxY: c[1] + 1, tag: 7 });
     const host = engineMarkHost(fakeEngine(rig), { pick: collisionPick(world) });
     const ray = host.ray(640, 360);
     const hit = host.pick(ray);
@@ -168,7 +168,7 @@ export function runMarkChecks(): FollowCase[] {
   //    camera, picks through a height function and gives the picked point's pixel back.
   {
     const orbitRig = (): PerspectiveOrbitRig => {
-      const r = new PerspectiveOrbitRig({ fovYDeg: 40, minDistance: 5, maxDistance: 400, groundAt: ground, minEyeHeight: 1 });
+      const r = new PerspectiveOrbitRig({ fovYDeg: 40, minDistanceM: 5, maxDistanceM: 400, groundAt: ground, minEyeHeightM: 1 });
       r.width = 1280;
       r.height = 720;
       return r;
@@ -178,7 +178,7 @@ export function runMarkChecks(): FollowCase[] {
     const text = rigViewText(a);
     const b = orbitRig();
     const ok = restoreRigView(b, text);
-    const exact = same(a.target, b.target) && a.yaw === b.yaw && a.pitch === b.pitch && a.distance === b.distance && same(a.eye(), b.eye()) && a.key() === b.key();
+    const exact = same(a.target, b.target) && a.yawRad === b.yawRad && a.pitchRad === b.pitchRad && a.distance === b.distance && same(a.eye(), b.eye()) && a.key() === b.key();
     const refused = !restoreRigView(b, rigViewText(freeRig())) && !restoreRigView(freeRig(), text);
     const eng = fakeEngine(a);
     const host = engineMarkHost(eng, { pick: heightPick(ground), hash: () => 'seed=7&yaw=37' });

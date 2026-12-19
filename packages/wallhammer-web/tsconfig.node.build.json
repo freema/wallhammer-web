@@ -7,5 +7,5 @@
     "declaration": true,
     "rewriteRelativeImportExtensions": true
   },
-  "include": ["src/marks-store"]
+  "include": ["src/marks-store", "src/vite"]
 }

@@ -179,7 +179,7 @@ const scenarios: Scenario[] = [
       const levelAgain = Math.abs(rollRight(b)) < 1e-3 && Math.abs(pitchUp(b)) < 1e-3;
       // A body that never sleeps comes all the way to rest: there the springs carry the whole weight, and their
       // centre is under the centre of mass of the body and its load (to the side, to the front, and high and askew).
-      const awake = new WheeledBody(flat(), { sleepSeconds: 1e9 });
+      const awake = new WheeledBody(flat(), { sleepS: 1e9 });
       awake.teleport(0, awake.restHeight, 0, 0);
       const it = intent();
       let off = 0;
@@ -282,7 +282,7 @@ const scenarios: Scenario[] = [
       a.applyImpulse(a.position[0]! + 0.9, a.position[1]! + 0.3, a.position[2]! - 0.4, J[0], J[1], J[2]);
       const after = momentum(a);
       let dp = 0;
-      for (let k = 0; k < 3; k++) dp = Math.max(dp, Math.abs(after[k]! - before[k]! - J[k]));
+      for (let k = 0; k < 3; k++) dp = Math.max(dp, Math.abs(after[k]! - before[k]! - J[k]!));
       const turned = Math.hypot(a.angularVelocity[0]!, a.angularVelocity[1]!, a.angularVelocity[2]!);
       const c = mk(10, 0, 70);
       const cw = commonCentre(c);
@@ -369,14 +369,18 @@ const scenarios: Scenario[] = [
       const h = b.stepSeconds;
       let calls = 0;
       const seen: number[] = [];
-      const steps = b.advance(3.5 / HZ, it, () => {
-        calls++;
-        seen.push(b.steps);
-        // Carries the body's weight from the next step on.
-        b.applyForce(b.position[0]!, b.position[1]!, b.position[2]!, 0, b.setup.mass * g, 0);
+      const steps = b.advance(3.5 / HZ, it, {
+        afterStep: () => {
+          calls++;
+          seen.push(b.steps);
+          // Carries the body's weight from the next step on.
+          b.applyForce(b.position[0]!, b.position[1]!, b.position[2]!, 0, b.setup.mass * g, 0);
+        },
       });
-      const none = b.advance(0.2 / HZ, it, () => {
-        calls += 100;
+      const none = b.advance(0.2 / HZ, it, {
+        afterStep: () => {
+          calls += 100;
+        },
       });
       // Step 1 falls; steps 2 and 3 are carried.
       const fell = Math.abs(b.velocity[1]! + g * h) < 1e-12;
@@ -388,7 +392,7 @@ const scenarios: Scenario[] = [
     name: 'wheeled-save-restore-with-loads',
     run() {
       const w = flat();
-      w.addBox(6, -40, 2, 1, 0.3, 0, 2);
+      w.addBox({ x: 6, z: -40, halfX: 2, halfZ: 1, yawRad: 0.3, minY: 0, maxY: 2 });
       const b = body(w, 0, 0, 0);
       b.setLoad(1, 300, 0.2, 1.1, 0.3);
       b.setLoad(5, 80, -0.4, 0.1, -0.2);
@@ -419,7 +423,7 @@ const scenarios: Scenario[] = [
       // The same old state as a part of a simulation's snapshot (`simState`): the part is as short as the state was.
       const e = new WheeledBody(w);
       e.setLoad(2, 200, 0, 1, 0);
-      e.simState('body').load(new ByteReader(v1));
+      e.simState('body', { hz: HZ }).load(new ByteReader(v1));
       const g = new WheeledBody(w);
       g.loadState(v1);
       const asPart = e.loadMass === 0 && sameBytes(e.saveState(), g.saveState());
@@ -453,7 +457,8 @@ const scenarios: Scenario[] = [
       const saved = one.g.saveState();
       const leftover = one.g.fixed.leftover;
       let touched = 0;
-      for (let i = 0; i < 140; i++) one.g.advance(frame, its, (t) => (touched += t));
+      const count = { afterStep: () => void (touched += one.g.touching) };
+      for (let i = 0; i < 140; i++) one.g.advance(frame, its, count);
       const end1 = one.g.saveState();
       const two = mk();
       two.g.loadState(saved);

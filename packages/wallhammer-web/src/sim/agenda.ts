@@ -16,7 +16,8 @@
 //   helpers below (`show`, `walkTo`, `hide`, `stayUntil`, `leave`, `arriveNext`).
 //
 // Events: agenda.appear, agenda.arrive, agenda.leave { place, activity }, agenda.done, agenda.unreachable { place }.
-// The activities are setup data: add every entity before the first tick (a snapshot holds the table, not the lists).
+// The activities are setup data: add every entity before the first tick (a snapshot holds the table, not the lists);
+// `add` after it throws.
 
 import { ByteReader, ByteWriter } from './bytes.ts';
 import { mmPerTick } from './fixed.ts';
@@ -131,8 +132,12 @@ export class Agendas implements SimState {
     this.DONE = this.states.define('done');
   }
 
-  /** Adds an entity and returns its id. */
+  /**
+   * Adds an entity and returns its id. Only before the first tick of the system: a snapshot holds the table, not the
+   * lists of activities, so an entity added later could not be restored. Throws after it.
+   */
   add(entity: AgendaEntity): number {
+    if (this.sim) throw new Error('Agendas.add: entities are setup data; add every entity before the first tick');
     if (entity.activities.length === 0) throw new Error('Agendas: an entity needs at least one activity');
     const index = this.first.length;
     this.first.push(this.aPlace.length);

@@ -8,5 +8,5 @@
     "rewriteRelativeImportExtensions": true
   },
   "include": ["src"],
-  "exclude": ["src/marks-store"]
+  "exclude": ["src/marks-store", "src/vite"]
 }

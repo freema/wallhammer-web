@@ -1,7 +1,8 @@
 // Layer 0, base: types and the smallest vector and matrix math. No browser, no GPU, no time.
 
-export { DEG, add, clamp, cross, crossInto, dot, lerp, normalize, orthoMatrix, scale, smoothstep } from './math.ts';
+export { DEG, add, clamp, cross, crossInto, distance, distanceSq, dot, length, lengthSq, lerp, normalize, orthoMatrix, scale, smoothstep, sub } from './math.ts';
 export type { OrthoFrame, RGB, Vec3 } from './math.ts';
+export type { Disposer } from './dispose.ts';
 export {
   MAT34_FLOATS,
   mat34Copy,
@@ -34,11 +35,12 @@ export type { RigDesc, RigFinish, RigInstance, RigMotion, RigPart, RigSegment, R
 export { HELD_TEXTURE_UNITS, LAYER_TEXTURE_UNITS, TEXTURE_UNITS, heldTextureUnitName, layerTextureUnit } from './texture-units.ts';
 export { Progress } from './progress.ts';
 export type { ProgressReport, ProgressStage } from './progress.ts';
-export { RAD_PER_TURN, detAcos, detAsin, detAtan, detAtan2, detCos, detCosTurns, detSin, detSinCos, detSinCosTurns, detSinTurns } from './trig.ts';
+export { RAD_PER_TURN, detAcos, detAsin, detAtan, detAtan2, detCos, detCosTurns, detSin, detSinCos, detSinCosTurns, detSinTurns, yawToward } from './trig.ts';
 export { FRAME_NONE, FrameSet, directionFromDeg, directionToDeg, quatAxisTurns, quatConj, quatFromAxes, quatIdentity, quatMul, quatNormalize, quatRotate, relativeMatrix, relativePoints, tangentPose } from './frames.ts';
 export type { FrameBearing, FramePose, FrameState, Quat } from './frames.ts';
 export { radialHeight, radialUpAt, toFramePlane, upFrame } from './up.ts';
 export type { RadialUp, UpFrame } from './up.ts';
 export { SurfaceChart } from './chart.ts';
+export { ENGINE_VERSION } from './version.ts';
 export { MARK_CATEGORIES, MARK_STATUSES, lastAfterPicture, lastLog, statusOf } from './marks.ts';
 export type { Mark, MarkCategory, MarkDraft, MarkLogEntry, MarkPatch, MarkStatus, MarkView, PickHit } from './marks.ts';

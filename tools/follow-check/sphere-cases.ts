@@ -27,8 +27,8 @@ function setup(R: number, radiusAt: RadiusAt): { w: ChartWalker; view: ChartFoll
   const w = new ChartWalker({ radiusM: R, radiusAt }, START);
   w.teleportDirection(START, 0, FACING);
   const rig = new FollowRig(
-    { followLag: 0.15, boomReturn: 0.3, pivotHeight: 1.5, minDistance: 0, maxDistance: 12 },
-    { clearance: (ox, oy, oz, dx, dy, dz, max) => w.world.clearance(ox, oy, oz, dx, dy, dz, max, 0.25) },
+    { followLagS: 0.15, boomReturnS: 0.3, pivotHeightM: 1.5, minDistanceM: 0, maxDistanceM: 12 },
+    { clearance: w.boomClearance(0.25) },
   );
   rig.width = 1280;
   rig.height = 720;
@@ -64,7 +64,7 @@ export function runSphereFollowChecks(): FollowCase[] {
   // 1. Across recharts the world eye and the view direction move on as between other frames (within a hair).
   for (const R of [2000, 100_000]) {
     const bumps: RadiusAt = (x, y, z) => R + 2 * (Math.sin((x * R) / 97) * Math.cos((z * R) / 131) + 0.6 * Math.sin((y * R) / 71 + 1.3));
-    const { w, view, frame } = setup(R, bumps);
+    const { view, frame } = setup(R, bumps);
     const dt = 1 / 60;
     let lastEye: V3 | null = null;
     let lastF: V3 | null = null;

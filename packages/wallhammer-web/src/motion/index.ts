@@ -16,12 +16,12 @@ export { MotionGraph, MotionGraphDef, compileMotionGraph, speedWeights } from '.
 export type { MotionCondition, MotionEase, MotionEventKind, MotionGraphDesc, MotionLayerDesc, MotionSource, MotionStateDesc, MotionTransitionDesc } from './graph.ts';
 export { fitToGround, reachTwoBone } from './reach.ts';
 export type { GroundFitOptions, TwoBoneChain } from './reach.ts';
-export { WeightFade } from './fade.ts';
+export { WEIGHT_FADE_STATE_BYTES, WeightFade } from './fade.ts';
 export { stepDampedWeight } from './damped-weight.ts';
 export type { DampedWeight } from './damped-weight.ts';
-export { TwoBoneReach } from './reach-target.ts';
+export { TWO_BONE_REACH_STATE_BYTES, TwoBoneReach } from './reach-target.ts';
 export type { TwoBoneReachOptions } from './reach-target.ts';
-export { ChainAim, aimAngles, aimChain } from './aim.ts';
+export { CHAIN_AIM_STATE_BYTES, ChainAim, aimAngles, aimChain } from './aim.ts';
 export type { AimAngles, AimChain } from './aim.ts';
 export { ChainLag } from './chain-lag.ts';
 export type { ChainLagOptions, LagChain } from './chain-lag.ts';

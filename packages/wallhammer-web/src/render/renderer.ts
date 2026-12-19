@@ -17,6 +17,7 @@
 // light or the scene changes. Beyond their reach the lookup falls back to a term baked by the material or to the
 // scene's light horizon texture (`shadowHorizon`). The lookup lives in the program header (shadow-glsl.ts).
 
+import type { Disposer } from '../base/dispose.ts';
 import { cross, dot, normalize, orthoMatrix } from '../base/math.ts';
 import type { OrthoFrame, RGB, Vec3 } from '../base/math.ts';
 import { depthViewProj, newCornerRays, newOrthoFrame } from '../base/view.ts';
@@ -36,6 +37,8 @@ import type { AreaRect, ShadowArea } from './shadow-areas.ts';
 import { BloomPass } from './bloom.ts';
 import type { BloomOptions } from './bloom-plan.ts';
 import { EMISSION_GLSL, EMISSION_OFF_GLSL } from './bloom-glsl.ts';
+import { checkInclude, expandIncludes } from './includes.ts';
+import type { IncludeEntry, IncludeOptions } from './includes.ts';
 
 export type { InstanceBounds, PassName };
 
@@ -87,6 +90,13 @@ export interface Layer {
    * interrupted for it. Programs used here see the Frame block of this frame.
    */
   prepare?(device: Device, view: View): void;
+  /**
+   * Optional. Frees the layer's GPU resources (meshes, textures, targets); the layer draws nothing afterwards. The
+   * renderer never calls it, and `Engine.dispose` calls it only for the layers the engine made itself (sky,
+   * atmosphere, cloud shadows, cloud volume, precipitation): a layer you add stays yours to dispose, after taking it
+   * out of the renderer.
+   */
+  dispose?(): void;
 }
 
 /**
@@ -118,15 +128,21 @@ export interface RenderProbe {
  */
 export type ShadowMode = 'single' | 'snapped' | 'cascades';
 
-/** Settings of the shadow modes other than `'single'`. */
+/** The shadow map's settings (`RendererOptions.shadows`). `softnessM`, `distanceM`, `penumbraTexels`, `minMapPx` and `polygonOffset` can change while running (`Renderer.setShadows`); the rest is fixed when the renderer is made. */
 export interface ShadowOptions {
-  /** Default `'single'`: the renderer behaves exactly as without this object. */
+  /** Layout of the map. Default `'single'`. */
   mode?: ShadowMode;
+  /** Penumbra width in metres. Limited by the shadow map resolution. Default 0.9. */
+  softnessM?: number;
+  /** Edge of the shadow map texture in pixels. Default 4096. */
+  mapSizePx?: number;
+  /** Perspective views only: how far from the eye shadows reach, in metres. Default Infinity: the whole scene. */
+  distanceM?: number;
   /**
    * How far from the focus (the centre of the view; the eye in `'cascades'` with a perspective view) the maps reach,
    * metres. `'snapped'`: the largest reach the map grows to when the view zooms out, default 2048 (never less than
    * the reach of the finest map, which the softness and the map size give). `'cascades'`: the reach of the last
-   * map, default `shadowDistanceM` when that is set, else 4000.
+   * map, default `distanceM` when that is set, else 4000.
    */
   reachM?: number;
   /** `'cascades'`: number of maps, 2–4. Default 4. They share the shadow map, each a quarter of it. */
@@ -146,7 +162,7 @@ export interface ShadowOptions {
    * in steps of 64 m), when the light direction (in steps of 1e-4) or `shadowKeyExtra` change, on
    * `invalidateShadows` and when a static layer's culled sets are out of date. A moving render origin only moves its
    * matrices. Texels stay where they are on the world, so a kept map does not swim. When the map is at its full size
-   * (`shadowMapSize`) its texels are larger than those of a map fitted to the view: about 1.3 times right after a fit,
+   * (`mapSizePx`) its texels are larger than those of a map fitted to the view: about 1.3 times right after a fit,
    * up to about 1.7 times before the next.
    *
    * What a layer chooses by the eye's distance in the shadow pass (levels of detail, tiers) is chosen when its part
@@ -154,7 +170,20 @@ export interface ShadowOptions {
    * names the places where it does (`StreamedWorld` does so for its instances and its blend between levels).
    */
   reuse?: boolean;
+  /** The penumbra covers at least this many shadow map texels: fewer gives stair-steps, more wastes resolution. Default 4.5. Sizes the map in `'single'` and `'snapped'`; no effect in `'cascades'`, whose texels follow from the reaches. */
+  penumbraTexels?: number;
+  /** The smallest part of the map a fit uses, a whole number of pixels along its edge, never more than `mapSizePx` (mode `'single'` only). Default 512. */
+  minMapPx?: number;
+  /** Depth offset of the shadow pass, `[factor, units]` scaled by the surface slope, so a surface does not shadow itself. Default `[2, 4]`. */
+  polygonOffset?: readonly [number, number];
 }
+
+/** The part of `ShadowOptions` that `Renderer.setShadows` changes while running. */
+export type ShadowSettings = Pick<ShadowOptions, 'softnessM' | 'distanceM' | 'penumbraTexels' | 'minMapPx' | 'polygonOffset'>;
+
+/** `Renderer.shadows`: every shadow setting in effect. */
+export type ShadowState = Readonly<Required<Omit<ShadowOptions, 'reachM' | 'cascades' | 'firstReachM'>>> & { readonly reachM?: number; readonly cascades?: number; readonly firstReachM?: number };
+
 
 /**
  * The light horizon of the scene, the far term of the shadow modes `'snapped'` and `'cascades'`: a texture over a
@@ -178,13 +207,7 @@ export interface ShadowHorizon {
 }
 
 export interface RendererOptions {
-  /** Penumbra width in metres. Limited by the shadow map resolution. */
-  shadowSoftnessM?: number;
-  /** Shadow map edge in pixels. */
-  shadowMapSize?: number;
-  /** Perspective views only: how far from the eye shadows reach, in metres. Default: the whole scene. */
-  shadowDistanceM?: number;
-  /** Layout of the shadow map (`ShadowOptions`). Default: the single fitted map, unchanged. */
+  /** The shadow map: its layout, size, softness and reach (`ShadowOptions`). Default: one fitted map of 4096 px. */
   shadows?: ShadowOptions;
   /** Colour table for the Palette block (vec4 rows). */
   palette: Float32Array;
@@ -312,13 +335,12 @@ export class Material {
   }
 }
 
-/** The penumbra should cover at least this many shadow map texels. Fewer gives stair-steps, more wastes resolution. */
-const PENUMBRA_TEXELS = 4.5;
-const SHADOW_MIN_PX = 512;
 /** Step by which the shadow map viewport size changes. Keeps the texel size constant when panning. */
 const SHADOW_SIZE_STEP_M = 16;
-/** Depth offset of the shadow pass, scaled by the surface slope, so a surface does not shadow itself. */
+/** Default depth offset of the shadow pass (`ShadowOptions.polygonOffset`). */
 const SHADOW_OFFSET: readonly [number, number] = Object.freeze([2.0, 4.0] as const);
+/** `ShadowOptions` that `Renderer.setShadows` refuses: fixed when the renderer is made. */
+const SHADOW_BUILD_KEYS: readonly (keyof ShadowOptions)[] = ['mode', 'mapSizePx', 'reachM', 'cascades', 'firstReachM', 'reuse'];
 
 /** Shadow areas: share of an area's reach over which it blends into the next area, and the last one into the far term. */
 const AREA_BLEND = 0.15;
@@ -424,29 +446,70 @@ const BASE_STATE: Readonly<Required<DrawState>> = Object.freeze({
   alphaToCoverage: false,
   polygonOffset: null,
 });
-const SHADOW_STATE: Readonly<Required<DrawState>> = Object.freeze({ ...BASE_STATE, polygonOffset: SHADOW_OFFSET });
+/** The shadow modes there are (`ShadowMode`). */
+const SHADOW_MODES: readonly ShadowMode[] = ['single', 'snapped', 'cascades'];
 
 /**
- * The draw state the renderer sets before every layer of `pass` (the shadow pass adds its polygon offset). A layer that
- * draws several materials sets it again, under each material's own state, so that no material inherits what the one
- * before it changed (`StreamedWorld` does). The object and its polygon offset are frozen: copy before changing.
+ * Checks shadow settings, for the constructor and `Renderer.setShadows` alike; throws a `RangeError` naming the first
+ * bad field and changes nothing. Every value is checked by its type first (a number or a flag written as a string is
+ * refused, as is null): `mode` is one of the modes, `reuse` a boolean, lengths, `penumbraTexels` and the reaches are
+ * positive numbers (`distanceM` may be Infinity), `mapSizePx` and `minMapPx` positive integers, `cascades` a finite
+ * number, `polygonOffset` two finite numbers.
  */
-export function passDrawState(pass: PassName): Readonly<Required<DrawState>> {
-  return pass === 'shadow' ? SHADOW_STATE : BASE_STATE;
+function checkShadowOptions(o: ShadowOptions, who: string): void {
+  const bad = (name: string, v: unknown, want: string): never => {
+    throw new RangeError(`${who}: shadows.${name} must be ${want}, got ${typeof v === 'string' ? `'${v}'` : String(v)}`);
+  };
+  const num = (v: unknown): v is number => typeof v === 'number';
+  const mode: unknown = o.mode;
+  if (mode !== undefined && !SHADOW_MODES.includes(mode as ShadowMode)) bad('mode', mode, SHADOW_MODES.map(m => `'${m}'`).join(', ').replace(/, ([^,]*)$/, ' or $1'));
+  const reuse: unknown = o.reuse;
+  if (reuse !== undefined && typeof reuse !== 'boolean') bad('reuse', reuse, 'true or false');
+  for (const name of ['softnessM', 'penumbraTexels', 'reachM', 'firstReachM'] as const) {
+    const v: unknown = o[name];
+    if (v !== undefined && !(num(v) && v > 0 && Number.isFinite(v))) bad(name, v, 'a positive finite number');
+  }
+  const distanceM: unknown = o.distanceM;
+  if (distanceM !== undefined && !(num(distanceM) && distanceM > 0)) bad('distanceM', distanceM, 'a positive number (Infinity: the whole scene)');
+  for (const name of ['mapSizePx', 'minMapPx'] as const) {
+    const v: unknown = o[name];
+    if (v !== undefined && !(Number.isInteger(v) && (v as number) > 0)) bad(name, v, 'a positive integer');
+  }
+  const cascades: unknown = o.cascades;
+  if (cascades !== undefined && !Number.isFinite(cascades)) bad('cascades', cascades, 'a finite number');
+  const p = o.polygonOffset as readonly unknown[] | undefined;
+  if (p !== undefined && !(Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))) bad('polygonOffset', p, 'two finite numbers [factor, units]');
+}
+
+const shadowDrawState = (offset: readonly [number, number]): Readonly<Required<DrawState>> => Object.freeze({ ...BASE_STATE, polygonOffset: Object.freeze([offset[0], offset[1]] as const) });
+
+/** Options of `Renderer.onBeforeFrame`. */
+export interface BeforeFrameOptions {
+  /** Run before every hook added so far (the environment link's among them), not after them. Default false. */
+  early?: boolean;
 }
 
 export class Renderer {
   readonly device: Device;
   readonly layers: Layer[] = [];
-  /** Called at the start of every frame, before anything is read from the renderer's fields. */
-  readonly beforeFrame: ((view: View) => void)[] = [];
-  /** Extent of the scene; `null` draws only the background. */
-  bounds: SceneBounds | null = null;
+  /** The hooks of `onBeforeFrame`, in the order they run. */
+  private readonly frameHooks: ((view: View) => void)[] = [];
+  /** The index of the hook running now while the hooks run, else -1 (a hook added or removed meanwhile keeps the walk right). */
+  private hookAt = -1;
+  private sceneBounds: SceneBounds | null = null;
+  /** Whether `bounds` was ever set (a streamed world sets it, null too, before its first cell). */
+  private boundsGiven = false;
+  private boundsWarned = false;
   /**
    * World position of the render-space origin, for a world drawn relative to a moving origin (double precision, CPU
    * only). Shadow map texels snap to the world grid instead of the render-space grid, so a rebase does not shift them.
    */
   worldOrigin: Vec3 = [0, 0, 0];
+  /**
+   * The colour the frame is cleared to. An engine's environment link (`EnvironmentLink`) writes it at the start of
+   * every frame from its daylight background (`Engine.setBackground`) darkened by the environment: with an engine set
+   * that one, not this field.
+   */
   background: RGB = [0, 0, 0];
   /** Unit direction toward the main directional light. */
   lightDirection: Vec3 = [0, 1, 0];
@@ -456,8 +519,15 @@ export class Renderer {
   mode: 'color' | 'data' = 'color';
   /** Contents of the owner's slots in the Frame block, uploaded every frame. */
   readonly frameSlots: { afterLight: Float32Array; afterView: Float32Array };
-  /** Shader includes by name (`#include <name>` on a line of its own). `header` and `noise` are built in. */
-  readonly includes = new Map<string, string>();
+  /**
+   * The texts of the shader includes by name (`#include <name>` on a line of its own). Read only: register with
+   * `defineInclude`. `header`, `noise` and `emission` are built in.
+   */
+  get includes(): ReadonlyMap<string, string> {
+    return this.includeTexts;
+  }
+  private readonly includeTexts = new Map<string, string>();
+  private readonly includeEntries = new Map<string, IncludeEntry>();
   lastStats: FrameStats = { triangles: 0, drawCalls: 0, shadowTriangles: 0, shadowDrawCalls: 0, dynamicShadowTriangles: 0, dynamicShadowDrawCalls: 0, cpuMs: 0, shadowMapPx: 0, instancesVisible: 0, shadowUpdates: 0, shadowTexels: 0 };
   /** The depth mode of the main passes in effect (after the fallback from `'reversed'` to `'logarithmic'`). */
   readonly depthMode: DepthMode;
@@ -475,6 +545,10 @@ export class Renderer {
   private shadowSoftnessM: number;
   private shadowMapSize: number;
   private shadowDistanceM: number;
+  private penumbraTexels: number;
+  private shadowMinPx: number;
+  /** The shadow pass's base state, with `ShadowOptions.polygonOffset`. */
+  private shadowState: Readonly<Required<DrawState>>;
   private readonly frameBlock: UniformBlock;
   private readonly frameData: Float32Array;
   private readonly shadowTarget: DepthTarget;
@@ -534,9 +608,14 @@ export class Renderer {
 
   constructor(device: Device, options: RendererOptions) {
     this.device = device;
-    this.shadowSoftnessM = options.shadowSoftnessM ?? 0.9;
-    this.shadowMapSize = options.shadowMapSize ?? 4096;
-    this.shadowDistanceM = options.shadowDistanceM ?? Infinity;
+    const shadows = options.shadows ?? {};
+    checkShadowOptions(shadows, 'Renderer');
+    this.shadowSoftnessM = shadows.softnessM ?? 0.9;
+    this.shadowMapSize = shadows.mapSizePx ?? 4096;
+    this.shadowDistanceM = shadows.distanceM ?? Infinity;
+    this.penumbraTexels = shadows.penumbraTexels ?? 4.5;
+    this.shadowMinPx = shadows.minMapPx ?? 512;
+    this.shadowState = shadowDrawState(shadows.polygonOffset ?? SHADOW_OFFSET);
     this.depthMode = options.depth !== undefined ? device.setDepthMode(options.depth) : device.depthMode;
     if (options.samples !== undefined) device.setMainSamples(options.samples);
     if (options.readableDepth) device.setReadableDepth(true);
@@ -550,8 +629,8 @@ export class Renderer {
     this.depthNearM = options.depthNearM ?? 0.1;
     this.heldUnits = options.heldUnits ?? 'restore';
     const slots = options.frameSlots ?? { afterLight: 0, afterView: 0, glsl: { afterLight: '', afterView: '' } };
-    this.shadowMode = options.shadows?.mode ?? 'single';
-    this.shadowReuse = options.shadows?.reuse ?? false;
+    this.shadowMode = shadows.mode ?? 'single';
+    this.shadowReuse = shadows.reuse ?? false;
     if (this.shadowReuse && this.shadowMode === 'single') this.kept = newKeptSingle();
     // Local up: with `radialUp` one more member closes the Frame block; without it the header text is unchanged.
     this.radialUp = options.radialUp ?? null;
@@ -559,11 +638,11 @@ export class Renderer {
     const upMember = this.radialUp ? LOCAL_UP_MEMBER : '';
     const upFloats = this.radialUp ? LOCAL_UP_FLOATS : 0;
     if (this.shadowMode === 'single') {
-      this.includes.set('header', shaderHeader(slots.glsl, this.depthMode, this.radialUp ? { defines: upDefines, frameTail: upMember } : {}) + LOCAL_UP_GLSL + PIXEL_SIZE_GLSL);
+      this.defineInclude('header', shaderHeader(slots.glsl, this.depthMode, this.radialUp ? { defines: upDefines, frameTail: upMember } : {}) + LOCAL_UP_GLSL + PIXEL_SIZE_GLSL);
       this.frameData = new Float32Array(frameBlockFloats(slots) + upFloats);
     } else {
       // One area fills the map and is addressed around its edges; several share it in a 2 × 2 grid of parts.
-      const o = options.shadows ?? {};
+      const o = shadows;
       const count = this.shadowMode === 'snapped' ? 1 : Math.max(2, Math.min(SHADOW_AREAS_MAX, Math.round(o.cascades ?? SHADOW_AREAS_MAX)));
       const px = Math.max(AREA_BLOCKS, Math.floor(this.shadowMapSize / (count === 1 ? 1 : 2) / AREA_BLOCKS) * AREA_BLOCKS);
       this.shadowMapSize = count === 1 ? px : px * 2;
@@ -582,13 +661,13 @@ export class Renderer {
         noHorizon: device.pixelTexture([0, 0, 0, 0]),
       };
       const header = shaderHeader(slots.glsl, this.depthMode, { defines: `#define WH_SHADOW_AREAS ${count}\n` + upDefines, frameTail: shadowAreaMembers(count) + upMember });
-      this.includes.set('header', header + LOCAL_UP_GLSL + PIXEL_SIZE_GLSL + SHADOW_AREAS_GLSL);
+      this.defineInclude('header', header + LOCAL_UP_GLSL + PIXEL_SIZE_GLSL + SHADOW_AREAS_GLSL);
       this.frameData = new Float32Array(frameBlockFloats(slots) + shadowAreaFloats(count) + upFloats);
       device.fixSampler('u_shadowHorizonMap', SHADOW_HORIZON_UNIT);
     }
-    this.includes.set('noise', NOISE);
+    this.defineInclude('noise', NOISE);
     // Light past white: something only with bloom on a half-float target; a material that adds it changes nothing else.
-    this.includes.set('emission', this.bloom?.halfFloat ? EMISSION_GLSL : EMISSION_OFF_GLSL);
+    this.defineInclude('emission', this.bloom?.halfFloat ? EMISSION_GLSL : EMISSION_OFF_GLSL);
     this.frameSlots = { afterLight: new Float32Array(slots.afterLight * 4), afterView: new Float32Array(slots.afterView * 4) };
     this.frameBlock = device.uniformBlock(UBO_BINDING.Frame, this.frameData, true);
     device.uniformBlock(UBO_BINDING.Palette, options.palette, false);
@@ -633,8 +712,22 @@ export class Renderer {
   }
 
   /**
-   * Replaces include lines with the registered snippets. `into` says where the program draws: `'main'` (default) for
-   * the main target, `'other'` for a depth target (the shadow pass) or a bake.
+   * Registers the shader include `name` (replacing one of that name): `#include <name>` on a line of its own then
+   * stands for `glsl`. `needs` names the includes it calls into; a source that includes it gets them written before
+   * it where it has not included them yet. Register an include before compiling a material that uses it.
+   */
+  defineInclude(name: string, glsl: string, options: IncludeOptions = {}): void {
+    const needs = [...(options.needs ?? [])];
+    checkInclude(name, needs);
+    this.includeTexts.set(name, glsl);
+    this.includeEntries.set(name, { glsl, needs });
+  }
+
+  /**
+   * Replaces include lines with the registered snippets: every include once, each after the includes it needs
+   * (`defineInclude`). `into` says where the program draws: `'main'` (default) for the main target, `'other'` for a
+   * depth target (the shadow pass) or a bake. The device keeps where each line came from (`noteSourceOrigins`), so
+   * the faults of a program made from the result name the include of a line.
    *
    * In the logarithmic depth mode a fragment shader of the main target that starts from `<header>` is also wrapped
    * (`LOG_DEPTH_PRELUDE`, `LOG_DEPTH_EPILOGUE`), so that it writes its depth itself. A source that never mentions
@@ -642,17 +735,17 @@ export class Renderer {
    * is left alone and keeps the depth of the pipeline: use it only for draws without the depth test.
    */
   resolve(src: string, into: 'main' | 'other' = 'main'): string {
-    const expand = (afterHeader: string): string =>
-      src.replace(/^#include <([\w-]+)>\n/gm, (_, name: string) => {
-        const text = this.includes.get(name);
-        if (text === undefined) throw new Error(`Unknown shader include <${name}>`);
-        return name === 'header' ? text + afterHeader : text;
-      });
-    const plain = expand('');
-    if (this.depthMode !== 'logarithmic' || into !== 'main') return plain;
-    // Only a fragment shader that starts from the header is wrapped (the wrapper reads the Frame block).
-    if (/\bgl_Position\b/.test(plain) || !/^#include <header>\n/m.test(src)) return plain;
-    return expand(LOG_DEPTH_PRELUDE) + LOG_DEPTH_EPILOGUE;
+    const find = (name: string): IncludeEntry | undefined => this.includeEntries.get(name);
+    let out = expandIncludes(src, find);
+    // Only a fragment shader of the main target that starts from the header is wrapped (the wrapper reads the Frame block).
+    if (this.depthMode === 'logarithmic' && into === 'main' && !/\bgl_Position\b/.test(out.text) && /^#include <header>\n/m.test(src)) {
+      const wrapped = expandIncludes(src, find, LOG_DEPTH_PRELUDE);
+      // The epilogue starts with a newline: its text begins on the line after the source's last.
+      const lines = wrapped.text.split('\n').length;
+      out = { text: wrapped.text + LOG_DEPTH_EPILOGUE, stretches: [...wrapped.stretches, { at: lines + 1, include: 'header', line: 1 }] };
+    }
+    this.device.noteSourceOrigins(out.text, out.stretches);
+    return out.text;
   }
 
   /** Compiles a material description. */
@@ -676,6 +769,49 @@ export class Renderer {
   /** Runs a texture bake on the graphics card and returns its targets. */
   bake(desc: BakeDesc): Texture[] {
     return this.device.bake(desc.name, this.resolve(desc.fs, 'other'), desc.width, desc.height, desc.inputs, desc.uniforms ?? {}, desc.targets);
+  }
+
+  /**
+   * Extent of the scene, which the shadow map is fitted to; `null` (the default) draws only the background. Set it
+   * once for a fixed scene (`EngineOptions.bounds`); a streamed world sets it every frame. The first frame drawn with
+   * layers while it was never set warns once in the console.
+   */
+  get bounds(): SceneBounds | null {
+    return this.sceneBounds;
+  }
+  set bounds(b: SceneBounds | null) {
+    this.sceneBounds = b;
+    this.boundsGiven = true;
+  }
+
+  /**
+   * Runs `fn(view)` at the start of every frame, before anything is read from the renderer's fields: the place to hand
+   * the frame's view to what the frame reads (a render origin, a streaming step, an upload). Hooks run in the order
+   * they were added; `early` puts `fn` before every hook added so far (an engine's environment link and its sky,
+   * atmosphere and cloud-shadow hooks among them), so it runs before the environment is computed for the frame. A
+   * hook added while the hooks run runs in the same frame when it goes last, from the next frame when early. Returns
+   * the function that removes it (at once; removing a hook while the hooks run skips no other).
+   */
+  onBeforeFrame(fn: (view: View) => void, options: BeforeFrameOptions = {}): Disposer {
+    const hooks = this.frameHooks;
+    if (options.early) {
+      hooks.unshift(fn);
+      if (this.hookAt >= 0) this.hookAt++;
+    } else hooks.push(fn);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const i = hooks.indexOf(fn);
+      if (i < 0) return;
+      hooks.splice(i, 1);
+      if (i <= this.hookAt) this.hookAt--;
+    };
+  }
+
+  /** Removes every hook of `onBeforeFrame` (`Engine.dispose` calls it). */
+  removeFrameHooks(): void {
+    this.frameHooks.length = 0;
   }
 
   add(layer: Layer): void {
@@ -715,22 +851,58 @@ export class Renderer {
   }
 
   /**
-   * Changes the penumbra width (`shadowSoftnessM`) and, in mode `'single'`, how far from the eye shadows reach
-   * (`shadowDistanceM`; Infinity: the whole scene) while running, and draws the shadows again. A short reach with a
-   * small softness gives sharp shadows of small things near the eye (a figure seen from close by); setting the values
-   * back restores the look. In the modes with areas the reach stays as built (`ShadowOptions.reachM`).
+   * Changes shadow settings while running and draws the shadows again: the penumbra width (`softnessM`), in mode
+   * `'single'` how far from the eye shadows reach (`distanceM`; Infinity: the whole scene), and `penumbraTexels`,
+   * `minMapPx`, `polygonOffset`. A short reach with a small softness gives sharp shadows of small things near the eye
+   * (a figure seen from close by); `shadows` read before the change puts the look back. In the modes with areas the
+   * reach stays as built (`ShadowOptions.reachM`). Throws on a new value for a setting fixed at construction (`mode`,
+   * `mapSizePx`, `reachM`, `cascades`, `firstReachM`, `reuse`; their present values, as `shadows` returns them, pass) and,
+   * with a `RangeError`, on a value the constructor refuses too (a length that is not positive, a `minMapPx` that is
+   * not a positive integer, a `polygonOffset` that is not two finite numbers). A call that throws changes nothing.
+   *
+   * Every call redraws the whole map and moves its texels, so change the fit in held steps (on entering a mode, at a
+   * few thresholds of the view's distance), not every frame: a fit that follows the view continuously makes the
+   * shadow edges swim.
    */
-  setShadowFit(o: { softnessM?: number; distanceM?: number }): void {
-    if (o.softnessM !== undefined && o.softnessM > 0) this.shadowSoftnessM = o.softnessM;
-    if (o.distanceM !== undefined && o.distanceM > 0) this.shadowDistanceM = o.distanceM;
+  setShadows(o: ShadowSettings | ShadowState): void {
+    // Everything is checked before anything is stored: a refused call leaves the renderer as it was. The values
+    // first, so a value that is not valid is a RangeError also in a field that is fixed.
+    checkShadowOptions(o, 'Renderer.setShadows');
+    const now = this.shadows;
+    for (const key of SHADOW_BUILD_KEYS) if ((o as ShadowOptions)[key] !== undefined && (o as ShadowOptions)[key] !== now[key]) throw new Error(`Renderer.setShadows: '${key}' is fixed when the renderer is made (RendererOptions.shadows)`);
+    if (o.softnessM !== undefined) this.shadowSoftnessM = o.softnessM;
+    if (o.distanceM !== undefined) this.shadowDistanceM = o.distanceM;
+    if (o.penumbraTexels !== undefined) this.penumbraTexels = o.penumbraTexels;
+    if (o.minMapPx !== undefined) this.shadowMinPx = o.minMapPx;
+    if (o.polygonOffset !== undefined && o.polygonOffset !== this.shadowState.polygonOffset) this.shadowState = shadowDrawState(o.polygonOffset);
     this.invalidateShadows();
   }
 
-  /** The penumbra width and the reach of shadows now, metres (`setShadowFit`). */
-  get shadowFit(): { softnessM: number; distanceM: number } {
-    return { softnessM: this.shadowSoftnessM, distanceM: this.shadowDistanceM };
+  /** The shadow settings in effect (`RendererOptions.shadows`, `setShadows`); `reachM`, `cascades` and `firstReachM` only in the modes with areas. */
+  get shadows(): ShadowState {
+    const st = this.areaState;
+    return {
+      mode: this.shadowMode,
+      softnessM: this.shadowSoftnessM,
+      mapSizePx: this.shadowMapSize,
+      distanceM: this.shadowDistanceM,
+      reuse: this.shadowReuse,
+      penumbraTexels: this.penumbraTexels,
+      minMapPx: this.shadowMinPx,
+      polygonOffset: this.shadowState.polygonOffset as readonly [number, number],
+      ...(st ? { reachM: st.reachM, cascades: st.areas.length, firstReachM: st.firstReachM } : {}),
+    };
   }
 
+  /**
+   * The draw state this renderer sets before every layer of `pass` (the shadow pass adds `ShadowOptions.polygonOffset`).
+   * A layer that draws several materials sets it again, under each material's own state, so that no material inherits
+   * what the one before it changed (`StreamedWorld` does). The object and its polygon offset are frozen: copy before
+   * changing.
+   */
+  passDrawState(pass: PassName): Readonly<Required<DrawState>> {
+    return pass === 'shadow' ? this.shadowState : BASE_STATE;
+  }
   /**
    * Fits the light's orthographic projection to what the view sees: the projection of the visible volume (corner rays cut by
    * the bottom and top of the scene) onto the plane perpendicular to the light, clipped by the scene extent and snapped
@@ -790,8 +962,8 @@ export class Renderer {
     const span = Math.max(maxX - minX, maxY - minY, SHADOW_SIZE_STEP_M);
     const size = Math.ceil(span / SHADOW_SIZE_STEP_M) * SHADOW_SIZE_STEP_M + SHADOW_SIZE_STEP_M;
     // Resolution: the penumbra should come out at a fixed number of texels, more is not needed.
-    const wanted = Math.ceil(size / (this.shadowSoftnessM / PENUMBRA_TEXELS));
-    this.shadowPx = Math.max(SHADOW_MIN_PX, Math.min(this.shadowMapSize, wanted));
+    const wanted = Math.ceil(size / (this.shadowSoftnessM / this.penumbraTexels));
+    this.shadowPx = Math.min(this.shadowMapSize, Math.max(this.shadowMinPx, wanted));
     const texel = size / this.shadowPx;
     this.shadowTexelM = texel;
     const wo = this.worldOrigin;
@@ -889,7 +1061,7 @@ export class Renderer {
     const blocks: number[] = [];
     if (st.mode === 'snapped') {
       // The finest map has the texel the softness asks for; from there the map grows with the view.
-      const base = (st.px * (this.shadowSoftnessM / PENUMBRA_TEXELS)) / AREA_BLOCKS;
+      const base = (st.px * (this.shadowSoftnessM / this.penumbraTexels)) / AREA_BLOCKS;
       const top = Math.max(0, Math.floor(2 * Math.log2(st.reachM / (base * AREA_REACH_BLOCKS))));
       const halfSpan = Math.max(fp.maxX - fp.minX, fp.maxY - fp.minY) / 2;
       const shown = 1 - AREA_BLEND_LAST;
@@ -1012,7 +1184,7 @@ export class Renderer {
     const fresh = whole;
     if (whole) {
       const size = keptSize(step);
-      const px = Math.max(SHADOW_MIN_PX, Math.min(this.shadowMapSize, Math.ceil(size / (this.shadowSoftnessM / PENUMBRA_TEXELS))));
+      const px = Math.min(this.shadowMapSize, Math.max(this.shadowMinPx, Math.ceil(size / (this.shadowSoftnessM / this.penumbraTexels))));
       const texel = size / px;
       k.valid = true;
       k.lightKey = lightKey;
@@ -1160,7 +1332,7 @@ export class Renderer {
    */
   private drawPass(pass: PassName, view: View, stats: { tris: number; calls: number }, casters: 'all' | 'static' | 'dynamic' = 'all'): void {
     const device = this.device;
-    const base = pass === 'shadow' ? SHADOW_STATE : BASE_STATE;
+    const base = this.passDrawState(pass);
     const ctx = this.ctx;
     ctx.pass = pass;
     ctx.view = view;
@@ -1239,12 +1411,21 @@ export class Renderer {
     const t0 = performance.now();
     // Every hold is the frame's own: the holders hold their units again in this frame.
     device.releaseHeld();
-    for (const hook of this.beforeFrame) hook(view);
-    const bounds = this.bounds;
+    const hooks = this.frameHooks;
+    try {
+      for (this.hookAt = 0; this.hookAt < hooks.length; this.hookAt++) hooks[this.hookAt]!(view);
+    } finally {
+      this.hookAt = -1;
+    }
+    const bounds = this.sceneBounds;
     const bg = this.background;
     // Code outside the device (texture bakes) may have changed the context state since the last frame.
     device.setState(BASE_STATE, true);
     if (!bounds) {
+      if (!this.boundsGiven && !this.boundsWarned && this.layers.length > 0) {
+        this.boundsWarned = true;
+        console.warn('Renderer: the scene bounds were never set, so the frame shows only the background; set renderer.bounds (or createEngine({ bounds }))');
+      }
       device.target(null);
       device.viewport(0, 0, view.width, view.height);
       device.clear(bg, true);
@@ -1496,14 +1677,14 @@ export class Renderer {
 
   /**
    * Renders n frames and waits for the graphics. Returns the average time of one frame in ms including the graphics work.
-   * `beforeFrame` is called before each frame, typically advances the clocks by a fixed step so that animation is measured.
+   * `step` is called before each frame, typically advances the clocks by a fixed step so that animation is measured.
    */
-  benchmark(view: View, n: number, beforeFrame?: (index: number) => void): number {
+  benchmark(view: View, n: number, step?: (index: number) => void): number {
     this.render(view);
     this.device.finish();
     const t0 = performance.now();
     for (let i = 0; i < n; i++) {
-      beforeFrame?.(i);
+      step?.(i);
       this.render(view);
       this.device.flush();
     }

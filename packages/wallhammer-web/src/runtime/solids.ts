@@ -3,6 +3,7 @@
 // parent stays resident under its children), so one level is chosen: the coarsest level whose cells hold every object
 // that should be solid near the viewer. Its cells are resident wherever that level or a finer one is drawn.
 
+import type { Disposer } from '../base/dispose.ts';
 import type { SolidIndex } from '../world/index.ts';
 import type { StreamedWorld } from './streaming.ts';
 
@@ -17,7 +18,7 @@ export interface StreamSolidsOptions {
  * links and the world's own `onResident` / `onReleased` coexist. Returns the function that ends the link (it leaves the
  * index as it is; `index.clear()` empties it).
  */
-export function streamSolids(world: StreamedWorld, index: SolidIndex, options: StreamSolidsOptions): () => void {
+export function streamSolids(world: StreamedWorld, index: SolidIndex, options: StreamSolidsOptions): Disposer {
   const level = options.level;
   world.forEachResident((cell, content) => {
     if (cell.level === level) index.addCell(content);

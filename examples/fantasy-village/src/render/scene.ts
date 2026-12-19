@@ -202,7 +202,7 @@ export class VillageScene {
 
     // Per rendered frame, after the environment of the frame is computed (the link's hook was added before this one):
     // the gains of lights and particles from the glow of this very frame, and the lights for the eye of the view.
-    renderer.beforeFrame.push((view) => this.beforeFrame(view));
+    renderer.onBeforeFrame((view) => this.beforeFrame(view));
   }
 
   /** The layer to draw the sky behind (the first one that blends): everything added before it is opaque. */

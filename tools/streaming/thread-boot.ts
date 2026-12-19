@@ -16,4 +16,6 @@ port.on('message', (data: unknown) => {
 });
 await import((workerData as { url: string }).url);
 loaded = true;
-for (const data of early.splice(0)) g.onmessage?.({ data });
+// The script set its handler while it loaded: read it as the property it is, not as the null assigned above.
+const handler = g.onmessage as ((e: { data: unknown }) => void) | null;
+for (const data of early.splice(0)) handler?.({ data });

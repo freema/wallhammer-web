@@ -96,7 +96,7 @@ export interface RigDesc {
   parts: readonly RigPart[];
   /** One or two segments; the second follows the same path behind (the app places it). */
   segments: readonly RigSegment[];
-  /** Gait cycle length in metres (two steps) at scale 1. Default 1.4. */
+  /** Gait cycle length in metres (two steps) at scale 1. Default 0: the rig rolls and its limbs do not swing. */
   stride?: number;
   /** Distance between the steering and the fixed axle, metres (`spin-steer`). */
   steerBase?: number;
@@ -121,7 +121,7 @@ export interface RigDesc {
   /** 'free' only: body dip per step in metres at scale 1, twice per cycle. Default 0. */
   dip?: number;
   /** 'free' only: the speeds between which the gait fades in, m/s at scale 1. Default [0.15, 0.9]. */
-  walkSpeed?: readonly [number, number];
+  walkSpeedMps?: readonly [number, number];
   /**
    * How an instance is turned. 'heading' (default): about up by its heading (`dirX`, `dirZ`), with the slope as a
    * shear and the body roll of curves. 'frame': by a full frame, a forward and an up direction in world space written

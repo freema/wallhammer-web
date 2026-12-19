@@ -50,8 +50,8 @@ export interface GaitMotions {
 
 export interface GaitOptions {
   /** The walking and running speeds of the body, m/s: the walk's and the run's stride belong to them. */
-  walkSpeed: number;
-  runSpeed: number;
+  walkSpeedMps: number;
+  runSpeedMps: number;
   /** Size of the figure against the kind's own (its strides grow with it). Default 1. */
   scale?: number;
   motions?: Partial<GaitMotions>;
@@ -116,11 +116,11 @@ function motionOf(kind: FigureKind, name: string): FigureMotion {
 }
 
 /** The graph's description for a kind and its speeds. */
-function gaitGraph(kind: FigureKind, m: GaitMotions, walkSpeed: number, runSpeed: number, acts: GaitActs | null, lean: boolean): MotionGraphDef<FigureInput> {
+function gaitGraph(kind: FigureKind, m: GaitMotions, walkSpeedMps: number, runSpeedMps: number, acts: GaitActs | null, lean: boolean): MotionGraphDef<FigureInput> {
   // The thresholds: moving at a fifth of the walking speed, running from the middle between the two speeds.
-  const move = 0.2 * walkSpeed;
-  const mid = 0.5 * (walkSpeed + runSpeed);
-  const gap = 0.1 * (runSpeed - walkSpeed);
+  const move = 0.2 * walkSpeedMps;
+  const mid = 0.5 * (walkSpeedMps + runSpeedMps);
+  const gap = 0.1 * (runSpeedMps - walkSpeedMps);
   const landed = { param: 'grounded', op: '>' as const, value: 0.5 };
   const body: MotionLayerDesc<FigureInput> = {
     name: 'body',
@@ -239,8 +239,8 @@ export class FigureGait {
   private readonly input: FigureInput;
   private readonly walkStride: number;
   private readonly runStride: number;
-  private readonly walkSpeed: number;
-  private readonly runSpeed: number;
+  private readonly walkSpeedMps: number;
+  private readonly runSpeedMps: number;
   private readonly fitOptions: GroundFitOptions;
   /** The acts' motions, or null when the gait has none. */
   readonly acts: GaitActs | null;
@@ -249,24 +249,24 @@ export class FigureGait {
     const m = { ...DEFAULT_MOTIONS, ...o.motions };
     const k = o.scale ?? 1;
     this.kind = kind;
-    this.walkSpeed = o.walkSpeed;
-    this.runSpeed = o.runSpeed;
+    this.walkSpeedMps = o.walkSpeedMps;
+    this.runSpeedMps = o.runSpeedMps;
     const ks = k * (o.strideScale ?? 1);
     this.walkStride = (motionOf(kind, m.walk).strideM ?? 1) * ks;
     this.runStride = (motionOf(kind, m.run).strideM ?? 2) * ks;
     this.input = { seed: o.seed ?? 0, param: 0 };
     this.acts = o.acts ? { ...DEFAULT_ACTS, ...(o.acts === true ? {} : o.acts) } : null;
     this.lean = Math.max(0, o.lean ?? 0);
-    this.graph = new MotionGraph(gaitGraph(kind, m, o.walkSpeed, o.runSpeed, this.acts, this.lean > 0), this.input);
+    this.graph = new MotionGraph(gaitGraph(kind, m, o.walkSpeedMps, o.runSpeedMps, this.acts, this.lean > 0), this.input);
     this.lags = o.lag ? (kind.lag ?? []).map((c) => new ChainLag(kind.skeleton, c)) : [];
     this.pose = new Pose(kind.skeleton);
     this.world = new Float64Array(kind.skeleton.count * 12);
-    this.fitOptions = { heightAt: () => 0, planeY: 0, maxLift: 0.35, maxDrop: 0.45, align: 1, maxAlign: 0.5, lower: kind.legs?.pelvis ?? -1, weight: 1 };
+    this.fitOptions = { heightAt: () => 0, planeY: 0, maxLift: 0.35, maxDrop: 0.45, align: 1, maxAlignRad: 0.5, lower: kind.legs?.pelvis ?? -1, weight: 1 };
   }
 
   /** Metres one pass covers at ground speed `v`. */
   strideAt(v: number): number {
-    const t = Math.min(1, Math.max(0, (v - this.walkSpeed) / (this.runSpeed - this.walkSpeed)));
+    const t = Math.min(1, Math.max(0, (v - this.walkSpeedMps) / (this.runSpeedMps - this.walkSpeedMps)));
     return this.walkStride + (this.runStride - this.walkStride) * t * t * (3 - 2 * t);
   }
 

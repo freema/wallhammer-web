@@ -4,7 +4,7 @@
 // appears over the body, and the CPU time of one step (spec M2, 3.3 and 3.4).
 // Then the saved state (`saveState`, `loadState`, `simState`): a save loaded into a second walker saves the same bytes,
 // a restored walker steps on and draws exactly like the original, offsets and refused buffers, and the walker as a
-// part of a `Simulation` snapshot. Last the momentum options (`deceleration`, `runAcceleration`, `turnSpeedAtRun`):
+// part of a `Simulation` snapshot. Last the momentum options (`decelerationMps2`, `runAccelerationMps2`, `turnSpeedAtRunRadPerS`):
 // the stop distance from a run, the run-up, the radius of a running turn, the same options through a `ChartWalker`,
 // the default setup stepping exactly as with the options spelled out, the fixed-step stop distance and the rate of
 // change in the air. Last the slope effect on the speed (`uphillSpeedLoss`, `downhillSpeedGain`, `downhillSpeedLoss`,
@@ -54,16 +54,16 @@ const wall30: Scenario = {
   name: 'walker-wall-30deg',
   run() {
     const w = flat();
-    w.addBox(0, 0.1, 50, 0.1, 0, 0, 3); // wall face at z = 0
+    w.addBox({ x: 0, z: 0.1, halfX: 50, halfZ: 0.1, minY: 0, maxY: 3 }); // wall face at z = 0
     const k = walker(w, 0, 0, -1);
     let minGap = Infinity;
     walk(k, intent(Math.cos(Math.PI / 6), Math.sin(Math.PI / 6), true), 4, (k) => {
       minGap = Math.min(minGap, -k.position[2]!);
     });
-    const r = k.setup.radius;
+    const r = k.setup.radiusM;
     // Along the wall the body keeps the run speed's share along it, cos 30°.
     const vx = k.velocity[0]!;
-    const want = k.setup.runSpeed * Math.cos(Math.PI / 6);
+    const want = k.setup.runSpeedMps * Math.cos(Math.PI / 6);
     return verdict(minGap >= r - 1e-6 && Math.abs(k.position[2]! + r) < 1e-4 && Math.abs(vx - want) < 0.05 && k.position[0]! > 10,
       `x ${f(k.position[0]!)}, speed along the wall ${f(vx)} (want ${f(want)}), min gap ${f(minGap, 6)} (radius ${r})`);
   },
@@ -84,7 +84,7 @@ const corner: Scenario = {
     walk(k, it, 1, (k) => {
       drift = Math.max(drift, Math.abs(k.position[0]! - x0), Math.abs(k.position[2]! - z0));
     });
-    const r = k.setup.radius;
+    const r = k.setup.radiusM;
     return verdict(drift <= 0.001 && Math.abs(x0 + r) < 1e-3 && Math.abs(z0 + r) < 1e-3,
       `rest (${f(x0, 4)}, ${f(z0, 4)}), drift over 1 s ${f(drift * 1000, 4)} mm`);
   },
@@ -135,7 +135,7 @@ const stepHeadroom: Scenario = {
       let far = 0;
       let back = 0;
       walk(k, intent(Math.cos(angle), Math.sin(angle)), 4, (k) => {
-        into = Math.max(into, k.position[1]! + k.setup.height - roof);
+        into = Math.max(into, k.position[1]! + k.setup.heightM - roof);
         far = Math.max(far, k.position[0]!);
         back = Math.max(back, far - k.position[0]!);
       });
@@ -149,7 +149,7 @@ const stepHeadroom: Scenario = {
     w.addPrism([2, -5, 2.3, -5, 2.3, 5, 2, 5], 1.75, 2.2);
     const k = walker(w, 0, 0, 0);
     walk(k, intent(1, 0), 4);
-    const r = DEFAULT_WALKER.radius;
+    const r = DEFAULT_WALKER.radiusM;
     const ok = low.y === 0 && low.into <= 1e-9 && low.back <= 1e-6 && Math.abs(low.x - (2 - r)) < 1e-3
       && slant.y === 0 && slant.into <= 1e-9 && slant.x <= 2 - r + 1e-3 && slant.z > 2
       && Math.abs(high.y - 0.24) < 1e-9 && high.x > 4 && high.into <= 0
@@ -204,11 +204,11 @@ const jump: Scenario = {
       top = Math.max(top, k.position[1]!);
     });
     const s = k.setup;
-    const want = (s.jumpSpeed * s.jumpSpeed) / (2 * s.gravity);
+    const want = (s.jumpSpeedMps * s.jumpSpeedMps) / (2 * s.gravity);
     const err = Math.abs(top - want) / want;
     // Under a slab whose underside is at 2.2 m the head stops there.
     const roofed = flat();
-    roofed.addBox(0, 0, 3, 3, 0, 2.2, 3);
+    roofed.addBox({ x: 0, z: 0, halfX: 3, halfZ: 3, minY: 2.2, maxY: 3 });
     const c = walker(roofed, 0, 0, 0);
     walk(c, intent(0, 0), 0.2);
     let topC = 0;
@@ -216,9 +216,9 @@ const jump: Scenario = {
     walk(c, intent(0, 0), 2, (k) => {
       topC = Math.max(topC, k.position[1]!);
     });
-    const ok = err <= 0.03 && k.grounded && k.position[1]! === 0 && Math.abs(topC + s.height - 2.2) < 1e-9 && c.grounded && c.position[1]! === 0;
+    const ok = err <= 0.03 && k.grounded && k.position[1]! === 0 && Math.abs(topC + s.heightM - 2.2) < 1e-9 && c.grounded && c.position[1]! === 0;
     return verdict(ok,
-      `top ${f(top, 4)} m, want ${f(want, 4)} (error ${f(err * 100, 2)} %, allowed 3 %); under the 2.2 m underside the head reached ${f(topC + s.height, 4)} m`);
+      `top ${f(top, 4)} m, want ${f(want, 4)} (error ${f(err * 100, 2)} %, allowed 3 %); under the 2.2 m underside the head reached ${f(topC + s.heightM, 4)} m`);
   },
 };
 
@@ -264,17 +264,17 @@ const airMomentum: Scenario = {
       seconds = r.seconds;
     }
     // An explicit share of control and turn rate stay within what they allow: airControl × acceleration × air time and
-    // airTurnSpeed × air time.
+    // airTurnSpeedRadPerS × air time.
     const air = 0.1;
     const turn = 2;
-    const r = airborne([1, 0], { airControl: air, airTurnSpeed: turn });
+    const r = airborne([1, 0], { airControl: air, airTurnSpeedRadPerS: turn });
     const s = new Walker(flat()).setup;
-    const vBound = air * s.acceleration * r.seconds + 1e-9;
+    const vBound = air * s.accelerationMps2 * r.seconds + 1e-9;
     const yawBound = turn * r.seconds + 1e-9;
     const ok = worstV === 0 && worstYaw === 0 && seconds > 0.8 && r.dv > 0 && r.dv <= vBound && r.dyaw > 0 && r.dyaw <= yawBound;
     return verdict(ok,
-      `defaults (airControl ${s.airControl}, airTurnSpeed ${s.airTurnSpeed}): over ${f(seconds, 3)} s in the air with 4 inputs, velocity change ${f(worstV, 6)} m/s, heading change ${f(worstYaw, 6)} rad; ` +
-      `airControl ${air}, airTurnSpeed ${turn}: ${f(r.dv)} m/s (at most ${f(vBound)}), ${f(r.dyaw)} rad (at most ${f(yawBound)})`);
+      `defaults (airControl ${s.airControl}, airTurnSpeedRadPerS ${s.airTurnSpeedRadPerS}): over ${f(seconds, 3)} s in the air with 4 inputs, velocity change ${f(worstV, 6)} m/s, heading change ${f(worstYaw, 6)} rad; ` +
+      `airControl ${air}, airTurnSpeedRadPerS ${turn}: ${f(r.dv)} m/s (at most ${f(vBound)}), ${f(r.dyaw)} rad (at most ${f(yawBound)})`);
   },
 };
 
@@ -335,14 +335,14 @@ const thinWall: Scenario = {
     for (const dt of [1 / 10, 1 / 30, 1 / 120]) {
       const w = flat();
       w.addPrism([2, -5, 2.1, -5, 2.1, 5, 2, 5], 0, 3);
-      const k = walker(w, 0, 0, 0, { runSpeed: 10, acceleration: 1000 });
+      const k = walker(w, 0, 0, 0, { runSpeedMps: 10, accelerationMps2: 1000 });
       const it = intent(1, 0, true);
       let maxX = -Infinity;
       for (let t = 0; t < 1; t += dt) {
         k.advance(dt, it);
         maxX = Math.max(maxX, k.position[0]!);
       }
-      const passed = maxX > 2 - k.setup.radius + 1e-6;
+      const passed = maxX > 2 - k.setup.radiusM + 1e-6;
       if (passed) ok = false;
       parts.push(`dt 1/${Math.round(1 / dt)}: max x ${f(maxX, 4)}`);
     }
@@ -418,7 +418,7 @@ const appear: Scenario = {
     const w = flat();
     const k = walker(w, 0, 0, 0);
     walk(k, intent(0, 0), 0.1);
-    const id = w.addBox(0.1, 0, 0.5, 0.5, 0, 0, 2);
+    const id = w.addBox({ x: 0.1, z: 0, halfX: 0.5, halfZ: 0.5, minY: 0, maxY: 2 });
     walk(k, intent(0, 0), 0.1);
     const x = k.position[0]!;
     const z = k.position[2]!;
@@ -426,7 +426,7 @@ const appear: Scenario = {
     const dx = Math.max(-0.4 - x, 0, x - 0.6);
     const dz = Math.max(-0.5 - z, 0, z - 0.5);
     const gap = Math.hypot(dx, dz);
-    const outside = gap >= k.setup.radius - 1e-5;
+    const outside = gap >= k.setup.radiusM - 1e-5;
     // Blocked while the box stands, through once it is removed.
     const b = walker(w, -2, 0, 0);
     walk(b, intent(1, 0), 3);
@@ -476,7 +476,7 @@ const timing: Scenario = {
     for (let i = 0; i < N; i++) {
       ox[i] = 20 + rnd() * (size - 40);
       oz[i] = 20 + rnd() * (size - 40);
-      oy[i] = w.groundAt(ox[i]!, oz[i]!, 0, 0) + 1.7;
+      oy[i] = w.groundBelow(ox[i]!, 0, oz[i]!, 0) + 1.7;
       const a = rnd() * Math.PI * 2;
       dx[i] = Math.cos(a);
       dz[i] = Math.sin(a);
@@ -520,13 +520,13 @@ function stateDiff(a: Uint8Array, b: Uint8Array): string {
 /** A walled room with a two-level platform (0.3 m steps) and a turned pillar. */
 function stateRoom(): CollisionWorld {
   const w = flat();
-  w.addBox(7, -0.1, 7.2, 0.1, 0, 0, 3);
-  w.addBox(7, 14.1, 7.2, 0.1, 0, 0, 3);
-  w.addBox(-0.1, 7, 0.1, 7.2, 0, 0, 3);
-  w.addBox(14.1, 7, 0.1, 7.2, 0, 0, 3);
+  w.addBox({ x: 7, z: -0.1, halfX: 7.2, halfZ: 0.1, minY: 0, maxY: 3 });
+  w.addBox({ x: 7, z: 14.1, halfX: 7.2, halfZ: 0.1, minY: 0, maxY: 3 });
+  w.addBox({ x: -0.1, z: 7, halfX: 0.1, halfZ: 7.2, minY: 0, maxY: 3 });
+  w.addBox({ x: 14.1, z: 7, halfX: 0.1, halfZ: 7.2, minY: 0, maxY: 3 });
   w.addPrism([4, 4, 9, 4, 9, 9, 4, 9], 0, 0.3);
   w.addPrism([5.5, 5.5, 7.5, 5.5, 7.5, 7.5, 5.5, 7.5], 0, 0.6);
-  w.addBox(11, 3, 0.5, 0.5, 0.6, 0, 3);
+  w.addBox({ x: 11, z: 3, halfX: 0.5, halfZ: 0.5, yawRad: 0.6, minY: 0, maxY: 3 });
   return w;
 }
 
@@ -566,7 +566,7 @@ function stateScript(frames: number): StateScript {
 }
 
 const STATE_FRAMES = 720;
-const STATE_SETUP: Partial<WalkerSetup> = { turnSpeed: 6 };
+const STATE_SETUP: Partial<WalkerSetup> = { turnSpeedRadPerS: 6 };
 
 function stateWalker(w: CollisionWorld): Walker {
   return walker(w, 2, 0, 2, STATE_SETUP);
@@ -729,7 +729,7 @@ const stateSim: Scenario = {
     const build = (): [Simulation, Walker] => {
       const k = stateWalker(w);
       const sim = new Simulation({ seed: 'walker-state', hz: k.setup.stepHz });
-      sim.addState(k.simState('walker'));
+      sim.addState(k.simState('walker', sim));
       sim.addSystem('walk', (s) => k.step(script.intents[s.tick]!));
       return [sim, k];
     };
@@ -760,10 +760,10 @@ const stateSim: Scenario = {
     }
     // The part alone, through the byte streams.
     const bw = new ByteWriter();
-    k.simState('a').save(bw);
+    k.simState('a', { hz: k.setup.stepHz }).save(bw);
     const part = bw.finish();
     const k3 = stateWalker(w);
-    k3.simState('b').load(new ByteReader(part));
+    k3.simState('b', { hz: k3.setup.stepHz }).load(new ByteReader(part));
     const direct = stateDiff(k3.saveState().slice(), k.saveState());
     const ok = apart === 0 && part.length === WALKER_STATE_BYTES && direct === '';
     return verdict(ok,
@@ -794,7 +794,7 @@ const stopDistance: Scenario = {
   run() {
     const parts: string[] = [];
     let ok = true;
-    for (const [label, setup, d] of [['default', {}, DEFAULT_WALKER.acceleration], ['deceleration 9', { deceleration: 9 }, 9], ['deceleration 5, acceleration 30', { deceleration: 5, acceleration: 30 }, 5]] as const) {
+    for (const [label, setup, d] of [['default', {}, DEFAULT_WALKER.accelerationMps2], ['decelerationMps2 9', { decelerationMps2: 9 }, 9], ['decelerationMps2 5, acceleration 30', { decelerationMps2: 5, accelerationMps2: 30 }, 5]] as const) {
       const r = stopFrom(setup);
       // v² / (2d) in continuous time; a fixed step brakes before it moves, so up to one step's distance less.
       const want = (r.speed * r.speed) / (2 * d);
@@ -812,7 +812,7 @@ const runUp: Scenario = {
     const time = (setup: Partial<WalkerSetup>, run: boolean): number => {
       const k = walker(flat(), 0, 0, 0, setup);
       const it = intent(1, 0, run);
-      const top = run ? k.setup.runSpeed : k.setup.walkSpeed;
+      const top = run ? k.setup.runSpeedMps : k.setup.walkSpeedMps;
       let n = 0;
       while (k.velocity[0]! < top - 1e-9 && n < 600) {
         k.step(it);
@@ -820,24 +820,24 @@ const runUp: Scenario = {
       }
       return n * k.stepSeconds;
     };
-    const setup = { acceleration: 8, runAcceleration: 4 };
+    const setup = { accelerationMps2: 8, runAccelerationMps2: 4 };
     const run = time(setup, true);
     const walkUp = time(setup, false);
     const dflt = time({}, true);
     const s = DEFAULT_WALKER;
-    const ok = Math.abs(run - s.runSpeed / 4) < 2 / 60 && Math.abs(walkUp - s.walkSpeed / 8) < 2 / 60 && Math.abs(dflt - s.runSpeed / s.acceleration) < 2 / 60;
-    return verdict(ok, `to the run speed with runAcceleration 4: ${f(run, 2)} s (want ${f(s.runSpeed / 4, 2)}); to the walk speed with acceleration 8: ${f(walkUp, 2)} s (want ${f(s.walkSpeed / 8, 2)}); default to the run speed ${f(dflt, 2)} s`);
+    const ok = Math.abs(run - s.runSpeedMps / 4) < 2 / 60 && Math.abs(walkUp - s.walkSpeedMps / 8) < 2 / 60 && Math.abs(dflt - s.runSpeedMps / s.accelerationMps2) < 2 / 60;
+    return verdict(ok, `to the run speed with runAccelerationMps2 4: ${f(run, 2)} s (want ${f(s.runSpeedMps / 4, 2)}); to the walk speed with acceleration 8: ${f(walkUp, 2)} s (want ${f(s.walkSpeedMps / 8, 2)}); default to the run speed ${f(dflt, 2)} s`);
   },
 };
 
 /** Runs +x at full speed, then asks for −x: the sideways offset of the path when it heads −x, and the heading's lead over the velocity. */
-function reverse(setup: Partial<WalkerSetup>): { offset: number; minSpeed: number; lag: number } {
+function reverse(setup: Partial<WalkerSetup>): { offset: number; minSpeedMps: number; lag: number } {
   const k = walker(flat(), 0, 0, 0, { ...setup });
   walk(k, intent(1, 0, true), 3);
   // A hair to the left, so the reversal turns one way.
   const it = intent(-1, 0.001, true);
   const z0 = k.position[2]!;
-  let minSpeed = Infinity;
+  let minSpeedMps = Infinity;
   let lag = 0;
   let n = 0;
   while (n < 600) {
@@ -845,7 +845,7 @@ function reverse(setup: Partial<WalkerSetup>): { offset: number; minSpeed: numbe
     n++;
     const vx = k.velocity[0]!, vz = k.velocity[2]!;
     const sp = Math.hypot(vx, vz);
-    minSpeed = Math.min(minSpeed, sp);
+    minSpeedMps = Math.min(minSpeedMps, sp);
     if (sp > 0.5) {
       // The heading against the velocity's direction (yaw 0 faces −z).
       let d = Math.atan2(-vx, -vz) - k.yaw;
@@ -854,21 +854,21 @@ function reverse(setup: Partial<WalkerSetup>): { offset: number; minSpeed: numbe
     }
     if (vx < 0 && Math.abs(vz) < 1e-3 * sp) break;
   }
-  return { offset: k.position[2]! - z0, minSpeed, lag };
+  return { offset: k.position[2]! - z0, minSpeedMps, lag };
 }
 
 const turnArc: Scenario = {
   name: 'walker-momentum-turn-radius',
   run() {
     const rate = 3;
-    const arc = reverse({ turnSpeedAtRun: rate });
-    const again = reverse({ turnSpeedAtRun: rate });
+    const arc = reverse({ turnSpeedAtRunRadPerS: rate });
+    const again = reverse({ turnSpeedAtRunRadPerS: rate });
     const on = reverse({});
-    const v = DEFAULT_WALKER.runSpeed;
+    const v = DEFAULT_WALKER.runSpeedMps;
     // Half a circle of radius v / rate: the path ends 2 v / rate to the side; the speed stays (the turn is within the acceleration).
     const want = (2 * v) / rate;
-    const ok = Math.abs(Math.abs(arc.offset) - want) < 0.03 * want && arc.minSpeed > v - 0.05 && arc.lag < 0.15 && Object.is(arc.offset, again.offset) && Math.abs(on.offset) < 0.05 && on.minSpeed < 0.5;
-    return verdict(ok, `turnSpeedAtRun ${rate}: a reversal at ${v} m/s swings ${f(Math.abs(arc.offset))} m to the side (2v/rate ${f(want)}), speed at least ${f(arc.minSpeed, 2)} m/s, heading within ${f(arc.lag / DEG_W, 1)}° of the velocity, the same bits twice ${Object.is(arc.offset, again.offset)}; default: ${f(on.offset)} m to the side, speed down to ${f(on.minSpeed, 2)} m/s (turns on the spot)`);
+    const ok = Math.abs(Math.abs(arc.offset) - want) < 0.03 * want && arc.minSpeedMps > v - 0.05 && arc.lag < 0.15 && Object.is(arc.offset, again.offset) && Math.abs(on.offset) < 0.05 && on.minSpeedMps < 0.5;
+    return verdict(ok, `turnSpeedAtRunRadPerS ${rate}: a reversal at ${v} m/s swings ${f(Math.abs(arc.offset))} m to the side (2v/rate ${f(want)}), speed at least ${f(arc.minSpeedMps, 2)} m/s, heading within ${f(arc.lag / DEG_W, 1)}° of the velocity, the same bits twice ${Object.is(arc.offset, again.offset)}; default: ${f(on.offset)} m to the side, speed down to ${f(on.minSpeedMps, 2)} m/s (turns on the spot)`);
   },
 };
 const DEG_W = Math.PI / 180;
@@ -877,7 +877,7 @@ const momentumDefaults: Scenario = {
   name: 'walker-momentum-defaults-unchanged',
   run() {
     // The options spelled out at the values that mean "as before" step bit for bit like the default setup.
-    const spelled: Partial<WalkerSetup> = { deceleration: DEFAULT_WALKER.acceleration, runAcceleration: DEFAULT_WALKER.acceleration, turnSpeedAtRun: 0 };
+    const spelled: Partial<WalkerSetup> = { decelerationMps2: DEFAULT_WALKER.accelerationMps2, runAccelerationMps2: DEFAULT_WALKER.accelerationMps2, turnSpeedAtRunRadPerS: 0 };
     const trace = (setup: Partial<WalkerSetup>): Uint8Array[] => {
       const k = walker(course(), 60, 10, 60, setup);
       const rnd = seeded(21);
@@ -902,8 +902,8 @@ const momentumDefaults: Scenario = {
     let apart = 0;
     for (let i = 0; i < a.length; i++) if (stateDiff(a[i]!, b[i]!)) apart++;
     const d = DEFAULT_WALKER;
-    const zero = d.deceleration === 0 && d.runAcceleration === 0 && d.turnSpeedAtRun === 0;
-    return verdict(apart === 0 && zero, `defaults deceleration ${d.deceleration}, runAcceleration ${d.runAcceleration}, turnSpeedAtRun ${d.turnSpeedAtRun}; 1500 steps against the options spelled out: ${apart} of ${a.length} saved states differ`);
+    const zero = d.decelerationMps2 === 0 && d.runAccelerationMps2 === 0 && d.turnSpeedAtRunRadPerS === 0;
+    return verdict(apart === 0 && zero, `defaults deceleration ${d.decelerationMps2}, runAccelerationMps2 ${d.runAccelerationMps2}, turnSpeedAtRunRadPerS ${d.turnSpeedAtRunRadPerS}; 1500 steps against the options spelled out: ${apart} of ${a.length} saved states differ`);
   },
 };
 
@@ -911,7 +911,7 @@ const chartMomentum: Scenario = {
   name: 'walker-momentum-chart-walker',
   run() {
     const R = 2000;
-    const cw = new ChartWalker({ radiusM: R, radiusAt: () => R, walker: { deceleration: 6, turnSpeedAtRun: 2 } });
+    const cw = new ChartWalker({ radiusM: R, radiusAt: () => R, walker: { decelerationMps2: 6, turnSpeedAtRunRadPerS: 2 } });
     const run = intent(0, -1, true);
     for (let i = 0; i < 180; i++) cw.step(run);
     const a: [number, number, number] = [0, 0, 0];
@@ -930,8 +930,8 @@ const chartMomentum: Scenario = {
     const dist = Math.acos(Math.min(1, dot)) * R;
     const want = (speed * speed) / 12;
     const s = cw.setup;
-    const ok = Math.abs(speed) > 4 && dist - want > -Math.abs(speed) / 60 - 0.01 && dist - want < 0.01 && s.deceleration === 6 && s.turnSpeedAtRun === 2;
-    return verdict(ok, `setup through ChartWalker: deceleration ${s.deceleration}, turnSpeedAtRun ${s.turnSpeedAtRun}; stopped ${f(dist)} m after the release from ${f(Math.abs(speed), 2)} m/s (v²/2d ${f(want)} m) in ${n} steps, ${cw.recharts} charts`);
+    const ok = Math.abs(speed) > 4 && dist - want > -Math.abs(speed) / 60 - 0.01 && dist - want < 0.01 && s.decelerationMps2 === 6 && s.turnSpeedAtRunRadPerS === 2;
+    return verdict(ok, `setup through ChartWalker: deceleration ${s.decelerationMps2}, turnSpeedAtRunRadPerS ${s.turnSpeedAtRunRadPerS}; stopped ${f(dist)} m after the release from ${f(Math.abs(speed), 2)} m/s (v²/2d ${f(want)} m) in ${n} steps, ${cw.recharts} charts`);
   },
 };
 
@@ -939,7 +939,7 @@ const retune: Scenario = {
   name: 'walker-momentum-retune',
   run() {
     // Retuned in the middle of a run, a walker steps on exactly like one built with the new numbers from that state.
-    const t = { deceleration: 7, turnSpeedAtRun: 3, runSpeed: 5 };
+    const t = { decelerationMps2: 7, turnSpeedAtRunRadPerS: 3, runSpeedMps: 5 };
     const a = walker(course(), 60, 10, 60);
     const it = intent(0.6, 0.8, true);
     walk(a, it, 2);
@@ -957,11 +957,11 @@ const retune: Scenario = {
     // A chart walker keeps the new numbers over a rechart.
     const R = 300;
     const cw = new ChartWalker({ radiusM: R, radiusAt: () => R });
-    cw.retune({ deceleration: 5, height: 3 } as Partial<WalkerSetup>);
+    cw.retune({ decelerationMps2: 5, heightM: 3 } as Partial<WalkerSetup>);
     const run = intent(0, -1, true);
     for (let i = 0; i < 1200; i++) cw.step(run);
-    const kept = cw.recharts > 1 && cw.setup.deceleration === 5 && cw.setup.height === DEFAULT_WALKER.height;
-    return verdict(apart === 0 && kept, `retuned walker against a new one from the same state: ${apart} of 240 steps differ; chart walker after ${cw.recharts} charts: deceleration ${cw.setup.deceleration}, height ${cw.setup.height} (not a tuning field)`);
+    const kept = cw.recharts > 1 && cw.setup.decelerationMps2 === 5 && cw.setup.heightM === DEFAULT_WALKER.heightM;
+    return verdict(apart === 0 && kept, `retuned walker against a new one from the same state: ${apart} of 240 steps differ; chart walker after ${cw.recharts} charts: deceleration ${cw.setup.decelerationMps2}, height ${cw.setup.heightM} (not a tuning field)`);
   },
 };
 
@@ -971,11 +971,11 @@ const stopFixedStep: Scenario = {
     // The fixed-step stop distance is v²/2d − v·dt/2 (the continuous v²/2d less half a step's travel) when v / (d·dt)
     // is a whole number of steps: 4.5 m/s, deceleration 5 at 60 Hz stops in 54 steps.
     const d = 5;
-    const r = stopFrom({ deceleration: d });
+    const r = stopFrom({ decelerationMps2: d });
     const dt = 1 / 60;
     const continuous = (r.speed * r.speed) / (2 * d);
     const fixed = continuous - (r.speed * dt) / 2;
-    return verdict(Math.abs(r.dist - fixed) < 1e-9 && r.speed === DEFAULT_WALKER.runSpeed, `from ${f(r.speed, 2)} m/s with deceleration ${d}: ${f(r.dist, 6)} m; v²/2d − v·dt/2 ${f(fixed, 6)} m (continuous v²/2d ${f(continuous, 4)} m)`);
+    return verdict(Math.abs(r.dist - fixed) < 1e-9 && r.speed === DEFAULT_WALKER.runSpeedMps, `from ${f(r.speed, 2)} m/s with deceleration ${d}: ${f(r.dist, 6)} m; v²/2d − v·dt/2 ${f(fixed, 6)} m (continuous v²/2d ${f(continuous, 4)} m)`);
   },
 };
 
@@ -983,9 +983,9 @@ const airRate: Scenario = {
   name: 'walker-air-control-rate-is-acceleration',
   run() {
     // In the air the velocity changes at acceleration × airControl whatever the momentum options say: braking (no
-    // input), speeding up while running and turning at the same speed. deceleration 40, runAcceleration 2,
+    // input), speeding up while running and turning at the same speed. deceleration 40, runAccelerationMps2 2,
     // acceleration 10, airControl 0.5: 5 m/s² in all three.
-    const setup: Partial<WalkerSetup> = { acceleration: 10, deceleration: 40, runAcceleration: 2, airControl: 0.5, jumpSpeed: 6 };
+    const setup: Partial<WalkerSetup> = { accelerationMps2: 10, decelerationMps2: 40, runAccelerationMps2: 2, airControl: 0.5, jumpSpeedMps: 6 };
     const want = 10 * 0.5;
     const rates: string[] = [];
     let ok = true;
@@ -1034,7 +1034,7 @@ function slopeFactor(g: number, s: Partial<WalkerSetup> = SLOPE): number {
  */
 function speedOver(w: CollisionWorld, setup: Partial<WalkerSetup>, run: boolean, x0: number, a: number, b: number): { mean: number; lo: number; hi: number } {
   const dir = b > a ? 1 : -1;
-  const k = walker(w, x0, w.groundAt(x0, 0, 1e4, 0), 0, setup);
+  const k = walker(w, x0, w.topAt(x0, 0), 0, setup);
   const it = intent(dir, 0, run);
   let sum = 0, n = 0, lo = Infinity, hi = 0;
   for (let i = 0; i < 60 * 40; i++) {
@@ -1060,7 +1060,7 @@ const slopeDefaults: Scenario = {
     const d = DEFAULT_WALKER;
     let worst = 0;
     for (const run of [false, true]) {
-      const want = run ? d.runSpeed : d.walkSpeed;
+      const want = run ? d.runSpeedMps : d.walkSpeedMps;
       for (const r of [speedOver(w, {}, run, -6, 2, 9), speedOver(w, {}, run, 17, 9, 2)]) worst = Math.max(worst, Math.abs(r.lo - want), Math.abs(r.hi - want));
     }
     // The options spelled out at 0 (with another floor) step bit for bit like the default setup, the grade slot 0.
@@ -1099,7 +1099,7 @@ const slopeUpDown: Scenario = {
   name: 'walker-slope-up-and-down',
   run() {
     const t = (deg: number): number => Math.tan((deg * Math.PI) / 180);
-    const ws = DEFAULT_WALKER.walkSpeed;
+    const ws = DEFAULT_WALKER.walkSpeedMps;
     const parts: string[] = [];
     let ok = true;
     // Up and down ramps of 8°, 20° and 35°: the steady speed is the walk speed times the factor at the ramp's grade.
@@ -1119,7 +1119,7 @@ const slopeUpDown: Scenario = {
     const steep = speedOver(longRamp(40, 8), { ...SLOPE, uphillSpeedLoss: 3 }, false, -6, 3, 7);
     ok &&= Math.abs(steep.mean - ws * slopeSpeedFloor) < 1e-6;
     // In the air the speed is not scaled: a jump from the 20° ramp with full air control speeds back up to the walk speed.
-    const k = walker(longRamp(20, 8), 10, 10 * t(20), 0, { ...SLOPE, airControl: 1, jumpSpeed: 5 });
+    const k = walker(longRamp(20, 8), 10, 10 * t(20), 0, { ...SLOPE, airControl: 1, jumpSpeedMps: 5 });
     walk(k, intent(1, 0), 2);
     const before = k.velocity[0]!;
     k.step(intent(1, 0, false, true));
@@ -1149,7 +1149,7 @@ const slopeStairs: Scenario = {
         // The ramp starts at x 0, the stairs at x 2: the same part of the slope.
         const rUp = speedOver(ramp, SLOPE, run, -8, 12 * tread, 22 * tread).mean;
         const jitter = Math.max((up.hi - up.lo) / up.mean, (down.hi - down.lo) / down.mean) / 2;
-        const flatSpeed = run ? DEFAULT_WALKER.runSpeed : DEFAULT_WALKER.walkSpeed;
+        const flatSpeed = run ? DEFAULT_WALKER.runSpeedMps : DEFAULT_WALKER.walkSpeedMps;
         ok &&= jitter < 0.05 && Math.abs(up.mean / rUp - 1) < 0.03 && up.mean < 0.7 * flatSpeed && down.mean < flatSpeed;
         parts.push(`${rise}/${tread} ${run ? 'run' : 'walk'}: up ${f(up.mean, 2)} (ramp ${f(rUp, 2)}), down ${f(down.mean, 2)}, ±${f(jitter * 100, 1)} %`);
       }
@@ -1224,7 +1224,7 @@ const slopeProbe: Scenario = {
       return out;
     };
     const a = trace(SLOPE);
-    const b = trace({ ...SLOPE, gradeProbe: 1, gradeSmoothing: 0.3 });
+    const b = trace({ ...SLOPE, gradeProbeM: 1, gradeSmoothingS: 0.3 });
     let apart = 0;
     for (let i = 0; i < a.length; i++) if (stateDiff(a[i]!, b[i]!)) apart++;
     // `grade` is the eased grade the speed uses (the saved state's slot), the ramp's tangent well up it.
@@ -1237,7 +1237,7 @@ const slopeProbe: Scenario = {
     // Without easing the grade is the probe's at once; a window of 2.5 m reads the foot of the ramp sooner (its
     // farthest point reaches 1.3 m further ahead) and the same tangent up it.
     const firstGraded = (probe: number): { at: number; up: number } => {
-      const k = walker(longRamp(20, 8), -8, 0, 0, { ...SLOPE, gradeProbe: probe, gradeSmoothing: 0 });
+      const k = walker(longRamp(20, 8), -8, 0, 0, { ...SLOPE, gradeProbeM: probe, gradeSmoothingS: 0 });
       let at = NaN;
       walk(k, intent(1, 0), 8, (k) => {
         if (Number.isNaN(at) && k.grade > 0.01) at = k.position[0]!;

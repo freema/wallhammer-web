@@ -14,6 +14,7 @@
 //
 // Not simulation state: it only reads the graph. After costs or blocked flags of the graph change, call `rebuild`.
 
+import { MinHeap } from '../gen-core/min-heap.ts';
 import { lengthMm, mm } from './fixed.ts';
 import type { NavGraph } from './nav.ts';
 
@@ -24,74 +25,6 @@ export interface RegionNavOptions {
   regionOf?: ArrayLike<number>;
   /** Most routes kept in the cache; when it is full it starts over. Default 65536. */
   cacheLimit?: number;
-}
-
-/** Binary heap of (key, id) pairs ordered by key, then id: the same pops on every machine. */
-class Heap {
-  private readonly key: number[] = [];
-  private readonly id: number[] = [];
-
-  get size(): number {
-    return this.key.length;
-  }
-
-  /** The smallest key (only when `size` > 0). */
-  get min(): number {
-    return this.key[0]!;
-  }
-
-  clear(): void {
-    this.key.length = 0;
-    this.id.length = 0;
-  }
-
-  private less(i: number, j: number): boolean {
-    return this.key[i]! < this.key[j]! || (this.key[i] === this.key[j] && this.id[i]! < this.id[j]!);
-  }
-
-  private swap(i: number, j: number): void {
-    const k = this.key[i]!;
-    this.key[i] = this.key[j]!;
-    this.key[j] = k;
-    const d = this.id[i]!;
-    this.id[i] = this.id[j]!;
-    this.id[j] = d;
-  }
-
-  push(key: number, id: number): void {
-    this.key.push(key);
-    this.id.push(id);
-    let i = this.key.length - 1;
-    while (i > 0) {
-      const p = (i - 1) >> 1;
-      if (!this.less(i, p)) break;
-      this.swap(i, p);
-      i = p;
-    }
-  }
-
-  /** Removes the smallest pair and returns its id; its key is in `popped`. */
-  popped = 0;
-  pop(): number {
-    const top = this.id[0]!;
-    this.popped = this.key[0]!;
-    const last = this.key.length - 1;
-    this.swap(0, last);
-    this.key.pop();
-    this.id.pop();
-    let i = 0;
-    for (;;) {
-      const l = i * 2 + 1;
-      const r = l + 1;
-      let m = i;
-      if (l < last && this.less(l, m)) m = l;
-      if (r < last && this.less(r, m)) m = r;
-      if (m === i) break;
-      this.swap(i, m);
-      i = m;
-    }
-    return top;
-  }
 }
 
 const EMPTY = new Int32Array(0);
@@ -137,8 +70,9 @@ export class RegionNav {
   private readonly seen: Int32Array;
   private readonly closed: Int32Array;
   private query = 0;
-  private readonly heap = new Heap();
-  private readonly wayHeap = new Heap();
+  /** Pairs (key, id) ordered by key, then id: the same pops on every machine. */
+  private readonly heap = new MinHeap();
+  private readonly wayHeap = new MinHeap();
   /** Routes searched (cache misses) and routes answered from the cache. */
   searches = 0;
   hits = 0;
@@ -340,7 +274,7 @@ export class RegionNav {
     heap.push(0, root);
     while (heap.size > 0) {
       const u = heap.pop();
-      const cu = heap.popped;
+      const cu = heap.poppedKey;
       if (cu > cost[this.local[u]!]!) continue;
       if (u === goal) break;
       for (let k = start[u]!; k < start[u + 1]!; k++) {
@@ -414,7 +348,7 @@ export class RegionNav {
       this.viaEdge[g] = -1;
       heap.push(c + this.heuristic(this.gateNode[g]!, to), g);
     }
-    while (heap.size > 0 && heap.min < best) {
+    while (heap.size > 0 && heap.minKey < best) {
       const g = heap.pop();
       if (this.closed[g] === q) continue;
       this.closed[g] = q;

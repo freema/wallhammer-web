@@ -8,10 +8,18 @@
 // Order in a frame: after `solvePose` and the ground fit, before reaches (an arm that reaches then hangs off the
 // turned trunk).
 
-import { WeightFade } from './fade.ts';
+import { WEIGHT_FADE_STATE_BYTES, WeightFade } from './fade.ts';
 import { solvePoseBelow } from './pose-ops.ts';
 import { rotateLocal } from './quat.ts';
 import type { Pose, Skeleton } from './skeleton.ts';
+import { putState, takeState } from './state-bytes.ts';
+
+const AIM_HEAD_FLOATS = 6;
+/** Bytes of a `ChainAim`'s saved state (`saveState`, `stateBytes`). */
+export const CHAIN_AIM_STATE_BYTES = AIM_HEAD_FLOATS * 8 + WEIGHT_FADE_STATE_BYTES;
+const AIM_STATE_VERSION = 1;
+const AIM_STATE = new Float64Array(AIM_HEAD_FLOATS);
+const AIM_STATE_VIEW = new Uint8Array(AIM_STATE.buffer);
 
 /** A chain that aims: its bones from the top (nearest the root) down, and how far it may turn. */
 export interface AimChain {
@@ -24,10 +32,10 @@ export interface AimChain {
   /** Point in the last bone's frame the aim is measured from (the eyes). Default [0, 0, 0]. */
   eye?: readonly [number, number, number];
   /** Largest turn to either side of the root's forward, radians. */
-  maxYaw: number;
+  maxYawRad: number;
   /** Largest pitch above and below the root's level, radians. */
-  maxUp: number;
-  maxDown: number;
+  maxUpRad: number;
+  maxDownRad: number;
 }
 
 const ROOT = new Float64Array(9);
@@ -98,12 +106,12 @@ export function aimAngles(world: ArrayLike<number>, root: ArrayLike<number>, cha
   // Behind: the turn fades from the yaw limit to none straight behind.
   const a = Math.abs(out.yaw);
   let k = 1;
-  if (a > chain.maxYaw) {
-    const s = clamp((a - chain.maxYaw) / Math.max(1e-6, Math.PI - chain.maxYaw), 0, 1);
+  if (a > chain.maxYawRad) {
+    const s = clamp((a - chain.maxYawRad) / Math.max(1e-6, Math.PI - chain.maxYawRad), 0, 1);
     k = 1 - s * s * (3 - 2 * s);
   }
-  out.goalYaw = clamp(out.yaw, -chain.maxYaw, chain.maxYaw) * k;
-  out.goalPitch = clamp(out.pitch, -chain.maxDown, chain.maxUp) * k;
+  out.goalYaw = clamp(out.yaw, -chain.maxYawRad, chain.maxYawRad) * k;
+  out.goalPitch = clamp(out.pitch, -chain.maxDownRad, chain.maxUpRad) * k;
   facing(world, u, chain.forward ?? DEFAULT_FORWARD);
   out.faceYaw = Math.atan2(FACE[0]!, FACE[2]!);
   out.facePitch = Math.atan2(FACE[1]!, Math.hypot(FACE[0]!, FACE[2]!));
@@ -195,6 +203,39 @@ export class ChainAim {
    */
   apply(skeleton: Skeleton, pose: Pose, root: ArrayLike<number>, world: Float32Array | Float64Array): number {
     return (this.left = aimChain(skeleton, pose, root, world, this.chain, this.target, this.fade.value));
+  }
+
+  /** Bytes `saveState` writes (`CHAIN_AIM_STATE_BYTES`). */
+  get stateBytes(): number {
+    return CHAIN_AIM_STATE_BYTES;
+  }
+
+  /** The whole state (target, `left`, the eased weight) into `out` at `offset` (default a new array); returns it. */
+  saveState(out?: Uint8Array, offset = 0): Uint8Array {
+    const f = AIM_STATE;
+    f[0] = AIM_STATE_VERSION;
+    f[1] = this.target[0]!;
+    f[2] = this.target[1]!;
+    f[3] = this.target[2]!;
+    f[4] = this.left;
+    f[5] = 0;
+    const o = out ?? new Uint8Array(CHAIN_AIM_STATE_BYTES);
+    if (o.length < offset + CHAIN_AIM_STATE_BYTES) throw new Error('ChainAim.saveState: the output is too short');
+    putState('ChainAim', AIM_STATE_VIEW, o, offset);
+    this.fade.saveState(o, offset + AIM_HEAD_FLOATS * 8);
+    return o;
+  }
+
+  /** Brings back a state written by `saveState` of an aim of the same chain. */
+  loadState(bytes: Uint8Array, offset = 0): void {
+    if (bytes.length < offset + CHAIN_AIM_STATE_BYTES) throw new Error('ChainAim.loadState: too few bytes');
+    takeState('ChainAim', AIM_STATE_VIEW, bytes, offset);
+    const f = AIM_STATE;
+    if (f[0] !== AIM_STATE_VERSION) throw new Error('ChainAim.loadState: not a chain aim state');
+    const x = f[1]!, y = f[2]!, z = f[3]!, left = f[4]!;
+    this.fade.loadState(bytes, offset + AIM_HEAD_FLOATS * 8);
+    this.setTarget(x, y, z);
+    this.left = left;
   }
 }
 

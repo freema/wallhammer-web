@@ -183,7 +183,7 @@ export const SOLID_SCENARIOS: Scenario[] = [
       const k = new Walker(world);
       k.teleport(5, 0, 10);
       push(k, 1, 0, 6);
-      const r = k.setup.radius;
+      const r = k.setup.radiusM;
       const atPost = 20 - 1 - r - k.position[0]!;
       const b = new Walker(world);
       b.teleport(5, 0, 30);
@@ -218,7 +218,7 @@ export const SOLID_SCENARIOS: Scenario[] = [
       w.rechart();
       walkAt(w, axis, 3);
       const second = alongSphere(w, axis, R);
-      const want = 3 + w.setup.radius;
+      const want = 3 + w.setup.radiusM;
       const ok = Math.abs(first - want) < 0.01 && Math.abs(second - want) < 0.01 && rc > 3 && attached >= 2 && feed.count === 1;
       return verdict(ok, `stopped ${f(first, 4)} m from the axis (want ${f(want, 2)}), ${f(second, 4)} m after a forced rechart; ${rc} recharts, the post in ${attached} charts`);
     },
@@ -246,7 +246,7 @@ export const SOLID_SCENARIOS: Scenario[] = [
         }
       });
       const stopped = alongSphere(w, axis, R);
-      const want = 1 + w.setup.radius;
+      const want = 1 + w.setup.radiusM;
       const rc = w.recharts;
       index.removeCell(cell);
       const left = w.world.solidCount;
@@ -283,7 +283,7 @@ export const SOLID_SCENARIOS: Scenario[] = [
     run: () => {
       const world = new CollisionWorld({ heightAt: () => 0 });
       const cyl = world.addCylinder(0, 0, 1, 0, 2, { tag: 7 });
-      const box = world.addBox(10, 0, 1, 2, 0, 0, 2, { tag: 9 });
+      const box = world.addBox({ x: 10, z: 0, halfX: 1, halfZ: 2, minY: 0, maxY: 2, tag: 9 });
       const seen: string[] = [];
       const a = world.query(3, 0, 2.1, (id, tag, d) => seen.push(`${id}:${tag}:${d.toFixed(3)}`));
       const b = world.query(3, 0, 1.9, () => {});

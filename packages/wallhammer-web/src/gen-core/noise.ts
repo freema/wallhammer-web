@@ -20,6 +20,30 @@ export function valueNoise2(x: number, z: number, cellM: number, seed: number): 
   return a + (b - a) * tx + (c - a) * tz + (a - b - c + d) * tx * tz;
 }
 
+/** Octaves of `fractalNoise2` (the same shape as `FractalNoise3`). */
+export type FractalNoise2 = FractalNoise3;
+
+/**
+ * Sum of octaves of `valueNoise2`, 0–1 (the weights are normalised): octave k has a blob size of `cellM` /
+ * `lacunarity`^k, a weight of `gain`^k, its own seed (`hashInt(seed, k)`) and an offset, so the lattices do not line
+ * up. Built from the integer hash and arithmetic: the same input gives the same bits everywhere.
+ */
+export function fractalNoise2(x: number, z: number, o: FractalNoise2, seed: number): number {
+  const lacunarity = o.lacunarity ?? 2;
+  const gain = o.gain ?? 0.5;
+  let cell = o.cellM;
+  let weight = 1;
+  let sum = 0;
+  let total = 0;
+  for (let k = 0; k < o.octaves; k++) {
+    sum += weight * valueNoise2(x + k * 131.7, z + k * 197.1, cell, hashInt(seed, k));
+    total += weight;
+    cell /= lacunarity;
+    weight *= gain;
+  }
+  return total > 0 ? sum / total : 0;
+}
+
 // Nearby samples often use the same eight corners. Validate the full key on a
 // direct-map hit so that collisions and eviction never affect the noise.
 const slots = 1024;

@@ -55,9 +55,10 @@ cd tools/shot
 node shot.mjs --url 'http://127.0.0.1:5281/destruction/#s=corner&hud=0' --format jpeg
 ```
 
-`window.__wh` also offers `blast(x, y, z, r, e)`, `setState(text)`, `reset()`, `debrisAt(age)`, `collapseAt(t)` (stop
-the clock `t` s after the last event, `null` runs it again), `falling()`, `regenCost(id, n)`, `stats()` and
-`benchmark(n, dt)` (with `dt` the clock steps by `dt` per frame).
+`window.__wh` (the engine's `exposeScriptApi`; `__wh.help()` lists every member) also offers `blast(x, y, z, r, e)`,
+`setState(text)`, `reset()`, `debrisAt(age)`, `collapseAt(t)` (stop the clock `t` s after the last event, `null` runs
+it again), `falling()`, `regenCost(id, n)`, `hud()` (the panel's text), `showHud(on)`, `stats()`, `measureFrame(n)`
+and `measureStepped(n, dt)` (the clock steps by `dt` per frame).
 
 ## Files
 

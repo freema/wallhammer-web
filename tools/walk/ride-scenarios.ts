@@ -27,11 +27,11 @@ function setup(x: number, z: number, yawDeg: number, mounted: boolean): Ride {
   const c = course();
   const profile = MOVE_PROFILES.default;
   const rw = new Walker(c.world, profile.walker);
-  const body = new PathfinderBody(rw.setup.height, profile, (px, pz, py) => c.world.groundAt(px, pz, py + 0.5, rw.setup.maxStepUp));
+  const body = new PathfinderBody(rw.setup.heightM, profile, (px, pz, py) => c.world.groundBelow(px, py + 0.5, pz, rw.setup.maxStepUpM));
   const yaw = yawDeg * DEG;
   // The figure two metres to the steed's left.
   const fx = x - Math.cos(yaw) * 2, fz = z + Math.sin(yaw) * 2;
-  rw.teleport(fx, c.world.groundAt(fx, fz, 1e4, 0), fz, yaw);
+  rw.setDown(fx, fz, yaw);
   body.reset();
   const ride = new Ride(c.world, body, rw, x, z, yaw);
   if (mounted) ride.mount(true);
@@ -223,7 +223,7 @@ export const RIDE_SCENARIOS: Scenario[] = [
       t = 0;
       while ((r.mode !== 'off' || r.posesRider) && t < 3) (step(r, null), (t += 1 / 60));
       const p = rw.position, q = r.walker.position;
-      const ground = course().world.groundAt(p[0]!, p[2]!, p[1]! + 0.4, 0.4);
+      const ground = course().world.groundBelow(p[0]!, p[1]! + 0.4, p[2]!, 0.4);
       const side = (p[2]! - q[2]!) * 1; // the steed faces −x, its left is +z
       const standing = Math.abs(p[1]! - ground) < 1e-6 && Math.abs(r.rider.root[10]! - p[1]!) < 0.6;
       const ok = near && started && onAfter < 2.2 && seated > 0.999 && held && r.mode === 'off' && !r.posesRider && side > 0.9 && standing && lead < 1.5;

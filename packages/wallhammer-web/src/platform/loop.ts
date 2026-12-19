@@ -21,8 +21,8 @@ export interface FrameLoopOptions {
   clocks: readonly LoopClock[];
   /** Called after every loop frame (not after `renderNow`), e.g. for a status line. */
   onFrame?: () => void;
-  /** Longest real-time step per frame in seconds. After returning to the tab the clocks do not jump. */
-  maxStep?: number;
+  /** Longest real-time step per frame in seconds, default 0.1. After returning to the tab the clocks do not jump. */
+  maxStepS?: number;
 }
 
 export class FrameLoop {
@@ -80,7 +80,7 @@ export class FrameLoop {
 
   private frame(now: number): void {
     this.handle = 0;
-    const maxStep = this.options.maxStep ?? 0.1;
+    const maxStep = this.options.maxStepS ?? 0.1;
     // After a pause the time is not counted from the last frame before it.
     const dt = this.last > 0 ? Math.min(maxStep, (now - this.last) / 1000) : 0;
     let moved = false;

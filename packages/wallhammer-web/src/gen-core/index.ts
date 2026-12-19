@@ -4,10 +4,9 @@
 // bound per cell, groups round the eye placed from the time, places on the ground of a sphere and level sheets of
 // standing water in hollows. Pure, run anywhere.
 
-export { hashInt, hashInts, hashString, mix32, pickWeighted, rand, randRange, streamSeed, unit } from './hash.ts';
-export { valueNoise2 } from './noise.ts';
-export { fractalNoise3, valueNoise3 } from './noise.ts';
-export type { FractalNoise3 } from './noise.ts';
+export { hashFloat, hashInt, hashInts, hashString, mix32, pickWeighted, rand, randRange, streamSeed, unit } from './hash.ts';
+export { fractalNoise2, fractalNoise3, valueNoise2, valueNoise3 } from './noise.ts';
+export type { FractalNoise2, FractalNoise3 } from './noise.ts';
 export { shaderHash1, shaderHash2, shaderHash2U, shaderHash3, shaderHash3U, shaderHashU, shaderValueNoise2, shaderValueNoise3 } from './shader-noise.ts';
 export { CUBE_FACE_AXES, cubeDirection, cubeDirectionWarped, cubeFaceCoords, cubeFaceOf, cubeGrid, cubeNeighbour, cubeUnwarp, cubeWarp, directionTangents } from './cube-sphere.ts';
 export { SPHERE_PATCH_ATTRIBS, SPHERE_PATCH_COVER_ATTRIBS, SPHERE_PATCH_COVER_EXTRA_ATTRIBS, SPHERE_PATCH_COVER_EXTRA_LAYOUT, SPHERE_PATCH_COVER_LAYOUT, SPHERE_PATCH_EXTRA_ATTRIBS, SPHERE_PATCH_EXTRA_LAYOUT, SPHERE_PATCH_GLSL, SPHERE_PATCH_LAYOUT, quadValue, quadWeights, spherePatchMesh, spherePatchRadius, spherePatchSplitsAD } from './sphere-patch.ts';
@@ -19,6 +18,7 @@ export type { GridTopology } from './grid-topology.ts';
 export { distToSegment, insetRing, lineRing, orientedBox, pointInRings, ringSignedArea, ringsArea } from './geometry.ts';
 export type { OrientedBox, Ring } from './geometry.ts';
 export { HeightField } from './height-field.ts';
+export type { HeightFieldDecimateOptions, HeightFieldOptions, HeightFieldSampleOptions } from './height-field.ts';
 export { OutlineField, SegmentField } from './field.ts';
 export { Occupancy } from './occupancy.ts';
 export { FACE_FLAT, FLAT_ROOT_EDGE_M, FlatWorld, LEVEL, cellBits, cellContentBytes, cellFromBits, cellId, cellKey, compareCells, parseCellKey, sameCell, shapeHash } from './cell.ts';
@@ -47,6 +47,7 @@ export type { SphereGroundPlace, SphereGroundPlaceOptions } from './sphere-groun
 export { habitPathLength, habitPlace, habitSpreadM, newHabitPlace } from './group-habits.ts';
 export type { FileHabit, GroupHabit, HabitPlace, HabitPoint, LoopHabit, StandHabit } from './group-habits.ts';
 export { BoundedCache } from './bounded-cache.ts';
+export { MinHeap } from './min-heap.ts';
 export { NearGroups, nearGroupMember, placeInReach, sphereChordM } from './near-groups.ts';
 export type { NearGroup, NearGroupHit, NearGroupsOptions } from './near-groups.ts';
 export { LEVEL_SHEET_ATTRIBS, LEVEL_SHEET_LAYOUT, levelSheet, levelSheetSpillM } from './level-sheet.ts';

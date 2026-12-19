@@ -409,8 +409,8 @@ export class QuadGait {
     }
     // 3. Swinging legs fold at the knee (hock): over the swing, at a gallop only within `foldIn`. The fetlock folds
     // with it, or gives under the weight; the shoulder blade follows the leg.
-    const walkSpeed = k.steps.speeds.walk;
-    const load = (walkSpeed > 0 ? Math.min(1, this.speed / walkSpeed) : 1) * (1 + (GIVE_STRETCH - 1) * g);
+    const walkSpeedMps = k.steps.speeds.walk;
+    const load = (walkSpeedMps > 0 ? Math.min(1, this.speed / walkSpeedMps) : 1) * (1 + (GIVE_STRETCH - 1) * g);
     for (let i = 0; i < legs.length; i++) {
       const l = legs[i]!;
       const swinging = c.started && c.planted[i] !== 1;

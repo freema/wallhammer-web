@@ -83,7 +83,7 @@ export function seasonSlot(phenology: Partial<PhenologyConfig> = {}): EnvSlot<Ph
 /**
  * Snow slot: `snowOn`, how much snow lies on a surface. Only on upward-facing surfaces; the edge of the cover is
  * irregular according to world-anchored noise. It has no Frame members of its own and reads the engine's snow cover.
- * Shaders include it with `#include <snow>` after `lighting`.
+ * Shaders include it with `#include <snow>` (after `lighting`; it brings `<noise>` where a source lacks it).
  */
 export function snowSlot(): EnvSlot<null, null> {
   return {
@@ -93,6 +93,7 @@ export function snowSlot(): EnvSlot<null, null> {
     compute: () => null,
     lanes: () => [],
     glsl: SNOW_GLSL,
+    glslNeeds: ['noise'],
   };
 }
 

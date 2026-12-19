@@ -51,7 +51,7 @@ const PATTERN_CODE = { solid: 0, stripes: 1, outline: 2 } as const;
  * Returns null when there is nothing to draw.
  */
 export function buildGroundMarkings(terrain: HeightField, marks: readonly GroundMarking[], albedoScale = 1): MeshData | null {
-  const { step, cols, rows, heights } = terrain;
+  const { stepM: step, cols, rows, heights, originX: ox, originZ: oz } = terrain;
   const cells: { i: number; j: number; m: number }[] = [];
   marks.forEach((mk, m) => {
     const dx = mk.b[0] - mk.a[0];
@@ -67,16 +67,16 @@ export function buildGroundMarkings(terrain: HeightField, marks: readonly Ground
       [mk.b[0] - uz * hw, mk.b[1] + ux * hw],
       [mk.b[0] + uz * hw, mk.b[1] - ux * hw],
     ];
-    const i0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[0]!)) / step));
-    const i1 = Math.min(cols - 2, Math.floor(Math.max(...corners.map((c) => c[0]!)) / step));
-    const j0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[1]!)) / step));
-    const j1 = Math.min(rows - 2, Math.floor(Math.max(...corners.map((c) => c[1]!)) / step));
+    const i0 = Math.max(0, Math.floor((Math.min(...corners.map((c) => c[0]!)) - ox) / step));
+    const i1 = Math.min(cols - 2, Math.floor((Math.max(...corners.map((c) => c[0]!)) - ox) / step));
+    const j0 = Math.max(0, Math.floor((Math.min(...corners.map((c) => c[1]!)) - oz) / step));
+    const j1 = Math.min(rows - 2, Math.floor((Math.max(...corners.map((c) => c[1]!)) - oz) / step));
     const reach = step * Math.SQRT1_2;
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
         // A cell whose centre is farther from the rectangle than half a diagonal cannot touch it.
-        const cx = (i + 0.5) * step - mk.a[0];
-        const cz = (j + 0.5) * step - mk.a[1];
+        const cx = ox + (i + 0.5) * step - mk.a[0];
+        const cz = oz + (j + 0.5) * step - mk.a[1];
         const u = cx * ux + cz * uz;
         const v = -cx * uz + cz * ux;
         if (u < -reach || u > len + reach || Math.abs(v) > hw + reach) continue;
@@ -119,8 +119,8 @@ export function buildGroundMarkings(terrain: HeightField, marks: readonly Ground
       [i + 1, j + 1],
     ] as const;
     for (const [ci, cj] of corner) {
-      const x = ci * step;
-      const z = cj * step;
+      const x = ox + ci * step;
+      const z = oz + cj * step;
       const n = normalAt(ci, cj);
       view.setFloat32(o, x, true);
       view.setFloat32(o + 4, heights[cj * cols + ci]!, true);

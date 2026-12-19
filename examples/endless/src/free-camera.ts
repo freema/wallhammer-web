@@ -32,7 +32,7 @@ export const FREE_PRESETS: readonly (FreePlace & { name: string })[] = [
 ];
 
 export function createFreeRig(seed: number, start: FreePlace): FreeRig {
-  const rig = new FreeRig({ fovYDeg: 50, minClearance: 3, minSpeed: 5, maxSpeed: 3000 }, { shape: SHAPE, heightAbove: (p) => p[1] - surfaceHeight(seed, p[0], p[2]) });
+  const rig = new FreeRig({ fovYDeg: 50, minClearanceM: 3, minSpeedMps: 5, maxSpeedMps: 3000 }, { shape: SHAPE, heightAbove: (p) => p[1] - surfaceHeight(seed, p[0], p[2]) });
   placeFreeRig(rig, seed, { height: 60, ...start });
   return rig;
 }

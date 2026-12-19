@@ -384,7 +384,7 @@ export interface LiquidSurfaceOptions {
   /** Radius of the level (the base sphere) in metres. */
   radiusM: number;
   /** The wind that raises the waves: its speed and the direction it blows from (degrees from north, clockwise). */
-  wind: { speedMs: number; fromDeg: number };
+  wind: { speedMps: number; fromDeg: number };
   /** Factor on the heights of the wind's waves (default 1). */
   heightScale?: number;
   /** Radius in metres round the eye's foot that the near surface covers while the eye is low (default 500). */
@@ -483,7 +483,7 @@ export class LiquidSurface {
   readonly clearM: number;
   /** What `uniforms` computed last. */
   readonly state: LiquidState = { aboveSurfaceM: 1, aboveLevelM: 1, nearM: 0 };
-  private readonly wind: { speedMs: number; fromDeg: number };
+  private readonly wind: { speedMps: number; fromDeg: number };
   private readonly heightScale: number;
   private readonly waveStream: number;
   private readonly rippleStream: number;
@@ -534,7 +534,7 @@ export class LiquidSurface {
     let t = this.trainCache.get(key);
     if (!t) {
       const toward = ((this.wind.fromDeg + 180) * Math.PI) / 180;
-      t = waveTrains({ windSpeedMs: this.wind.speedMs, towardX: Math.sin(toward), towardZ: Math.cos(toward), seed: (seed ^ Math.imul(this.waveStream, face + 1)) >>> 0, heightScale: this.heightScale });
+      t = waveTrains({ windSpeedMps: this.wind.speedMps, towardX: Math.sin(toward), towardZ: Math.cos(toward), seed: (seed ^ Math.imul(this.waveStream, face + 1)) >>> 0, heightScale: this.heightScale });
       const loopS = this.loopS;
       if (loopS > 0) t = t.map((train) => loopedTrain(train, loopS));
       this.trainCache.set(key, t);

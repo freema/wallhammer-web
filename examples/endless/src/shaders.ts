@@ -7,6 +7,7 @@ import type { MaterialDesc } from 'wallhammer-web/base';
 import { CELL_MORPH_ATTRIBS, CELL_MORPH_GLSL, CELL_SURFACE_ATTRIBS, STRIP_ATTRIBS, STRIP_GLSL } from 'wallhammer-web/gen-mesh';
 import { INSTANCE_SET_GLSL, instanceSetAttribs } from 'wallhammer-web/render';
 import { DITHER_BAND_DEPTH_FS, DITHER_BAND_FS_GLSL, DITHER_BAND_VS_GLSL } from 'wallhammer-web/core';
+import { LEVEL_TINT_GLSL } from '../../shared/src/glsl/streamed-cells.ts';
 
 export const PROP_ATTRIBS = { a_pos: 0, a_normal: 1, i_base: 2, i_shape: 3, i_color: 4 } as const;
 export const PROP_MORPH_ATTRIBS = { ...PROP_ATTRIBS, i_coarseShift: 5, i_coarseSize: 6 } as const;
@@ -23,11 +24,7 @@ float pnoise(vec2 p, int mask, uint seed) {
   return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 // Tint by quadtree level, for the level view (key L).
-vec3 levelTint(float level) {
-  float k = mod(level, 6.0);
-  return k < 1.0 ? vec3(1.0, 0.45, 0.4) : k < 2.0 ? vec3(1.0, 0.8, 0.35) : k < 3.0 ? vec3(0.5, 0.95, 0.45)
-       : k < 4.0 ? vec3(0.4, 0.85, 1.0) : k < 5.0 ? vec3(0.6, 0.55, 1.0) : vec3(1.0, 0.5, 0.95);
-}
+${LEVEL_TINT_GLSL}
 `;
 
 const TERRAIN_VS = /* glsl */ `#include <header>
@@ -46,9 +43,7 @@ void main() {
 }`;
 
 const TERRAIN_FS = /* glsl */ `#include <header>
-#include <noise>
-#include <lighting>
-#include <sky>
+#include <surface>
 ${PERIODIC}
 uniform float u_cellLevel;
 uniform float u_showLevels;
@@ -66,7 +61,7 @@ void main() {
   col = mix(col, u_snow.rgb, (1.0 - water) * u_weather.x * smoothstep(0.6, 0.9, n.y));
   if (u_showLevels > 0.5) col = mix(col, levelTint(u_cellLevel), 0.55);
   float sun = sunVisibility(v_world, n, 1.2);
-  vec3 c = toDisplay(col * u_warmTint.rgb * lightOn(n, sun, 1.0));
+  vec3 c = toDisplay(surfaceLight(col, n, v_world, sun, 1.0));
   if (water > 0.5) {
     // Water: slow ripples tilt the normal, Fresnel mirrors the sky.
     vec3 toEye = skyToEye(v_world);
@@ -75,7 +70,7 @@ void main() {
     float fres = 0.04 + 0.96 * pow(1.0 - max(dot(nr, toEye), 0.0), 5.0);
     c = mix(c, skyColorDir(reflect(-toEye, nr)), 0.85 * fres);
   }
-  o_color = vec4(aerialPerspective(applyFog(c, v_world), v_world), 1.0);
+  o_color = vec4(surfaceAir(c, v_world), 1.0);
 }`;
 
 const TERRAIN_DEPTH_VS = /* glsl */ `#include <header>
@@ -123,9 +118,7 @@ void main() {
 }`;
 
 const PROP_FS = /* glsl */ `#include <header>
-#include <noise>
-#include <lighting>
-#include <sky>
+#include <surface>
 ${PERIODIC}
 uniform float u_cellLevel;
 uniform float u_showLevels;
@@ -145,8 +138,7 @@ void main() {
   if (u_showLevels > 0.5) col = mix(col, levelTint(u_cellLevel), 0.55);
   float ao = mix(0.55, 1.0, smoothstep(0.0, 0.3, v_up));
   float sun = sunVisibility(v_world, n, 1.0);
-  vec3 c = toDisplay(col * u_warmTint.rgb * lightOn(n, sun, ao));
-  o_color = vec4(aerialPerspective(applyFog(c, v_world), v_world), 1.0);
+  o_color = vec4(shadeSurface(col, n, v_world, sun, ao), 1.0);
 }`;
 
 const PROP_DEPTH_VS = /* glsl */ `#include <header>
@@ -361,9 +353,7 @@ void main() {
 }`;
 
 const STRIP_FS = /* glsl */ `#include <header>
-#include <noise>
-#include <lighting>
-#include <sky>
+#include <surface>
 ${PERIODIC}
 uniform float u_cellLevel;
 uniform float u_showLevels;
@@ -381,8 +371,7 @@ void main() {
   col = mix(col, u_snow.rgb, u_weather.x);
   if (u_showLevels > 0.5) col = mix(col, levelTint(u_cellLevel), 0.55);
   float sun = sunVisibility(v_world, n, 1.0);
-  vec3 c = toDisplay(col * u_warmTint.rgb * lightOn(n, sun, 1.0));
-  o_color = vec4(aerialPerspective(applyFog(c, v_world), v_world), 1.0);
+  o_color = vec4(shadeSurface(col, n, v_world, sun, 1.0), 1.0);
 }`;
 
 /** The strips of a cell made by `generateStripCell`, colour pass only; needs `u_showLevels`. */
@@ -415,9 +404,7 @@ void main() {
 }`;
 
 const STRUCTURE_FS = /* glsl */ `#include <header>
-#include <noise>
-#include <lighting>
-#include <sky>
+#include <surface>
 ${PERIODIC}
 uniform float u_cellLevel;
 uniform float u_showLevels;
@@ -433,8 +420,7 @@ void main() {
   col = mix(col, u_snow.rgb, u_weather.x * smoothstep(0.6, 0.9, n.y));
   if (u_showLevels > 0.5) col = mix(col, levelTint(u_cellLevel), 0.55);
   float sun = sunVisibility(v_world, n, 0.6);
-  vec3 c = toDisplay(col * u_warmTint.rgb * lightOn(n, sun, 1.0));
-  o_color = vec4(aerialPerspective(applyFog(c, v_world), v_world), 1.0);
+  o_color = vec4(shadeSurface(col, n, v_world, sun, 1.0), 1.0);
 }`;
 
 const STRUCTURE_DEPTH_VS = /* glsl */ `#include <header>

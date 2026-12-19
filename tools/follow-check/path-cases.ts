@@ -129,7 +129,7 @@ export function runPathChecks(): FollowCase[] {
   {
     const ahead = path.ahead(7, 4, 1);
     const groups = new Set(ahead.map((p) => p.group));
-    const rig = new FreeRig({ minClearance: 0 }, { shape: { upAt: radialUp } });
+    const rig = new FreeRig({ minClearanceM: 0 }, { shape: { upAt: radialUp } });
     rig.width = 1280;
     rig.height = 720;
     const pose = at(path, 5.5);

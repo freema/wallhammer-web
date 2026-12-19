@@ -89,7 +89,7 @@ function springEnergy(b: WheeledBody): number {
   let e = 0;
   for (const w of b.wheels) {
     if (!w.grounded) continue;
-    const c = Math.min(Math.max(w.compression, 0), w.spec.travel);
+    const c = Math.min(Math.max(w.compression, 0), w.spec.travelM);
     e += 0.5 * w.spec.stiffness * c * c;
   }
   return e;
@@ -162,7 +162,7 @@ const scenarios: Scenario[] = [
     run() {
       // The collision world's sphere query: beside a side, over a top, at a rounded edge, centre inside, the base.
       const w = new CollisionWorld({ heightAt: () => 0 });
-      w.addBox(0, 0, 1, 1, 0, 0, 2);
+      w.addBox({ x: 0, z: 0, halfX: 1, halfZ: 1, minY: 0, maxY: 2 });
       const c = newSphereContacts(4);
       const errs: number[] = [];
       w.sphereContacts(1.3, 1, 0, 0.5, c);
@@ -184,8 +184,8 @@ const scenarios: Scenario[] = [
     name: 'wheeled-set-box-moves-in-place',
     run() {
       const w = flat();
-      const id = w.addBox(0, 0, 1, 2, 0, 0, 1.5, { standable: false, blocksSight: false });
-      w.setBox(id, 10, 0, 1, 2, 90 * DEG, 0, 1.5);
+      const id = w.addBox({ x: 0, z: 0, halfX: 1, halfZ: 2, minY: 0, maxY: 1.5, standable: false, blocksSight: false });
+      w.setBox(id, { x: 10, z: 0, halfX: 1, halfZ: 2, yawRad: 90 * DEG, minY: 0, maxY: 1.5 });
       const c = newSphereContacts(4);
       const old = w.sphereContacts(0, 0.75, 0, 0.3, c);
       // Turned 90°: the box's half x of 1 now lies along z, its half z of 2 along x.
@@ -493,7 +493,7 @@ const scenarios: Scenario[] = [
       // never rises above its value at any earlier moment by more than a small tolerance.
       const w = new CollisionWorld({ heightAt: (x, z) => 0.25 * Math.sin(x * 0.3) * Math.sin(z * 0.21) });
       w.addCylinder(-6, -120, 1, 0, 3);
-      w.addBox(10, -160, 30, 1, 0, 0, 3);
+      w.addBox({ x: 10, z: -160, halfX: 30, halfZ: 1, minY: 0, maxY: 3 });
       const b = body(w, 0, 0, 0);
       for (let i = 0; i < 60; i++) b.step(intent());
       launch(b, 25);
@@ -598,7 +598,7 @@ const scenarios: Scenario[] = [
       const counts: number[] = [];
       for (const fps of [30, 60, 144]) {
         const w = flat();
-        w.addBox(3, -25, 2, 1, 0.4, 0, 2);
+        w.addBox({ x: 3, z: -25, halfX: 2, halfZ: 1, yawRad: 0.4, minY: 0, maxY: 2 });
         const b = body(w);
         const it = intent();
         let steps = 0;
@@ -674,7 +674,7 @@ const scenarios: Scenario[] = [
         const z = (rnd() - 0.5) * 400;
         if (Math.hypot(x, z) < 40) continue;
         if (i % 2 === 0) w.addCylinder(x, z, 0.3 + rnd(), 0, 3);
-        else w.addBox(x, z, 0.5 + rnd() * 3, 0.5 + rnd() * 3, rnd() * 3, 0, 2 + rnd() * 5);
+        else w.addBox({ x, z, halfX: 0.5 + rnd() * 3, halfZ: 0.5 + rnd() * 3, yawRad: rnd() * 3, minY: 0, maxY: 2 + rnd() * 5 });
       }
       const b = body(w);
       const it = intent(0.4, 0.35);

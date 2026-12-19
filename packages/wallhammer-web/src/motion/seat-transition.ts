@@ -14,7 +14,7 @@
 //
 // Time is given by `advance(dt)` (a fixed step or a frame); reads take `a`, the share of the way from the last advance's
 // start to its end, so a timeline advanced in fixed steps is read between them. Pure state, nothing allocates; the same
-// calls give the same numbers. `save` and `restore` keep it (as for `MotionGraph`).
+// calls give the same numbers. `saveState` and `loadState` keep it (as for `MotionGraph`).
 
 import { SocketSeat } from './seat.ts';
 import type { Socket } from './socket.ts';
@@ -47,7 +47,7 @@ export interface SeatTransitionOptions {
 /** Where the timeline is: `free` on its own, `approach` walking to the carrier, `attach` getting on, `held` on the seat, `release` getting off. */
 export type SeatPhase = 'free' | 'approach' | 'attach' | 'held' | 'release';
 
-/** Bytes of a `SeatTransition`'s state (`save`, `byteLength`). */
+/** Bytes of a `SeatTransition`'s state (`saveState`, `stateBytes`). */
 export const SEAT_TRANSITION_STATE_BYTES = 88;
 
 const FREE = 0, ATTACHING = 1, HELD = 2, RELEASING = 3;
@@ -338,7 +338,7 @@ export class SeatTransition {
   }
 
   /** Bytes of the state (a copy, or written into `out` at `offset`; `SEAT_TRANSITION_STATE_BYTES` of them). */
-  save(out?: Uint8Array, offset = 0): Uint8Array {
+  saveState(out?: Uint8Array, offset = 0): Uint8Array {
     const f = this.f;
     f[0] = STATE_VERSION;
     f[1] = this.mode;
@@ -352,23 +352,23 @@ export class SeatTransition {
     f[9] = this.from[3]!;
     f[10] = this.fresh ? 1 : 0;
     if (!out) return this.bytes.slice();
-    if (out.length < offset + SEAT_TRANSITION_STATE_BYTES) throw new Error('SeatTransition.save: the output is too short');
+    if (out.length < offset + SEAT_TRANSITION_STATE_BYTES) throw new Error('SeatTransition.saveState: the output is too short');
     out.set(this.bytes, offset);
     return out;
   }
 
-  /** Bytes `save` writes (`SEAT_TRANSITION_STATE_BYTES`). */
-  get byteLength(): number {
+  /** Bytes `saveState` writes (`SEAT_TRANSITION_STATE_BYTES`). */
+  get stateBytes(): number {
     return SEAT_TRANSITION_STATE_BYTES;
   }
 
-  /** Brings back a state saved by `save` of a timeline with the same options. */
-  restore(bytes: Uint8Array, offset = 0): void {
-    if (bytes.length < offset + SEAT_TRANSITION_STATE_BYTES) throw new Error('SeatTransition.restore: too few bytes');
+  /** Brings back a state saved by `saveState` of a timeline with the same options. */
+  loadState(bytes: Uint8Array, offset = 0): void {
+    if (bytes.length < offset + SEAT_TRANSITION_STATE_BYTES) throw new Error('SeatTransition.loadState: too few bytes');
     const f = this.f;
     this.bytes.set(bytes.subarray(offset, offset + SEAT_TRANSITION_STATE_BYTES));
     const mode = f[1]!;
-    if (f[0] !== STATE_VERSION || !(mode === FREE || mode === ATTACHING || mode === HELD || mode === RELEASING)) throw new Error('SeatTransition.restore: not a seat transition state');
+    if (f[0] !== STATE_VERSION || !(mode === FREE || mode === ATTACHING || mode === HELD || mode === RELEASING)) throw new Error('SeatTransition.loadState: not a seat transition state');
     this.mode = mode;
     this.t = f[2]!;
     this.t0 = f[3]!;

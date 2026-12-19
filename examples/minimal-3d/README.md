@@ -33,7 +33,7 @@ Then open <http://localhost:5281/minimal-3d/>. Another port: `EXAMPLES_PORT=5291
   in the engine's docs). While the mode is on, the drag and the wheel do not orbit; `N` or Escape leaves it. A mark's
   view comes back exactly from its hash (`mkview=`), with the figures frozen at the tick they had (`tick=`). `marks=1`
   turns the marks on in a page driven by a script, `marks=0` hides the pins.
-- URL hash: `#seed=7&tick=900&hour=18.5&day=250&yaw=35&pitch=24&dist=105&w=rain` (`w` is `clear`, `clouds`, `rain`, `snow` or `fog`; `tick` freezes the simulation at that tick). `ground=follow` starts the ground dry and bare and lets it follow the weather (`weatherGround`): snow whitens it over a few minutes, rain wets it within half a minute, and it dries when nothing falls.
+- URL hash: `#seed=7&tick=900&hour=18.5&day=250&yaw=35&pitch=24&dist=105&w=rain` (`w` is one of the engine's weather presets: `clear`, `clouds`, `overcast`, `rain`, `drizzle`, `snow` or `fog`; `tick` freezes the simulation at that tick). `ground=follow` starts the ground dry and bare and lets it follow the weather (`weatherGround`): snow whitens it over a few minutes, rain wets it within half a minute, and it dries when nothing falls.
 
 Screenshots (on the host, against the running container):
 
@@ -66,4 +66,4 @@ Run `node tools/streaming/check.ts shadow-reuse-moving-caster` from the reposito
 | `src/life.ts` | The simulation: navigation graph among the stones, the procession, the wanderers, the `wander` system and the `call` command; the `track` movers (two loop paths round the ring, a stop at the gap, the cart and porters). |
 | `src/figures.ts` | The figures as an image: instanced robed shapes with lanterns and contact shadows, filled from `Movers.extract`. |
 | `src/rigs.ts` | Two local rigs as `RigDesc` (a cart of two segments with steered wheels, and a porter with swinging limbs and a staff) and `TrackRigs`, which writes their instances from `Movers.extractPose` each frame and places the trailer behind the hitch. |
-| `src/main.ts` | Wiring through `createEngine`: scene layers, figures, keys and the `window.__wh` script interface (`setTick` included). |
+| `src/main.ts` | Wiring through `createEngine`: scene layers, figures, keys and the `window.__wh` script interface (`exposeScriptApi`; `setTick` included). |

@@ -6,7 +6,7 @@
 //   - fences across the cobbled streets, lanterns on the bridge deck,
 //   - instanced parts (trees, props) standing in the air or sunk into the ground,
 //   - the walk mode: the collision world from the modules' solids, and a figure walked (fixed walker steps, the same
-//     path as `__wh.walk.walkTo`) from the square to the inn, over the bridge and to the forge along the villagers'
+//     path as `__wh.walkTo`) from the square to the inn, over the bridge and to the forge along the villagers'
 //     paths: it must not get stuck, nor enter a building or the river.
 // Run in the dev container:
 //   docker compose exec -T dev sh -c 'cd /app/examples/fantasy-village && pnpm collisions [seed]'
@@ -297,7 +297,7 @@ console.log('\nwalk mode:');
   ];
   const walker = new Walker(world);
   const start = stops[0]!;
-  walker.teleport(start.x, world.groundAt(start.x, start.z, 1e4, 0, walker.setup.radius), start.z, 0);
+  walker.setDown(start.x, start.z, 0);
   let inBuilding = 0, inRiver = 0, stuck = 0, segments = 0, maxDeckY = -Infinity, onDeck = 0;
   const watch = (w: Walker): void => {
     const p = w.position;
@@ -360,7 +360,7 @@ console.log('\nwalk mode:');
       if (d < bd && structureDist(layout.structures, x, z) > 1 && riverNear(layout.river, x, z).dist > riverNear(layout.river, x, z).at.width / 2 + 1) (bd = d), (n = k);
     }
     const sx = nav.nodeX[n]!, sz = nav.nodeZ[n]!;
-    walker.teleport(sx, world.groundAt(sx, sz, 1e4, 0, walker.setup.radius), sz, 0);
+    walker.setDown(sx, sz, 0);
     const end = driveTo(walker, pu.x, pu.z, 8, { run: true }, watch);
     const ok = inBuilding === b0 && inRiver === r0;
     console.log(`  push ${pu.name.padEnd(26)} from ${r1(sx)},${r1(sz)}: stopped at ${r1(end.x)},${r1(end.z)}, ${r1(Math.hypot(pu.x - end.x, pu.z - end.z))} m short${ok ? '' : ' — GOT IN'}`);

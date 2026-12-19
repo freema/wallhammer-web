@@ -11,12 +11,14 @@
 // (dev server only: a click pins a note to the island; marks=1 turns the marks on in a page driven by a script,
 // marks=0 hides the pins).
 
-import { DEFAULT_WEATHER, PerspectiveOrbitRig, definePalette, heightFieldMesh, weatherGround } from 'wallhammer-web';
-import type { InstanceData, MeshData, WeatherState } from 'wallhammer-web';
+import { PerspectiveOrbitRig, WEATHER_PRESETS, bindKeys, definePalette, heightFieldMesh, weatherGround, weatherPreset } from 'wallhammer-web';
+import type { InstanceData, MeshData, WeatherState, WeatherTable } from 'wallhammer-web';
 import { InstancedLayer, MeshLayer, RigLayer } from 'wallhammer-web/render';
 import type { InstanceBatch, Material } from 'wallhammer-web/render';
 import type { Uniforms } from 'wallhammer-web/base';
 import { createEngine, heightPick, installEngineMarking } from 'wallhammer-web/runtime';
+import { pageParams } from 'wallhammer-web/platform';
+import { exposeScriptApi } from 'wallhammer-web/tools';
 import { towerGroup } from './towers.ts';
 import { FigureLayer } from './figures.ts';
 import { glowSlot } from './glow.ts';
@@ -25,43 +27,37 @@ import { TrackRigs } from './rigs.ts';
 import { ISLAND_SIZE_M, RING_YAW, STONE_BOUNDS, TRACK_RADIUS_M, boulderMesh, boulders, islandField, ringMesh, seaMesh, slabMesh, standingStones } from './scene.ts';
 import { GROUND_MATERIAL, SOLID_MATERIAL, STONE_MATERIAL } from './shaders.ts';
 
-const q = new URLSearchParams(location.hash.slice(1));
-const num = (k: string, d: number): number => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
+// The parameters of the URL hash, read once at the start (`q.text(name)`: the raw text or null, `q.given(name)`).
+const q = pageParams({});
+const num = (k: string, d: number): number => (q.given(k) && Number.isFinite(Number(q.text(k))) ? Number(q.text(k)) : d);
 const seed = Math.round(num('seed', 7));
-const WEATHER: Record<string, Partial<WeatherState>> = {
-  clear: {},
-  clouds: { cloudCover: 0.45 },
-  rain: { cloudCover: 0.8, precipitation: 0.7, precipitationKind: 'rain', wetness: 0.8, fog: 0.25 },
-  snow: { cloudCover: 0.7, precipitation: 0.6, precipitationKind: 'snow', snowCover: 0.8, fog: 0.2 },
-  fog: { cloudCover: 0.3, fog: 0.7 },
-};
+/** The weathers of w= and of setWeather: the engine's presets. */
+const WEATHER: WeatherTable = WEATHER_PRESETS;
 /** With ground=follow the snow cover and the wetness come from the weather over time, not from the preset. */
-const groundFollows = q.get('ground') === 'follow';
+const groundFollows = q.text('ground') === 'follow';
 const weatherOf = (name: string): Partial<WeatherState> => ({ ...(WEATHER[name] ?? {}), ...(groundFollows ? { snowCover: 0, wetness: 0 } : {}) });
 
 // --- Engine: canvas, renderer, environment, view, simulation and the frame loop in one place -------------------------
 const glow = glowSlot();
 const life = createLife(seed);
-const engine = createEngine({
+const engine = createEngine<PerspectiveOrbitRig>({
   canvas: document.querySelector<HTMLCanvasElement>('#view')!,
-  view: new PerspectiveOrbitRig({ fovYDeg: 40, minDistance: 25, maxDistance: 260 }, { yawDeg: num('yaw', 35), pitchDeg: num('pitch', 24), distance: num('dist', 105) }),
+  view: new PerspectiveOrbitRig({ fovYDeg: 40, minDistanceM: 25, maxDistanceM: 260 }, { state: { yawDeg: num('yaw', 35), pitchDeg: num('pitch', 24), distance: num('dist', 105) } }),
   palette: definePalette({ sky: '#8fb2c9' }),
-  background: [0x8f / 255, 0xb2 / 255, 0xc9 / 255],
   slots: [glow],
   // The sea reaches far beyond the island, so shadows are limited to what is near.
-  renderer: { shadowSoftnessM: 0.35, shadowDistanceM: 420 },
+  renderer: { shadows: { softnessM: 0.35, distanceM: 420 } },
   sim: life.sim,
   // The moon stands low in the south, so the orbit view can see it.
-  environment: { mode: 'day', day: { moonAzimuthDeg: 150, moonElevationDeg: 13 }, site: { latitudeDeg: 51, longitudeDeg: 0, dayOfYear: num('day', 250), utcOffsetHours: 0 }, hour: num('hour', 18.5), hoursPerSecond: 0.5, weather: weatherOf(q.get('w') ?? 'clear'), wind: { fromDeg: 230, speedMs: 5 }, clouds: { sizeM: 520 } },
+  environment: { mode: 'day', dayLight: { moonAzimuthDeg: 150, moonElevationDeg: 13 }, site: { latitudeDeg: 51, longitudeDeg: 0, dayOfYear: num('day', 250), utcOffsetHours: 0 }, hour: num('hour', 18.5), hoursPerSecond: 0.5, weather: weatherOf(q.text('w') ?? 'clear'), wind: { fromDeg: 230, speedMps: 5 }, clouds: { sizeM: 520 } },
   orbitControls: true,
   precipitation: true,
   sky: { hazeDistanceM: 1500, cloudHeightM: 1000 },
 });
 const { renderer, env, sim, view } = engine;
-env.day.pause();
 let groundTime = env.time.time;
 if (groundFollows) {
-  renderer.beforeFrame.push(() => {
+  renderer.onBeforeFrame(() => {
     const dt = env.time.time - groundTime;
     groundTime = env.time.time;
     if (dt > 0) env.weather = weatherGround(env.weather, Math.min(dt, 1));
@@ -79,7 +75,7 @@ view.target = [c, 6, c];
 env.fogLayer = { bottomY: field.minY, topY: field.maxY + 10 };
 renderer.bounds = { min: [-SEA_REACH_M, field.minY - 6, -SEA_REACH_M], max: [ISLAND_SIZE_M + SEA_REACH_M, field.maxY + 24, ISLAND_SIZE_M + SEA_REACH_M] };
 const [ground, solid, stoneMat] = [GROUND_MATERIAL, SOLID_MATERIAL, STONE_MATERIAL].map((m) => renderer.material(m)) as [Material, Material, Material];
-if (q.get('hlod') === '1') towerGroup(engine, solid, field, seed);
+if (q.text('hlod') === '1') towerGroup(engine, solid, field, seed);
 const meshLayer = (material: Material, data: MeshData, albedo: [number, number, number], extra: Uniforms = {}): MeshLayer =>
   new MeshLayer({ material, mesh: renderer.createMesh(data, material), uniforms: { u_albedo: { vec3: albedo }, ...extra } });
 const stones = (shape: MeshData, data: InstanceData, albedo: [number, number, number], glowBand: number): InstanceBatch => {
@@ -112,7 +108,7 @@ engine.onExtract((alpha) => {
   rigLayer.lamps = Math.min(1, Math.max(0, (4 - env.sun().elevationDeg) / 8));
 });
 engine.add(rigLayer);
-if (q.has('tick')) (sim.seek(num('tick', 0)), sim.pause());
+if (q.given('tick')) (sim.seek(num('tick', 0)), sim.pause());
 
 // --- Keys and the script interface -------------------------------------------------------------------------------------
 const KEYS: Record<string, () => void> = {
@@ -125,13 +121,27 @@ const KEYS: Record<string, () => void> = {
   '=': () => sim.setSpeed(Math.min(16, sim.speed * 2)),
   c: () => engine.command('call'),
 };
-window.addEventListener('keydown', (e) => KEYS[e.key.toLowerCase()] && (KEYS[e.key.toLowerCase()]!(), engine.invalidate()));
+bindKeys(window, KEYS, { by: 'key', repeat: true, afterKey: () => engine.invalidate() });
 
-const now = <T>(f: () => T): T => (f(), engine.renderNow(), undefined as T);
-(window as unknown as { __wh: unknown }).__wh = {
-  kind: 'orbit',
-  ready: new Promise<void>((resolve) => requestAnimationFrame(() => (engine.renderNow(), resolve()))),
-  presets: () => [
+// Marks (key N): notes pinned to points of the island, picked against its height field with the sea over it (stones,
+// figures and the cart are not in the pick). A mark's hash is the page's own with the tick of the figures (`tick=`, so
+// the figures stand where they stood) and the exact view. Only in the dev server (the live demos have none);
+// `__wh.marks` is the script interface.
+const marks = import.meta.env.DEV
+  ? installEngineMarking(engine, {
+      pick: heightPick((x, z) => Math.max(field.heightAt(x, z), SEA_Y), { maxDistanceM: SEA_REACH_M, topM: field.maxY + 20, surface: 'island ground or sea' }),
+      hash: () => {
+        const p = new URLSearchParams(location.hash.slice(1));
+        p.set('tick', String(sim.tick));
+        return p.toString();
+      },
+    })
+  : null;
+
+// The script interface (`window.__wh`; the engine's `exposeScriptApi`), made last so its members follow the finished
+// setup: the orbit's views, the clocks, the figures' tick (`setTick`), the numbers, the frame's cost, the shader check.
+exposeScriptApi(engine, {
+  presets: [
     { name: 'orbit-a', yawDeg: 35, pitchDeg: 24, distance: 105 },
     { name: 'orbit-b', yawDeg: 200, pitchDeg: 14, distance: 70 },
     { name: 'close', yawDeg: 300, pitchDeg: 26, distance: 42 },
@@ -139,31 +149,20 @@ const now = <T>(f: () => T): T => (f(), engine.renderNow(), undefined as T);
     { name: 'track', target: trackStop, yawDeg: 250, pitchDeg: 20, distance: 15 },
     { name: 'track-b', target: trackStop, yawDeg: 160, pitchDeg: 32, distance: 20 },
   ],
-  setView: (v: { target?: [number, number, number]; yawDeg?: number; pitchDeg?: number; distance?: number }) => now(() => view.setState(v)),
-  getView: () => view.state(),
-  setTimeOfDay: (h: number) => now(() => (env.day.pause(), env.day.set(h))),
-  setTime: (s: number) => now(() => (env.time.pause(), env.time.set(s))),
-  setTick: (n: number) => now(() => (sim.pause(), sim.seek(n))),
-  // With ground=follow the ground keeps what it has and goes on from there.
-  setWeather: (name: string) => now(() => (env.weather = { ...DEFAULT_WEATHER, ...weatherOf(name), ...(groundFollows ? { snowCover: env.weather.snowCover, wetness: env.weather.wetness } : {}) })),
-  rigs: () => ({ ...rigLayer.counts, track: life.track.table.count }),
-  stats: () => ({ ...renderer.lastStats, renderer: engine.device.name, seed, tick: sim.tick, state: sim.stateHash(), figures: t.count, glow: engine.link.value(glow)?.strength ?? 0 }),
-  benchmark: (n: number): number => renderer.benchmark(view, n),
-};
-
-// Marks (key N): notes pinned to points of the island, picked against its height field with the sea over it (stones,
-// figures and the cart are not in the pick). A mark's hash is the page's own with the tick of the figures (`tick=`, so
-// the figures stand where they stood) and the exact view. Only in the dev server (the live demos have none);
-// `__wh.marks` is the script interface.
-if (import.meta.env.DEV) {
-  const marks = installEngineMarking(engine, {
-    pick: heightPick((x, z) => Math.max(field.heightAt(x, z), SEA_Y), { maxDistanceM: SEA_REACH_M, topM: field.maxY + 20, surface: 'island ground or sea' }),
-    hash: () => {
-      const p = new URLSearchParams(location.hash.slice(1));
-      p.set('tick', String(sim.tick));
-      return p.toString();
+  stats: () => ({ seed, figures: t.count, glow: engine.link.value(glow)?.strength ?? 0 }),
+  marks,
+  commands: {
+    setWeather: {
+      // With ground=follow the ground keeps what it has and goes on from there.
+      run: (name: string) => {
+        const ground = groundFollows ? { snowCover: env.weather.snowCover, wetness: env.weather.wetness } : {};
+        env.setWeather({ ...weatherPreset(name), ...ground });
+        engine.renderNow();
+      },
+      description: `Sets a named weather (${Object.keys(WEATHER).join(', ')}) and draws the frame; with ground=follow the ground keeps its snow and wetness.`,
+      args: 'name',
     },
-  });
-  Object.assign((window as unknown as { __wh: object }).__wh, { marks });
-}
+    rigs: { run: () => ({ ...rigLayer.counts, track: life.track.table.count }), description: 'The instanced rigs drawn (the cart and the porters) and the rows of the track.' },
+  },
+});
 engine.start();

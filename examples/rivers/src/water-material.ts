@@ -43,8 +43,7 @@ void main() {
 
 const FS = /* glsl */ `#include <header>
 #include <noise>
-#include <lighting>
-#include <sky>
+#include <surface>
 in vec3 v_world;
 in float v_depth;
 in vec2 v_flow;
@@ -100,7 +99,7 @@ void main() {
   vec3 body = mix(vec3(0.07, 0.22, 0.2), vec3(0.03, 0.14, 0.24), smoothstep(0.3, 4.0, d));
   body = mix(body, vec3(0.02, 0.12, 0.27), sea * smoothstep(2.0, 18.0, d));
   float sun = sunVisibility(v_world, vec3(0.0, 1.0, 0.0), 1.0);
-  vec3 c = toDisplay(body * u_warmTint.rgb * lightOn(vec3(0.0, 1.0, 0.0), sun, 1.0));
+  vec3 c = toDisplay(surfaceLight(body, vec3(0.0, 1.0, 0.0), v_world, sun, 1.0));
   float alpha = 1.0 - exp(-path * 1.5);
 
   // The mirror of the sky and the glint of the sun.
@@ -143,7 +142,7 @@ void main() {
 
   // A dry vertex of a drawn cell lies under the bank; where the bank is missing (beside a fall) the sheet ends.
   alpha *= smoothstep(-0.012, 0.0, v_depth);
-  o_color = vec4(aerialPerspective(applyFog(c, v_world), v_world), alpha);
+  o_color = vec4(surfaceAir(c, v_world), alpha);
 }`;
 
 export const WATER_MATERIAL: MaterialDesc = {

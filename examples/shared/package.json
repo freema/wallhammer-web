@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "license": "MIT",
-  "description": "Code used by more than one example of wallhammer-web: the pathfinder figure, its mesh builder, its kind of figure and its signs. Not a page.",
+  "description": "Code used by more than one example of wallhammer-web: the figures and what they are built with, the compact car, and the GLSL shared by the pages with streamed cells. Not a page.",
   "scripts": {
     "typecheck": "tsc --noEmit"
   },

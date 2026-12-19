@@ -101,7 +101,7 @@ export class PlanetLayer extends MeshLayer {
     this.right = normalize(cross(this.dir, [0, 1, 0]));
     this.up = cross(this.right, this.dir);
     this.sinR = Math.sin((radiusDeg * Math.PI) / 180);
-    renderer.beforeFrame.push((view) => this.aim(view));
+    renderer.onBeforeFrame((view) => this.aim(view));
   }
 
   /** Corner rays of the view, scaled to a common depth along the view direction. */

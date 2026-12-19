@@ -543,3 +543,33 @@ vec3 toDisplay(vec3 c) {
 }
 
 export const LIGHTING = lightingGlsl();
+
+/**
+ * The `<surface>` include (registered by the environment link; it needs `<lighting>` and `<sky>`): the light of a lit
+ * surface in the canonical order. `surfaceLight(albedo, n, worldPos, sun, ao)` is the surface colour × the hour's tint
+ * (`u_warmTint.rgb`) × `lightOnAt` (the sun's share `sun` from `sunVisibility`, the surroundings' share `ao`); a sixth
+ * argument adds light of the material's own to `lightOnAt` (point lights). `surfaceAir(display, worldPos)` is
+ * `applyFog` then `aerialPerspective` on a screen colour. `shadeSurface` with the same arguments as `surfaceLight` is
+ * `surfaceAir(toDisplay(surfaceLight(…)), worldPos)`; `shadeSurface(albedo, n, worldPos)` takes the sun's share from
+ * `sunVisibility(worldPos, n, 1.0)` and `ao` 1.
+ */
+export const SURFACE_GLSL = /* glsl */ `
+vec3 surfaceLight(vec3 albedo, vec3 n, vec3 worldPos, float sun, float ao) {
+  return albedo * u_warmTint.rgb * lightOnAt(worldPos, n, sun, ao);
+}
+vec3 surfaceLight(vec3 albedo, vec3 n, vec3 worldPos, float sun, float ao, vec3 extra) {
+  return albedo * u_warmTint.rgb * (lightOnAt(worldPos, n, sun, ao) + extra);
+}
+vec3 surfaceAir(vec3 display, vec3 worldPos) {
+  return aerialPerspective(applyFog(display, worldPos), worldPos);
+}
+vec3 shadeSurface(vec3 albedo, vec3 n, vec3 worldPos, float sun, float ao) {
+  return surfaceAir(toDisplay(surfaceLight(albedo, n, worldPos, sun, ao)), worldPos);
+}
+vec3 shadeSurface(vec3 albedo, vec3 n, vec3 worldPos, float sun, float ao, vec3 extra) {
+  return surfaceAir(toDisplay(surfaceLight(albedo, n, worldPos, sun, ao, extra)), worldPos);
+}
+vec3 shadeSurface(vec3 albedo, vec3 n, vec3 worldPos) {
+  return shadeSurface(albedo, n, worldPos, sunVisibility(worldPos, n, 1.0), 1.0);
+}
+`;

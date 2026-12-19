@@ -238,7 +238,7 @@ async function ownedTickets(): Promise<Result> {
     for (const c of act.uploads) m.resident(c, 1000);
   }
   const before = m.planPasses();
-  a.center[0] = 100;
+  (a.center as unknown as number[])[0] = 100;
   const b: Ticket = { id: 'camera', kind: 'camera', center: [0, 0, 0], altitude: 120, base: 0 };
   m.update([b]);
   const after = m.planPasses();

@@ -1,5 +1,5 @@
 import type { PassName } from '../base/material.ts';
-import type { AdaptiveLod } from '../core/adaptive-lod.ts';
+import type { AdaptiveLod, AdaptiveLodUpdate } from '../core/adaptive-lod.ts';
 import type { MeshLayer } from './renderer.ts';
 
 /**
@@ -38,8 +38,11 @@ export class MeshLodGroup {
   /** Uploaded children still waiting for a program. A demand-driven renderer can schedule another frame. */
   get pendingPrograms(): number { return this.pending; }
 
-  /** Call before drawing, including after uploads and evictions at a stationary camera. */
-  update(radiusM: number, distanceM: number, viewportHeightPx: number, verticalFovRadians: number): boolean {
+  /**
+   * Call before drawing, including after uploads and evictions at a stationary camera, with the group's radius and
+   * distance and the view's height and vertical field of view (`AdaptiveLod.update`, which throws on an invalid view).
+   */
+  update(o: Omit<AdaptiveLodUpdate, 'childrenReady'>): boolean {
     let ready = 0, pending = 0;
     for (const layer of this.children) {
       if (!layer.mesh) continue;
@@ -50,9 +53,10 @@ export class MeshLodGroup {
       if (complete) ++ready;
       else ++pending;
     }
+    // The selector checks the view first: a refused view throws here and leaves the group as it was.
+    const detail = this.lod.update({ ...o, childrenReady: ready === this.children.length });
     this.count = ready;
     this.pending = pending;
-    const detail = this.lod.update(radiusM, distanceM, viewportHeightPx, verticalFovRadians, ready === this.children.length);
     if (detail !== this.detailed) {
       for (const pass of this.passes) {
         if (detail) this.proxy.passes.delete(pass);

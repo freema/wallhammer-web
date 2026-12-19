@@ -21,7 +21,7 @@ export interface DrapeOptions {
   tileQuads?: number;
   /** Use every n-th vertex of the field. Default 1 (the field's own density). */
   every?: number;
-  /** Where the field's origin lies in the coordinates the sheet is drawn in. Default [0, 0]. */
+  /** Where the field's vertex (0, 0) lies in the coordinates the sheet is drawn in. Default the field's `originX`, `originZ`. */
   origin?: readonly [number, number];
 }
 
@@ -36,18 +36,18 @@ export interface DrapeTile {
 export function drapeEvery(field: HeightField, maxVertices: number, rect?: DrapeOptions['rect']): number {
   const w = rect ? Math.min(field.sizeX, rect.x1) - Math.max(0, rect.x0) : field.sizeX;
   const d = rect ? Math.min(field.sizeZ, rect.z1) - Math.max(0, rect.z0) : field.sizeZ;
-  const full = (Math.max(0, w) / field.step + 1) * (Math.max(0, d) / field.step + 1);
+  const full = (Math.max(0, w) / field.stepM + 1) * (Math.max(0, d) / field.stepM + 1);
   return Math.max(1, Math.ceil(Math.sqrt(full / Math.max(1, maxVertices))));
 }
 
 /** Tiles of a sheet over the field. An empty list when the rectangle misses the field. */
 export function drapeTiles(field: HeightField, o: DrapeOptions = {}): DrapeTile[] {
-  const { cols, rows, step, heights } = field;
+  const { cols, rows, stepM: step, heights } = field;
   const every = Math.max(1, Math.floor(o.every ?? 1));
   const lift = o.liftM ?? 0.15;
   const tileQuads = Math.max(1, Math.min(255, Math.floor(o.tileQuads ?? 64)));
-  const ox = o.origin?.[0] ?? 0;
-  const oz = o.origin?.[1] ?? 0;
+  const ox = o.origin?.[0] ?? field.originX;
+  const oz = o.origin?.[1] ?? field.originZ;
   const rect = o.rect ?? { x0: 0, z0: 0, x1: field.sizeX, z1: field.sizeZ };
   // The sheet's own grid: vertex (ci, cj) stands on field vertex (ci · every, cj · every), the last one on the edge.
   const lastCi = Math.ceil((cols - 1) / every);

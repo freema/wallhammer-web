@@ -23,7 +23,7 @@
 
 import { MotionGraph, MotionGraphDef, Pose, SeatTransition, TwoBoneReach, WeightFade, blendPose, headingRoot, solvePose, speedWeights } from 'wallhammer-web/motion';
 import type { SeatTransitionOptions, Socket, SocketSeat } from 'wallhammer-web/motion';
-import { Walker, newWalkIntent, releaseToWalker } from 'wallhammer-web/world';
+import { WALKER_PRESETS, Walker, newWalkIntent, releaseToWalker } from 'wallhammer-web/world';
 import type { CollisionWorld, StandSpotOptions, WalkIntent, WalkerSetup } from 'wallhammer-web/world';
 import { FigureActs } from '../../shared/src/figures/acts.ts';
 import type { FigureInput } from '../../shared/src/figures/kind.ts';
@@ -56,29 +56,10 @@ export const RIDE_SEAT: SeatTransitionOptions = {
   release: { seconds: DISMOUNT_S + 0.12, weightFrom: 0.12, weightSeconds: 0.85 * DISMOUNT_S, rise: 0.85, riseFrom: 0.35 * DISMOUNT_S, riseTo: 0.9 * DISMOUNT_S },
 };
 
-/** The walker of a steed of the speeds `s` (its walk, its gallop as the run). */
+/** The walker of a steed of the speeds `s`: the engine's `largeQuadruped` preset with its walk, and its gallop as the run. */
 export function steedWalker(s: Readonly<SteedSpeeds>): Partial<WalkerSetup> {
-  return { ...STEED_WALKER, walkSpeed: s.walk, runSpeed: s.gallop };
+  return { ...WALKER_PRESETS.largeQuadruped, walkSpeedMps: s.walk, runSpeedMps: s.gallop };
 }
-
-/** The steed's walker, without its speeds (`steedWalker` adds them from the kind). */
-export const STEED_WALKER: Partial<WalkerSetup> = {
-  radius: 0.75,
-  height: 3.1,
-  acceleration: 2.6,
-  runAcceleration: 2.8,
-  deceleration: 4.5,
-  turnSpeed: 1.4,
-  turnSpeedAtRun: 0.5,
-  jumpSpeed: 0,
-  maxStepUp: 0.35,
-  maxSlopeDeg: 38,
-  // Four legs lose less uphill than two; steep descents are taken carefully.
-  uphillSpeedLoss: 0.5,
-  downhillSpeedGain: 0.3,
-  downhillSpeedLoss: 1.2,
-  slopeSpeedFloor: 0.4,
-};
 
 export type RideMode = 'off' | 'mounting' | 'on' | 'dismounting';
 
@@ -164,7 +145,7 @@ export class Ride {
     this.rider = rider;
     this.riderWalker = riderWalker;
     const rs = riderWalker.setup;
-    this.stand = { radius: rs.radius, height: rs.height, maxStepUp: rs.maxStepUp };
+    this.stand = { radiusM: rs.radiusM, heightM: rs.heightM, maxStepUpM: rs.maxStepUpM };
     const rk = rider.kind;
     this.acts = new FigureActs(rk);
     // The grips are near the arms' full length: pulled in late, so the hands close on them.
@@ -209,13 +190,13 @@ export class Ride {
     this.gripR = s.gripR!;
     this.stirrupL = s.stirrupL!;
     this.stirrupR = s.stirrupR!;
-    this.heightAt = (hx, hz) => this.world.groundAt(hx, hz, this.walker.position[1]! + 0.6, 0);
+    this.heightAt = (hx, hz) => this.world.groundBelow(hx, this.walker.position[1]! + 0.6, hz, 0);
     this.put(x, z, yaw);
   }
 
   /** Puts the steed standing at (x, z) with the heading `yaw`; a rider stays on. */
   put(x: number, z: number, yaw: number): void {
-    const y = this.world.groundAt(x, z, 1e4, 0);
+    const y = this.world.topAt(x, z);
     this.walker.teleport(x, y, z, yaw);
     this.gait.reset(x, y, z, yaw, this.heightAt);
     this.clock = this.time(1);
@@ -252,7 +233,7 @@ export class Ride {
   /** Walk or trot as the steed's slower gait (Shift gallops). */
   setTrot(on: boolean): void {
     this.trot = on;
-    this.walker.retune({ walkSpeed: on ? this.speeds.trot : this.speeds.walk });
+    this.walker.retune({ walkSpeedMps: on ? this.speeds.trot : this.speeds.walk });
   }
 
   /**
@@ -304,7 +285,7 @@ export class Ride {
     const p = w.position, yaw = w.yaw;
     const x = p[0]! - Math.cos(yaw) * this.side * SIDE_M, z = p[2]! + Math.sin(yaw) * this.side * SIDE_M;
     out[0] = x;
-    out[1] = this.world.groundAt(x, z, p[1]! + 0.4, 0.4);
+    out[1] = this.world.groundBelow(x, p[1]! + 0.4, z, 0.4);
     out[2] = z;
     out[3] = yaw;
   }
@@ -467,7 +448,7 @@ export class Ride {
       const s = this.side;
       at[0] = r[9]! + r[0]! * s * SIDE_M;
       at[2] = r[11]! + r[2]! * s * SIDE_M;
-      at[1] = this.world.groundAt(at[0], at[2], r[10]! + 0.4, 0.4);
+      at[1] = this.world.groundBelow(at[0], r[10]! + 0.4, at[2], 0.4);
       at[3] = this.walker.renderYaw(1);
     } else (at[0] = gx), (at[1] = gy), (at[2] = gz), (at[3] = gyaw);
     const pl = tr.place(at, seatY, this.place);

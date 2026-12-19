@@ -23,7 +23,7 @@ npm install wallhammer-web
 
 ## Where the engine lives
 
-The engine is developed in this repository, at `packages/wallhammer-web`. The repository is a pnpm workspace: the engine, its checks (`tools/`) and the examples that exercise it (`examples/`: `minimal-3d`, `destruction`, `endless`, `planet`, `system`, `fantasy-village`, `movement`, `outpost`, `rivers`), which import the package through the workspace, so a change here reaches them at once. Paths such as `examples/endless/...` in these docs are paths from the repository root.
+The engine is developed in this repository, at `packages/wallhammer-web`. The repository is a pnpm workspace: the engine, its checks (`tools/`) and the examples that exercise it (`examples/`: `minimal-3d`, `destruction`, `endless`, `planet`, `system`, `fantasy-village`, `movement`, `outpost`, `rivers`, `neon-city`), which import the package through the workspace, so a change here reaches them at once. Paths such as `examples/endless/...` in these docs are paths from the repository root.
 
 Projects outside this repository use the published package or keep a copy of a fixed version.
 
@@ -67,7 +67,7 @@ Lookup:
 
 ## Entries
 
-Each engine module has its own entry, `wallhammer-web/<module>`. The root entry `wallhammer-web` re-exports `base`, `platform`, `core`, `gen-core`, `gen-mesh`, `gen-tex`, `gpu`, `camera`, `env`, `world` and `tools`. Import `render`, `sim`, `sim/destruction`, `runtime`, `motion`, `gen-plan`, `gen-arch`, `gen-ground` and `gen-vegetation` from their own entries.
+Each engine module has its own entry, `wallhammer-web/<module>`. The root entry `wallhammer-web` re-exports `base`, `platform`, `core`, `gen-core`, `gen-mesh`, `gen-tex`, `gpu`, `camera`, `env`, `world` and `tools`. Import `render`, `sim`, `sim/destruction`, `runtime`, `motion`, `gen-plan`, `gen-arch`, `gen-ground` and `gen-vegetation` from their own entries. Two entries are for Node only: `wallhammer-web/marks-store` (the marks' dev-server store) and `wallhammer-web/vite` (Vite plugins for a project's `vite.config.ts`: `workerUrls()` bundles the workers handed to the engine in a build, `newFiles()` reports new files to a dev server in a container). [`docs/entries.json`](docs/entries.json) lists every entry with its import path, layer, side (`pure`, `render` or `node`) and purpose.
 
 ```ts
 import { PerspectiveOrbitRig, definePalette } from 'wallhammer-web';
@@ -75,7 +75,7 @@ import { createEngine } from 'wallhammer-web/runtime';
 
 const engine = createEngine({
   canvas: document.querySelector<HTMLCanvasElement>('canvas')!,
-  view: new PerspectiveOrbitRig({ fovYDeg: 40, minDistance: 20, maxDistance: 200 }),
+  view: new PerspectiveOrbitRig({ fovYDeg: 40, minDistanceM: 20, maxDistanceM: 200 }),
   palette: definePalette({ sky: '#6795b1' }),
   background: [0.4, 0.58, 0.69],
   orbitControls: true,
@@ -118,7 +118,7 @@ and a `CLAUDE.md` that contains only `@AGENTS.md`, so Claude Code and Codex read
 
 ## Rules in one paragraph
 
-WebGL appears only in `gpu`. The browser DOM appears only in `platform`. A module imports only lower layers. Content modules import only the generator layers. Generators return plain data and never touch the GPU. Randomness comes from named hash streams, never from `Math.random`. `pnpm check:layers` enforces the import rules; [Architecture](docs/architecture.md) says which rules are checked and which are conventions only.
+WebGL appears only in `gpu`. The browser DOM appears only in `platform`. A module imports only lower layers. Content modules import only `base`, `core` and the generator modules `gen-core`, `gen-mesh` and `gen-tex`. Generators return plain data and never touch the GPU. Randomness comes from named hash streams, never from `Math.random`. `pnpm check:layers` enforces the import rules; [Architecture](docs/architecture.md) says which rules are checked and which are conventions only.
 
 ## Development
 

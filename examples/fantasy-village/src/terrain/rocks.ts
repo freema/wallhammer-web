@@ -12,6 +12,7 @@
 // one static mesh. Colours: grey-violet stone varied per slab, warm and dark strata, moss on what faces up, wet and
 // weedy below the water line.
 
+import { yawToward } from 'wallhammer-web/base';
 import { valueNoise2 } from 'wallhammer-web/gen-core';
 import { MAT, MeshBuilder, PALETTE, bakeAo, compose34, groundAo, hex, hullSolid, mixRgb, rock, scaleRgb, signedDistToRing, smoothstep, vary, VARY_RICH } from '../kit/index.ts';
 import type { ContentModule, RGB, SolidDef, Stream, Vec3 } from '../kit/index.ts';
@@ -185,7 +186,7 @@ export const rocks: ContentModule = {
       const width = s.range(2.6, 4.6, 303, k);
       if (!free(x, z, width / 2 + 0.5)) continue;
       // The face looks downhill.
-      const faceYaw = Math.atan2(-gx, -gz);
+      const faceYaw = yawToward(gx, gz);
       cliff(x, z, faceYaw, width, s.range(1.8, 4.2, 304, k), s.range(2.2, 3.4, 305, k), s.child(5000 + k));
       counts.outcrops++;
     }
@@ -201,7 +202,7 @@ export const rocks: ContentModule = {
         const gx = heightAt(x + e, z) - heightAt(x - e, z), gz = heightAt(x, z + e) - heightAt(x, z - e);
         const width = s.range(3.5, 6, 312, k);
         if (!free(x, z, width / 2, { pads: 3 })) continue;
-        cliff(x, z, Math.atan2(-gx, -gz), width, s.range(3.5, 7, 313, k), s.range(3, 4.5, 314, k), s.child(6000 + k));
+        cliff(x, z, yawToward(gx, gz), width, s.range(3.5, 7, 313, k), s.range(3, 4.5, 314, k), s.child(6000 + k));
         counts.outcrops++;
       }
     }

@@ -1,5 +1,5 @@
 // Headless check of the engine's motion module (`wallhammer-web/motion`) and its post steps, in plain Node, without a
-// browser or graphics. One line per scenario; exit code 1 when a check fails or the run takes over 5 s. Every
+// browser or graphics. One line per scenario; exit code 1 when a check fails or the run uses over 5 s of CPU time. Every
 // skeleton here is a made-up chain of bones (no figure of any game): the module itself holds no motion.
 //
 //   node tools/motion/check.ts            all scenarios      (pnpm check:motion)
@@ -583,7 +583,7 @@ const REACH: Scenario[] = [
     run() {
       // One made-up chain over a slope rising 0.3 m per metre along x and 0.1 along z: with `align` the end bone's axes
       // are those of the plain fit turned by the rotation that takes +y to the ground's normal, the end's joint stays
-      // where the fit put it, and `maxAlign` caps the tilt.
+      // where the fit put it, and `maxAlignRad` caps the tilt.
       const sk = new Skeleton([
         { name: 'hub', parent: -1, joint: [0, 1, 0] },
         { name: 'l1', parent: 0, joint: [0, 0, 0] },
@@ -592,7 +592,7 @@ const REACH: Scenario[] = [
       ]);
       const chains: TwoBoneChain[] = [{ upper: 1, lower: 2, end: 3 }];
       const heightAt = (x: number, z: number): number => 0.3 * x + 0.1 * z;
-      const run = (o: { align?: number; maxAlign?: number }): { w: Float64Array; p: Pose } => {
+      const run = (o: { align?: number; maxAlignRad?: number }): { w: Float64Array; p: Pose } => {
         const p = new Pose(sk);
         setBoneAxisAngle(p, 2, 1, 0, 0, 0.2);
         const w = new Float64Array(sk.count * 12);
@@ -615,7 +615,7 @@ const REACH: Scenario[] = [
       const slope = Math.atan(Math.hypot(0.3, 0.1));
       const plain = run({});
       const tilted = run({ align: 1 });
-      const capped = run({ align: 1, maxAlign: 0.1 });
+      const capped = run({ align: 1, maxAlignRad: 0.1 });
       let err = 0;
       for (let c = 0; c < 3; c++) {
         const want = turned(axis(plain.w, c), k, slope);
@@ -654,7 +654,7 @@ function trunk(): Skeleton {
   ]);
 }
 
-const AIM: AimChain = { bones: [1, 2], shares: [0.4, 0.6], maxYaw: 70 * DEG, maxUp: 30 * DEG, maxDown: 40 * DEG, eye: [0, 0.1, 0] };
+const AIM: AimChain = { bones: [1, 2], shares: [0.4, 0.6], maxYawRad: 70 * DEG, maxUpRad: 30 * DEG, maxDownRad: 40 * DEG, eye: [0, 0.1, 0] };
 
 const POST: Scenario[] = [
   {
@@ -778,7 +778,7 @@ const POST: Scenario[] = [
       const w = new Float64Array(sk.count * 12);
       const root = tiltedRoot(0.6, 0.2, 5, -2, 1);
       const a: AimAngles = { yaw: 0, pitch: 0, goalYaw: 0, goalPitch: 0, faceYaw: 0, facePitch: 0 };
-      let maxYaw = 0;
+      let maxYawRad = 0;
       let maxStep = 0;
       let prev = 0;
       let frontLeft = 0;
@@ -791,7 +791,7 @@ const POST: Scenario[] = [
         const t = inRoot(root, 3 * Math.sin(ang), 1.6, 3 * Math.cos(ang));
         const left = aimChain(sk, p, root, w, AIM, t, 1);
         aimAngles(w, root, AIM, t, a);
-        maxYaw = Math.max(maxYaw, Math.abs(a.faceYaw));
+        maxYawRad = Math.max(maxYawRad, Math.abs(a.faceYaw));
         if (i > 0) maxStep = Math.max(maxStep, Math.abs(a.faceYaw - prev));
         prev = a.faceYaw;
         if (i === steps / 12) frontLeft = left; // 30° to the side
@@ -803,8 +803,8 @@ const POST: Scenario[] = [
       const up = inRoot(root, 0, 9, 1);
       aimChain(sk, p, root, w, AIM, up, 1);
       aimAngles(w, root, AIM, up, a);
-      const ok = maxYaw <= 70 * DEG + 1e-6 && frontLeft < 1e-3 && behind < 1e-6 && maxStep < 2 * DEG && a.facePitch <= 30 * DEG + 1e-6 && a.facePitch > 29 * DEG;
-      return { ok, detail: `facing within ${f(maxYaw / DEG, 2)}° (limit 70°), 30° to the side reached (${frontLeft.toExponential(1)} rad left), straight behind ${f(behind / DEG, 4)}°, largest step ${f(maxStep / DEG, 2)}° per 0.5° of the point; point above: pitch ${f(a.facePitch / DEG, 2)}° (limit 30°)` };
+      const ok = maxYawRad <= 70 * DEG + 1e-6 && frontLeft < 1e-3 && behind < 1e-6 && maxStep < 2 * DEG && a.facePitch <= 30 * DEG + 1e-6 && a.facePitch > 29 * DEG;
+      return { ok, detail: `facing within ${f(maxYawRad / DEG, 2)}° (limit 70°), 30° to the side reached (${frontLeft.toExponential(1)} rad left), straight behind ${f(behind / DEG, 4)}°, largest step ${f(maxStep / DEG, 2)}° per 0.5° of the point; point above: pitch ${f(a.facePitch / DEG, 2)}° (limit 30°)` };
     },
   },
   {
@@ -1080,10 +1080,10 @@ const STATE: Scenario[] = [
       const a = new MotionGraph(def, { seed: 0.3 });
       const p = new Pose(def.skeleton);
       script(a, 0, 200, p);
-      const bytes = a.save();
+      const bytes = a.saveState();
       const ha = script(a, 200, 300, p);
       const b = new MotionGraph(def, { seed: 0.3 });
-      b.restore(bytes);
+      b.loadState(bytes);
       const hb = script(b, 200, 300, p);
       return { ok: ha === hb, detail: `${bytes.length} bytes of state; 300 frames after the save: ${ha.toString(16)} / after restore ${hb.toString(16)}` };
     },
@@ -1132,7 +1132,7 @@ const STATE: Scenario[] = [
       for (let k = 30; k < 30 + frames; k++) frame(k);
       const ms = (performance.now() - t0) / frames;
       const grew = (process.memoryUsage().heapUsed - heap0) / frames;
-      const state = figs[0]!.byteLength;
+      const state = figs[0]!.stateBytes;
       return { ok: ms < 8, detail: `${f(ms, 2)} ms per frame for ${n} figures (3 layers, 20 bones; update + evaluate + solve), state ${state} B per figure, heap change ${f(grew / 1024, 1)} KiB per frame (informative)` };
     },
   },
@@ -1254,12 +1254,12 @@ function lagBody(): Skeleton {
     { name: 'link3', parent: 3, joint: [0, -0.14, -0.02] },
   ]);
 }
-const LAG: LagChain = { bones: [2, 3, 4], end: [0, -0.14, 0], stiffness: 60, damping: 8, gravity: 0, maxAngle: 50 * DEG };
+const LAG: LagChain = { bones: [2, 3, 4], end: [0, -0.14, 0], stiffness: 60, damping: 8, gravity: 0, maxAngleRad: 50 * DEG };
 /** How far a chain drawn at calls shorter than its step may be from one drawn at its step's rate, share of its length. */
 const LAG_CUT = 0.01;
 
 /** A root at (x, y, z) turned by `yaw` about y. */
-function yawRoot(yaw: number, x: number, y: number, z: number, out = new Float64Array(12)): Float64Array {
+function yawRoot(yaw: number, x: number, y: number, z: number, out: Float64Array = new Float64Array(12)): Float64Array {
   const c = Math.cos(yaw), s = Math.sin(yaw);
   out.set([c, 0, -s, 0, 1, 0, s, 0, c, x, y, z]);
   return out;
@@ -1354,7 +1354,7 @@ const LAGS: Scenario[] = [
       lagRun(600, (i, r) => {
         const t = i / 60;
         void yawRoot(t * 2 * Math.PI, Math.sin(t * 6 * Math.PI) * 0.4, Math.abs(Math.sin(t * 5 * Math.PI)) * 0.8, Math.cos(t * 6 * Math.PI) * 0.4, r);
-      }, { ...LAG, maxAngle: lim, gravity: 1 }, (_, lag, __, m) => {
+      }, { ...LAG, maxAngleRad: lim, gravity: 1 }, (_, lag, __, m) => {
         most = Math.max(most, m);
         for (const a of lag.angles) each = Math.max(each, a);
       });
@@ -1394,7 +1394,7 @@ const LAGS: Scenario[] = [
         most = Math.max(most, m);
         void lag;
       });
-      return { ok: afterJump === 0 && finite && most <= LAG.maxAngle + 1e-4, detail: `the frame after a 200 m jump: angle ${afterJump}; a 5 s and a NaN frame: finite ${finite}, largest angle ${f(most / DEG, 2)}° (limit ${f(LAG.maxAngle / DEG, 0)}°)` };
+      return { ok: afterJump === 0 && finite && most <= LAG.maxAngleRad + 1e-4, detail: `the frame after a 200 m jump: angle ${afterJump}; a 5 s and a NaN frame: finite ${finite}, largest angle ${f(most / DEG, 2)}° (limit ${f(LAG.maxAngleRad / DEG, 0)}°)` };
     },
   },
   {
@@ -1465,7 +1465,7 @@ const LAGS: Scenario[] = [
         const t = i / 144;
         yawRoot(Math.sin(t * 3), Math.sin(t * 5) * 0.5, 0, 4 * t, r);
         return 1 / 144;
-      }, { ...LAG, maxAngle: 0 }, (_, __, ___, m) => void (worst = Math.max(worst, m)));
+      }, { ...LAG, maxAngleRad: 0 }, (_, __, ___, m) => void (worst = Math.max(worst, m)));
       const ok = apart < 1e-9 && Math.max(...ref) > 1 * DEG && worst < 1e-6;
       return { ok, detail: `frames of 1/120 s against 1/60 s: angles after each step differ by ${apart.toExponential(1)} rad (swing ${f(Math.max(...ref) / DEG, 1)}°); limit 0 with frames of 1/144 s: largest drawn angle ${f(worst / DEG, 4)}°` };
     },
@@ -1629,7 +1629,7 @@ const SEAT: Scenario[] = [
     run() {
       // An arm of one body reaches a socket of another and takes its turn; without the end rotation only the point.
       const { world: cw, socket } = carrier(0.5, 0.3);
-      const sock = { bone: socket.bone, local: [...socket.local.slice(0, 9), 0.25, 0.45, 0.35] };
+      const sock = { bone: socket.bone, local: [...Array.from(socket.local).slice(0, 9), 0.25, 0.45, 0.35] };
       const at = socketTransform(cw, sock, new Float64Array(12));
       const sk = chain3();
       const p = new Pose(sk);
@@ -1735,7 +1735,7 @@ const SEAT: Scenario[] = [
       a.attach(1, 2, 3, 0.5, 0.4);
       for (let i = 0; i < 37; i++) a.advance(1 / 60);
       const b = new SeatTransition(SEAT_TIMELINE);
-      b.restore(a.save());
+      b.loadState(a.saveState());
       const out: number[] = [];
       for (let i = 0; i < 200; i++) {
         a.advance(1 / 60);
@@ -1746,7 +1746,7 @@ const SEAT: Scenario[] = [
       const same = out.every((v) => v === 0) && a.phase === b.phase;
       let refused = false;
       try {
-        b.restore(new Uint8Array(88));
+        b.loadState(new Uint8Array(88));
       } catch {
         refused = true;
       }
@@ -1960,7 +1960,7 @@ const STEPS: Scenario[] = [
       let fewest = 4;
       let farthest = 0;
       let downs = 0;
-      const c = stepRun(path, 60, (i, c, root) => {
+      const c = stepRun(path, 60, (_i, c, root) => {
         let n = 0;
         for (let l = 0; l < 4; l++) {
           n += c.planted[l]!;
@@ -2067,16 +2067,16 @@ const STEPS: Scenario[] = [
       let saved: Uint8Array | null = null;
       let tailA = 2166136261;
       stepRun(RAMP, 60, (i, c) => {
-        if (i === 300) saved = c.save();
+        if (i === 300) saved = c.saveState();
         if (i > 300) tailA = stepFingerprint(c, tailA);
       });
       const other = new StepCycle(STEP_DESC);
-      other.restore(saved!);
+      other.loadState(saved!);
       let tailB = 2166136261;
       stepRun(RAMP, 60, (i, c) => {
         if (i > 300) tailB = stepFingerprint(c, tailB);
       }, other, 301);
-      return { ok: tailA === tailB, detail: `${other.byteLength} bytes; the rest after a restore ${tailA.toString(16)} / ${tailB.toString(16)}` };
+      return { ok: tailA === tailB, detail: `${other.stateBytes} bytes; the rest after a restore ${tailA.toString(16)} / ${tailB.toString(16)}` };
     },
   },
   {
@@ -2091,25 +2091,25 @@ const STEPS: Scenario[] = [
       stepRun(RAMP, 60, (i, c) => {
         if (at < 0 && i >= 300 && c.data[c.data.length - 1] === 0) {
           at = i;
-          const b = c.save();
+          const b = c.saveState();
           old = b.slice(0, b.length - 8);
           new DataView(old.buffer).setFloat64(0, OLD_TAG, true);
         }
         if (at >= 0 && i > at) tailA = stepFingerprint(c, tailA);
       });
       const other = new StepCycle(STEP_DESC);
-      other.restore(old!);
+      other.loadState(old!);
       let tailB = 2166136261;
       stepRun(RAMP, 60, (i, c) => {
         if (i > at) tailB = stepFingerprint(c, tailB);
       }, other, at + 1);
       let refused = false;
       try {
-        other.restore(old!.subarray(0, old!.length - 8));
+        other.loadState(old!.subarray(0, old!.length - 8));
       } catch {
         refused = true;
       }
-      return { ok: tailA === tailB && at >= 0 && refused, detail: `a ${old!.length}-byte state of the older layout (now ${other.byteLength}) read at frame ${at}; the rest ${tailA.toString(16)} / ${tailB.toString(16)}; a short one refused ${refused}` };
+      return { ok: tailA === tailB && at >= 0 && refused, detail: `a ${old!.length}-byte state of the older layout (now ${other.stateBytes}) read at frame ${at}; the rest ${tailA.toString(16)} / ${tailB.toString(16)}; a short one refused ${refused}` };
     },
   },
   {
@@ -2288,7 +2288,9 @@ const PACKAGES: { label: string; scenarios: Scenario[] }[] = [
   { label: 'steps of several legs', scenarios: STEPS },
 ];
 
+// CPU time of this process, not wall time (see tools/walk/check.ts): a loaded machine must not fail the run.
 const LIMIT_MS = 5000;
+const cpuStart = process.cpuUsage();
 const filter = process.argv[2] ?? '';
 const start = performance.now();
 let failed = 0;
@@ -2313,6 +2315,8 @@ for (const pkg of PACKAGES) {
   }
 }
 const total = performance.now() - start;
-const late = total > LIMIT_MS;
-console.log(`motion: ${run - failed} of ${run} scenarios ok, ${total.toFixed(0)} ms${late ? ` (over the limit of ${LIMIT_MS} ms)` : ''}`);
+const used = process.cpuUsage(cpuStart);
+const cpuMs = (used.user + used.system) / 1000;
+const late = cpuMs > LIMIT_MS;
+console.log(`motion: ${run - failed} of ${run} scenarios ok, ${total.toFixed(0)} ms (${cpuMs.toFixed(0)} ms of CPU${late ? `, over the limit of ${LIMIT_MS} ms` : ''})`);
 if (failed > 0 || late || run === 0) process.exit(1);

@@ -141,15 +141,18 @@ export function systemMarkHost(page: SystemMarkPage): MarkHost {
 
   /** A view put back before the plan's surface was there, and the rig's state right after; put back once more then. */
   let again: { hash: string; rig: string; after: string } | null = null;
-  engine.renderer.beforeFrame.unshift(() => {
-    if (!again || !page.surfaceReady()) return;
-    const a = again;
-    again = null;
-    // Moved meanwhile (keys, a flight): the developer's view wins.
-    if (rigViewText(rig) !== a.after) return;
-    page.gotoHash(a.hash);
-    restoreRigView(rig, a.rig);
-  });
+  engine.renderer.onBeforeFrame(
+    () => {
+      if (!again || !page.surfaceReady()) return;
+      const a = again;
+      again = null;
+      // Moved meanwhile (keys, a flight): the developer's view wins.
+      if (rigViewText(rig) !== a.after) return;
+      page.gotoHash(a.hash);
+      restoreRigView(rig, a.rig);
+    },
+    { early: true },
+  );
 
   return {
     ...base,

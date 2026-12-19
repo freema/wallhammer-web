@@ -6,6 +6,458 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.12.0
+
+### Added
+
+- `Simulation.removeSystem(name, run?)` removes a system (not during a tick). `Command.issuedIn` names the tick whose system or handler queued a command; the input of a run is the log without it.
+- `Layer.dispose?()`: the optional release of a layer's GPU resources. The renderer never calls it; `Engine.dispose` calls it only for the layers the engine made.
+- `HeadlessEngine.onInput`, `onExtract` and `system` return a function that removes the hook (from the next frame on) or the system, as `animateWhile` does.
+- `exposeScriptApi(engine, options?)` (`wallhammer-web/tools`, also in the root entry) puts one standard script interface on the page's global object (`window.__wh` by default) for picture and benchmark tools, tests and agents: `contract`, `version`, `kind`, `ready`, `settled(timeoutMs?)`, `isSettled()`, `presets()`, `setView(view | name)`, `getView()`, `setTime`, `setTimeOfDay`, `setTick`, `setWeather`, `stats()`, `measureFrame`/`benchmark`, `profile`/`profileText`, `shaders()`, `hash()`, `marks`, `help()` and `dispose()`. A member exists only where it applies (no stubs). Views are the rigs' own state fields (orbit, free, follow). The page adds typed commands (`options.commands`), which `help()` lists with their arguments. Types `ScriptApi`, `ScriptApiOptions`, `ScriptApiWith`, `ScriptCommand`, `ScriptKind`, `ScriptMember`, `ScriptStats`, `ScriptView`, `ViewPreset`; `SCRIPT_API_CONTRACT`. See the new page `docs/automation.md`.
+- `Device.checkPrograms()` and `Engine.checkShaders()` check every shader program made so far without throwing. They return one `ProgramFault` (`label`, `stage` `'vertex' | 'fragment' | 'link'`, `log`, `lines` around the line the log names) per failed program, also for programs no frame has drawn yet, and again on every call. A failed program still throws on its first use. `Program.check()` is the same for one program.
+- `Engine.settle(options?)` renders frames until no program compiles, every streamed world of `worlds` is idle and `until()` holds, then one more. It resolves false after `timeoutMs` (default 60 000). `Engine.isSettled(options?)` is the same test without rendering. Types `SettleOptions`, `SettleWorld`.
+- `StreamedWorld.idle`: `settled`, not `busy` and not `fading`. It is what a picture waits for.
+- `ENGINE_VERSION` (`wallhammer-web/base`): the package's version as a string. `check:docs` fails (`[version]`) when it differs from `package.json`.
+- `exposeGlobal(name, value)` and `addressHash()` (`wallhammer-web/platform`): put a value on the page's global object and take it off again, and read the URL hash.
+- `base`: `sub`, `length`, `lengthSq`, `distance` and `distanceSq`. The vector functions (`dot`, `cross`, `crossInto`, `normalize`, `scale`, `add`) take read-only and typed-array input (`ArrayLike<number>`); their results are unchanged.
+- `gen-core`: `MinHeap`, a binary min-heap of (key, id) pairs that pops equal keys by the smaller id, so a search gives the same result on every machine. `drainGrid`, `routeGrid`, `routeRegions` and `RegionNav` now run on it, with unchanged results.
+- `PointLight.phase`: a light's own flicker phase, so its flicker no longer shifts when another light is removed. Without it the phase is the light's index, as before. `pointLightFlicker(timeS, phase, flicker)` in `core` is the flicker's CPU twin.
+- `PointLightSet.edgeFade` (also an option) dims lights at the edge of the per-frame selection instead of popping them. `PointLight.importance` counts a light that many metres nearer when the set chooses. Both are off by default.
+- `core`: `applyDisplayGrade(rgb, grade, out?)`, the CPU twin of the display grade. `DisplayGrade` and `DEFAULT_DISPLAY_GRADE` are now exported by `core` as well as by `gpu`; the root entry exports core's.
+- `CollisionWorld.nearestStandSpot(x, y, z, radius, height, options?, out?)` finds the nearest place round a point where a body fits and stands. It searches deterministic rings (`ringM`, `reachM`) and returns null when nothing fits.
+- Rain and snow that loop: `PrecipitationLayer.loopS` (also `precipitation: { loopS }`), `precipitationClock(timeS, lifeS, loopS?)` and `precipitationLoopLife`. The landing marks and the look `'screen'` do not loop. Off by default.
+- `dispose()` on `SkyLayer`, `AtmosphereLayer`, `CloudShadowLayer` and `PrecipitationLayer`. It frees the atmosphere's tables and sky table and the cloud shadows' target, and takes the layers' frame hooks out. `Engine.dispose` calls it; a second call does nothing.
+- `Simulation.systemCount`: how many systems are registered.
+- `ScriptApiOptions.timeOfDay`: whether `exposeScriptApi` adds `setTimeOfDay` (default: the environment's `'day'` mode). Set it false on a page that puts the sun itself (through `env.observer`), so the member does not exist there instead of doing nothing.
+- `CollisionWorld.topAt(x, z, radius?)`: the highest ground at a column from any height (the base or the highest standable top). It replaces the `groundAt(x, z, 1e4, 0)` idiom.
+- `setDown(x, z, yaw?)` puts a body at rest on the highest ground at (x, z): `Walker` (with its radius), `WheeledBody` (at rest height), `FlyingBody`. `ChartWalker.setDown(dir, facing?)` does the same in a direction from the centre, on the tops of the solids `onRechart` adds.
+- `StepHooks<I>` (`beforeStep?(intent, i)`, `afterStep?(i)`): one shape for the calls round every fixed step of `advance`, taken by `Walker`, `ChartWalker`, `WheeledBody`, `WheeledGroup` and `FlyingBody`. `Walker` and `ChartWalker` had no hook before. A jump or a take-off that `beforeStep` turns on counts for that step.
+- `FlyingBody.retune(tuning)`, `FLYING_TUNING_KEYS` and the type `FlyingTuning`: the crawl, leap, glide, beat, flare and contact numbers and `skipTag` change while the body lives; the hulls, gravity, step rate and step heights stay fixed.
+- `WalkerSetup.maxStepDownM`: the deepest drop the walker follows on the ground as a step. Default `maxStepUpM`, as before.
+- `WaterMovement.apply(body, depthM, wasAfloat)` retunes a `Walker` or `ChartWalker` to the depth and returns whether it floats. Allocates nothing.
+- `WheeledGroup.touching`: the number of pairs that touched in the last step.
+- Types `BoxShape`, `BodySimState`, `WaterMovementOptions`.
+- `engine.add(layer, { stage?, before? })` places a layer in a stage of the draw order: `'sky'`, `'world'` (default), `'clouds'`, `'overlay'`; the precipitation stays between the clouds and the overlay. `before` puts it just before another layer, in that layer's stage. Adding a layer again moves it. `engine.remove(layer)` takes it out. Types `LayerStage`, `AddLayerOptions`.
+- `renderer.onBeforeFrame(fn, { early? })` registers a frame hook and returns its remover. `early: true` runs it before every hook added so far (the environment link's among them). A hook added while the hooks run runs in the same frame; one removed meanwhile does not shift the others. `renderer.removeFrameHooks()` removes all. Type `BeforeFrameOptions`.
+- `engine.step(seconds)`, `engine.setTime(seconds)`, `engine.setTimeOfDay(hour)`, also on the headless engine. `step` runs one whole frame by hand (input hooks, ticks, clocks, extraction; `Engine` also draws). `setTime` and `setTimeOfDay` pause their clock and set it. The script interface's `setTime` and `setTimeOfDay` call them.
+- `EngineOptions.background` takes a colour, a `#rrggbb` hex or a palette row, and is optional: the default is the palette's row `sky`. `engine.setBackground(c)` changes it while running.
+- `EngineOptions.bounds`: the scene bounds from the start.
+- `EngineOptions.maxStepS`: the most real seconds one frame advances the clocks by (default 0.1).
+- `EngineOptions.orbitControls` takes `OrbitInputOptions` (`wheelFactor`, `draggingClass`, …) as well as `true`.
+- `device.dispose()` frees everything the device made and leaves it unusable; `device.deleteProgram(p)` and `Program.delete()` free one program. `Engine.dispose` does not call them.
+- `MarkingApi.dispose()` removes the key handler, the frame hook, the pins and the panel.
+- `ParticleLayer.dispose()`, `TransientLayer.dispose()` and `EnvironmentLink.dispose()` free their meshes and remove their hooks.
+- `hexColor(hex)` in `core`: a `#rrggbb` colour as display-space RGB 0–1, as a palette row holds it.
+- Type `Disposer` (`() => void`) in `base`: every remover of the engine has this type (`onInput`, `onExtract`, `system`, `animateWhile`, `onBeforeFrame`, `Clock.onChange`, `bindOrbitInput`, `bindCameraInput`, `Device.onRestored`, `Simulation.onTick`, `Progress.subscribe`, …).
+- `walkIntentFromView(view, input, out)` (world): forward and right of a view (`forward(out)` of a rig, or a yaw in radians) to a `WalkIntent`; types `GroundForward`, `ViewWalkInput`.
+- `CollisionWorld.boomClearance(radiusM)` and `ChartWalker.boomClearance(radiusM)`: a follow rig's `clearance` option in one call; the chart walker's asks the current chart's world on every call.
+- `WALKER_PRESETS` (`human`, `humanHeavy`, `humanLight`, `largeQuadruped`) and type `WalkerPreset`: walker tunings to spread into a setup.
+- `DEFAULT_FOUR_WHEELS` and `fourWheels({ body: { mass } })`: the wheel defaults, and springs and dampers scaled to another mass (defaults sized for 1,200 kg).
+- `HeightField.sample({ stepM, cols, rows, heightAt, originX?, originZ? })`, `HeightField.contains(x, z)`, an origin (`originX`, `originZ`, default 0 m) honoured by `heightFieldMesh`, `drapeTiles`, `raycastHeightField` and the markings; `heightAt` is documented to clamp off the grid.
+- `fractalNoise2(x, z, { cellM, octaves, lacunarity?, gain? }, seed)` (gen-core), the 2D twin of `fractalNoise3`.
+- `hashFloat(seed, x)` (gen-core): a number hashed by its full 64 bits; the docs say that `hashInt` keys are integers.
+- `yawToward(dx, dz)` (base): the reproducible heading toward a direction (`detAtan2(−dx, −dz)`).
+- `ChartWalker.simState(name, sim)`, `stepHz`; `stateBytes` on `Walker`, `ChartWalker` and `FlyingBody`.
+- Saved state for `WeightFade`, `TwoBoneReach`, `ChainAim` and `ChainLag` (`saveState`, `loadState`, `stateBytes`; `WEIGHT_FADE_STATE_BYTES`, `TWO_BONE_REACH_STATE_BYTES`, `CHAIN_AIM_STATE_BYTES`).
+- `Movers` options `headingSpanM` (0.8 m), `holdM` (0.5 m) and `agents` (`MoverAgentOptions` over `DEFAULT_MOVER_AGENTS`).
+- `FlyingBodySetup` fields `floorNormalY` (0.7), `landGapM` (0.03 m) and `perchSpeedMps` (1 m/s).
+- `StreamingOptions`: `StreamingManager` and `StreamedWorld`'s `config` need only `shape`; the rest comes from `DEFAULT_STREAMING`.
+- `bindKeys(target, map, options?)` (platform): keys bound to actions, by `code` or `key`, repeats and modified keys ignored by default; returns a `Disposer`.
+- `pageParams(defaults, options?)` (platform): the page's address parameters read with their defaults' types (`values` is typed by the primitive, `number`, `boolean` or `string`, never by a default's literal), and `write` through `history.replaceState`. An address is read as `new URLSearchParams(location.hash.slice(1))` or `new URLSearchParams(location.search)` reads it: only the hash's own `#` and one `?` are dropped.
+- `renderer.defineInclude(name, glsl, { needs })` (render): a shader include names the includes it needs; `#include <x>` brings them in first, each include once per program, in dependency order. A missing or circular need throws (`Unknown shader include <d>, needed by <e>`; `Shader includes need each other in a circle: …`).
+- `expandIncludes(src, find, afterHeader?)` and `checkInclude(name, needs)` (render), types `IncludeOptions`, `IncludeEntry`, `ExpandedSource`.
+- Compile faults name the include: `ProgramFault.lines` tags each numbered line with its origin (`own:N` or `<include>:N`), `ProgramFault.spots` lists the lines a log points at with their include and own line; the thrown error says "line X is line Y of <include>". Types `FaultSpot`, `SourceStretch`, `ProgramOrigins` (gpu); `Device.noteSourceOrigins(text, stretches)`.
+- `EnvSlot.glslNeeds` (base): the includes a slot's GLSL needs (the sky and snow slots need `noise`).
+- `<surface>` include (`SURFACE_GLSL`, env; registered by the engine): `surfaceLight(albedo, n, worldPos, sun, ao[, extra])`, `surfaceAir(display, worldPos)`, `shadeSurface(albedo, n, worldPos, sun, ao[, extra])` and `shadeSurface(albedo, n, worldPos)`: sun and sky with the warm tint, shadow, extra light, output curve, fog and aerial perspective in the canonical order.
+- `litMaterial({ name, layout, albedo?, declarations?, includes?, instanced?, castShadows?, shadowOffsetTexels?, pointLights?, state? })` (render): a lit, shadow-casting `MaterialDesc` from a vertex layout.
+- `slopeShadedMaterial({ flat, steep, slope?, noiseM?, seeds?, after?, … })` (render): ground with two noisy colours, flat against steep by the normal.
+- Unit suffixes, written once in `docs/concepts.md` (Units and axes): `M` metres, `S` seconds, `Ms` milliseconds, `Mps` metres per second, `Deg`, `Rad`, `Px`, `Hz`; a name without a suffix is unitless, a count, or an older name whose doc comment gives its unit.
+- Every camera rig is made as `new XRig(setup, options?)` with `options.state`, the view to start at: `SteppedOrthoRig(setup, { state? })` (new `setState(partial)`), `PerspectiveOrbitRig(setup?, { state? })`, `FreeRig(setup?, { shape?, heightAbove?, state? })`, `FollowRig(setup?, { clearance?, state? })`. Types `SteppedOrthoOptions`, `OrbitOptions`.
+- `WindConfig.gustLengthM` (default 70 m): the distance between the gust waves (`u_gust`), a fixed constant before.
+- `FollowSetup.snapToPivotM` (default 0.5 m): the boom below which zooming in snaps to the pivot, a fixed constant before.
+- `FreeInputOptions.maxStepS` (default 0.1 s): the longest real-time step of `FreeInput.step()`, a fixed constant before.
+- `WEATHER_PRESETS` (env): the weathers `clear`, `clouds`, `overcast`, `rain`, `drizzle`, `snow` and `fog`, each the fields it changes over `DEFAULT_WEATHER`; types `WeatherPresetName`, `WeatherTable`. Use one as `EnvironmentConfig.weather` too. The presets and `DEFAULT_WEATHER` are frozen: spread them. `weatherPreset(name, from?)` gives the whole weather of a name (over `DEFAULT_WEATHER`) and throws on an unknown one.
+- `Environment.setWeather(name | fields, { from? })`: a preset (or a name of the app's own table `from`) over `DEFAULT_WEATHER`, or fields over the current weather. Only the six fields of a weather are read (one left out or undefined keeps its value); an unknown name throws with the names, and so do a number that is not finite and a kind other than `'rain'` or `'snow'`. A changed value makes `env.weather` a new object, tells the listeners of `Environment.onWeatherChange(fn)` and raises the read-only `Environment.weatherChanges`: the engine draws a frame; the cloud shadow texture is redrawn in that frame, and so is the whole cloud weather map (all six faces on a sphere) where the weather's cover is one of its inputs; with a cloud field (`cloudFieldSlot`) on a sphere the map follows the field and does not change with the weather. Setting the weather it already has does nothing (`env.weather` stays the same object), so it may be called every frame.
+- `ShadowOptions.penumbraTexels` (default 4.5), `minMapPx` (512) and `polygonOffset` (`[2, 4]`): fixed constants of the renderer before, same defaults. `Renderer.shadows` (type `ShadowState`) reads every shadow setting in effect; its result can be handed back to `setShadows`.
+- `Renderer.passDrawState(pass)`: the draw state this renderer sets before every layer of a pass, with its own shadow offset.
+- `WalkInputOptions.maxStepS` (default 0.1 s): the longest real-time step of `WalkInput.read()`, a fixed constant before.
+- `WorldArchetypeOptions.referencePixelsPerRadian` (default 1000, a fixed constant before): the projection the registry writes its split distance at.
+- `StreamArchetype.lastSplitCapM`: the farthest distance the rescaling to the live view moves the last interior range to (left out: half way from where it is written to the last range, as before). The registry writes it from the recipe alone, so its `referencePixelsPerRadian` changes no picture, also at a projection where the cap holds.
+- `StreamedWorld.instanceRanges(name)`: the distances each level of an archetype is drawn to now.
+- `wallhammer-web/vite`: a Node-only entry with two Vite plugins for a project's `vite.config.ts`, typed structurally (no dependency on Vite). `workerUrls()` bundles, in a build, every worker named as `new URL('./x.ts', import.meta.url)` and handed to the engine (`WorkerPool`, `WorkerCellProvider`, `KeyedShare`); without it such a build ships workers that never start. It reads the source token by token: the same text in a string, a template's text or a comment is left alone, its import names avoid the module's own, and a path with backslashes is recognised under `node_modules`. `newFiles({ enabled?, dirs?, watch?, intervalMs? })` reports new and deleted files to a dev server whose file events do not arrive (a folder mounted into a container). Types `WorkerUrlsPlugin`, `NewFilesPlugin`, `NewFilesOptions`, `NewFilesDevServer`. See `docs/streaming.md`, "Workers in a Vite build".
+- `docs/entries.json` in the package: every entry with its import path, module, layer, `side` (`pure`: no DOM and no WebGL behind it, runs in Node and in workers; `render`; `node`), the modules it loads and a one-line purpose, for layer checks and agents of a project. Generated from the exports, the layer table and the imports (`tools/docs/entries.ts`); `check:docs` fails when it is stale (rule `[entries]`).
+
+### Changed
+
+- **Breaking:** `FlyingBody` keeps `takeOff` as an edge, as `Walker` keeps a jump, and never writes the caller's intent. Clear your own flag after the frame (as the guide's sample does); a flag left on leaps again at every touch-down. `step(intent)` also uses a take-off that `advance` kept, and the kept take-off is part of the saved state (same 320 bytes; older states load as none kept).
+- **Breaking:** the commands of one tick apply in a fixed order: those queued from outside the ticks first, then those queued inside ticks, each in queueing order. Earlier, input queued for a tick after a system had queued a command for it applied after that command.
+- **Breaking:** `Simulation.command` copies and freezes `data`. Changing the object after queueing no longer changes the run. A handler that writes into `cmd.data` now throws.
+- **Breaking:** `Simulation.addSystem` throws during a tick.
+- **Breaking (subclasses only):** `HeadlessEngine.keepAlive` is replaced by the protected `keptAlive()`. `onInput`, `onExtract` and `system` return `() => void` instead of `void`.
+- The water crossing is a scenario of `check:walk` (`water-walker-crossing`) instead of `examples/movement/water-crossing.ts`, which set a walk intent field that does not exist and was never type-checked: the walker now really wades in, swims and walks back out, with two afloat transitions while the waterline wavers.
+- **Breaking:** `FlightAssist.step` no longer clears the intent's `takeOff`; the leap stays the caller's, as the class comment always said.
+- The error a broken shader throws on first use marks the lines its log names with `>` in the numbered source.
+- `exposeScriptApi` adds `setTick` (and `tick`, `state` in `stats()`) by default only when the engine's simulation has at least one system at the moment the interface is made; `options.simulation` still decides it when given. Make the interface last in the page's setup, because which members exist is decided then (`docs/automation.md`).
+- **Breaking:** the vertical queries of `CollisionWorld` take (x, y, z) in that order and are renamed: `groundBelow(x, y, z, maxStepUp, radius?)`, `groundTagBelow(x, y, z, maxStepUp, radius?)`, `ceilingAbove(x, y, z, radius?)`.
+- **Breaking:** `CollisionWorld.addBox` takes one object, `{ x, z, halfX, halfZ, yawRad?, minY, maxY, ...solidOptions }` (`yawRad` defaults to 0). `setBox(id, box)` takes a `BoxShape`.
+- **Breaking:** `advance` of every body takes a `StepHooks` object as its third argument. `WheeledBody.advance(dt, intent, afterStep)` becomes `advance(dt, intent, { afterStep })`. `FlyingBody.advance(dt, intent, prepare)` becomes `advance(dt, intent, { beforeStep })`. `WheeledGroup.advance(dt, intents, afterStep(touching))` becomes `advance(dt, intents, { afterStep })`; read `group.touching` in it.
+- **Breaking:** `simState(name, sim)` on `Walker`, `WheeledBody`, `WheeledGroup` and `FlyingBody` takes the simulation (or `{ hz }`). It throws when the simulation's rate differs from the body's `stepHz`. Earlier, such a body was saved and restored but stepped at the wrong rate without a word.
+- **Breaking:** `WalkerSimState` is replaced by `BodySimState`, the one state-part type of every body. `ByteSink` and `ByteSource` are unchanged.
+- **Breaking:** the `setup` of `Walker`, `WheeledBody` and `FlyingBody` is read only. Change the tunable numbers with `retune`.
+- **Breaking:** `new WaterMovement({ speeds, standDepthM, floatDepthM })` takes an options object. `speedsAt(depthM, out)` writes `walkSpeedMps` and `runSpeedMps` into `out` and returns it (it fits `retune`), instead of allocating a `{ walk, run }`. The tuple `WaterSpeed` is labelled `[depthM, walkSpeedMps, runSpeedMps]`.
+- **Breaking:** `renderer.beforeFrame` (a public array) is private. Use `renderer.onBeforeFrame(fn)` for `beforeFrame.push(fn)` and `renderer.onBeforeFrame(fn, { early: true })` for `beforeFrame.unshift(fn)`; the returned function removes the hook.
+- **Breaking:** `engine.moveSkyBefore`, `engine.addBelowClouds` and `engine.moveCloudsBefore` are removed. `engine.add` with `stage` or `before` does all three (see the migration table). The draw order of every example is unchanged.
+- **Breaking:** `HeadlessEngine.frame(realSeconds)` is renamed `step(seconds)`.
+- **Breaking:** `createEngine` throws when `sky` and `atmosphere` are both given (the atmosphere is the sky of a sphere), and when `maxStepS` is not a positive number.
+- **Breaking:** `observeCanvasSize` returns a function that stops observing, not the `ResizeObserver`.
+- **Breaking:** `engine.setBloom(o)` returns whether a setting changed (it returned nothing).
+- The day clock starts paused at `EnvironmentConfig.hour` (as before); the documentation says so and the examples no longer pause it right after `createEngine`.
+- `EnvironmentLink` owns the renderer's `background` and sets it every frame; set the background through `EngineOptions.background` or `engine.setBackground`.
+- **Breaking:** `HeightField` takes an options object: `new HeightField({ stepM, cols, rows, heights, originX?, originZ? })`; `step` is now `stepM`; `HeightField.decimate` takes `{ stepM, cols, rows, heights, every, scale?, offset? }`.
+- **Breaking:** one saved-state convention: `StepCycle`, `MotionGraph` and `SeatTransition` have `saveState(out?, offset?)`, `loadState(bytes, offset?)` and `stateBytes` in place of `save`, `restore` and `byteLength`.
+- **Breaking:** `streamingProjectionScale` takes `{ viewportHeightPx, fovYRad, minSplitEdges, maxErrorPx, errorPerEdge }` (projection math names the vertical field of view `fovYRad`).
+- **Breaking:** `NavGraph`'s arrays and `edgesFrom(node)` are read-only views (`ArrayLike<number>`); change an edge with `setCost` or `setBlocked`, which drop the cached routes.
+- **Breaking:** `Agendas.add` throws after the first tick (an entity added then could not be restored from a snapshot).
+- **Breaking:** `StreamingManager.config` is a merged copy of the options: change it there (then `invalidate`), not the object passed in.
+- `Walker.renderPosition` and `FlyingBody.renderPosition` return `out`.
+- `SolidIndex.listen` returns a `Disposer`.
+- The examples use `walkIntentFromView`, `boomClearance`, `WALKER_PRESETS`, `HeightField.sample`, `yawToward` and `bindKeys` instead of their own copies.
+- The built-in includes declare their needs (`lighting` and `shadow` need `noise`, `rig-pose` needs `noise`, `surface` needs `lighting` and `sky`). Programs that already list their includes in order expand to the same text as before.
+- `renderer.includes` is a read-only map; register with `defineInclude`.
+- Examples: minimal-3d and movement grounds use `slopeShadedMaterial`; lit shaders of minimal-3d, movement, endless (flat world) and rivers use `<surface>`. Pictures unchanged.
+- getting-started.md's first scene uses `litMaterial`.
+- **Breaking:** metres per second are named `Mps` (`Ms` is milliseconds): `WindConfig.speedMs` → `speedMps`, `FrameEnvironment.windSpeedMs` → `windSpeedMps`, `waveTrains({ windSpeedMs })` → `windSpeedMps`, `LiquidSurfaceOptions.wind.speedMs` → `speedMps`, `PrecipitationFall.fallMs` → `fallMps` and `maxDriftMs` → `maxDriftMps`, `SwayConfig.mPerMs` → `mPerMps`.
+- **Breaking:** `EnvironmentConfig.day` (the `DayLight` colours) is `dayLight`, as the field `Environment.dayLight` it fills; `env.day` stays the clock of the hour.
+- **Breaking:** the live angles of the rigs say their unit: `PerspectiveOrbitRig.yaw`/`pitch` → `yawRad`/`pitchRad`; `FreeRig.yaw`/`pitch`/`roll` → `yawRad`/`pitchRad`/`rollRad`; `SteppedOrthoRig.yaw`/`pitch` → `yawRad`/`pitchRad`. `FollowRig.yawDeg`/`pitchDeg` and every state object (degrees) are unchanged.
+- **Breaking:** `FollowSetup`: `fovDeg` → `fovYDeg` (as the other rigs), and its times in seconds carry `S`: `followLag` → `followLagS`, `boomReturn` → `boomReturnS`, `headingLag` → `headingLagS`, `headingPause` → `headingPauseS`.
+- **Breaking:** the start state of `PerspectiveOrbitRig` and `FreeRig` moves into the options: `new PerspectiveOrbitRig(setup, state)` → `new PerspectiveOrbitRig(setup, { state })`, `new FreeRig(setup, options, state)` → `new FreeRig(setup, { ...options, state })`.
+- **Breaking:** `createEngine` no longer takes the type of the views from `options.view`: without a type argument it returns `Engine<EngineView>`, whose `setView` takes any view (switching from an orbit rig to a following one needed a union type argument or a cast before). Give the type (`createEngine<PerspectiveOrbitRig>(…)`, `createEngine<PerspectiveOrbitRig | FollowRig>(…)`) to read `engine.view` as that rig.
+- **Breaking:** `FrameLoopOptions.maxStep` → `maxStepS` (as `EngineOptions.maxStepS`).
+- `exposeScriptApi`'s `setWeather` goes through `Environment.setWeather`. `ScriptApiOptions.weathers` also takes `true` for the engine's `WEATHER_PRESETS`; a table of the page's own still gives exactly its names.
+- `env.weather` stays a plain field for an app that computes the weather every frame; a direct write tells nobody (no frame is asked for, the cloud textures follow at their intervals). Prefer `env.setWeather` for a change made once.
+- `Engine.renderNow()` is the frame asked for before it (`invalidate`, a clock or the weather that was set): the loop no longer draws a second image at the browser's next tick, so a script's setter followed by a picture leaves per-frame counters where one frame puts them.
+- **Breaking:** radians and radians per second say so on the bodies: `WheeledBodySetup.maxSteer` → `maxSteerRad`, `peakSlip` → `peakSlipRad`, `steerRate` → `steerRadPerS`; `FlyingBodySetup.maxBank` → `maxBankRad`, `bankRate` → `bankRadPerS`, `noseAngle` → `noseAngleRad` (also in `WHEELED_TUNING_KEYS`, `FLYING_TUNING_KEYS` and `retune`). The suffixes `PerS` and `RadPerS` are in the unit table of `docs/concepts.md`.
+- **Breaking:** one object of shadow options: `RendererOptions.shadowSoftnessM`, `shadowMapSize`, `shadowDistanceM` → `shadows: { softnessM, mapSizePx, distanceM }`, beside `mode`, `reachM`, `cascades`, `firstReachM`, `reuse` (same defaults). `Renderer.setShadowFit(o)` → `setShadows(o)`, `Renderer.shadowFit` → `shadows`. Change the fit in held steps, not every frame: each call redraws the map, and a fit that follows the view makes the shadow edges swim.
+- **Breaking:** shadow options are checked: `new Renderer` / `createEngine` and `setShadows` throw a `RangeError` on a value that is not valid (`softnessM`, `penumbraTexels`, `reachM`, `firstReachM` positive and finite; `distanceM` positive or Infinity; `mapSizePx`, `minMapPx` positive integers; `polygonOffset` two finite numbers; `mode` one of the three modes, `reuse` a boolean; a number or a flag given as a string, or null, is refused), where the constructor took anything and `setShadowFit` ignored a value that was not positive. `setShadows` also throws (an `Error`, after the values are checked) on a new value for a setting fixed at construction, and a call that throws changes nothing.
+- **Breaking:** `passDrawState(pass)` of `render` is gone: use `renderer.passDrawState(pass)`.
+- **Breaking:** `StreamedWorldOptions.instanceProjection` is removed: the streamed world reads the projection from the view of every frame (`1 / view.pixelGrowth`), so a resize or a change of the field of view is followed without a callback. `StreamedWorld.step(view?)` takes that view.
+- **Breaking:** `AdaptiveLod.update(radiusM, distanceM, viewportHeightPx, verticalFovRadians, childrenReady)` → `update({ radiusM, distanceM, viewportHeightPx, fovYRad, childrenReady })` (type `AdaptiveLodUpdate`), and `MeshLodGroup.update` takes the same object without `childrenReady`. A field of view outside (0, π) (degrees passed for radians) or a viewport height that is negative or not finite throws a `RangeError`; the level silently stopped changing before. Skip the call under an orthographic view.
+- **Breaking:** `engine.world` (the `WorldRegistry`) → `engine.archetypes`; `WorldRegistration.bounds: { radius, height }` → `extent: { radiusM, heightM }`, `maxDistance` → `maxDistanceM`.
+- **Breaking:** `StreamArchetype.lods[].maxDistance` → `maxDistanceM`.
+- **Breaking:** the rigs' distance limits are `minDistanceM` and `maxDistanceM` (`OrbitSetup`, `FollowSetup`; `minDistance`, `maxDistance` before).
+- **Breaking:** `DataView` of `tools` → `DataViewLayers` (it shadowed the JavaScript global), and its types `DataViewOptions`, `DataViewSetup`, `DataViewMask` → `DataViewLayersOptions`, `DataViewLayersSetup`, `DataViewLayersMask`.
+- **Breaking:** the setups of the bodies carry their units (`Mps` metres per second, `Mps2` metres per second squared, `RadPerS`, `PerS`, `Hz`, `S`; the rule and what stays without a suffix are in `docs/concepts.md`, the full old → new list in the migration table):
+  - `WalkerSetup` (and `WALKER_TUNING_KEYS`, `WALKER_PRESETS`, `WaterMovement`): `walkSpeed`, `runSpeed`, `jumpSpeed` → `…Mps`; `acceleration`, `deceleration`, `runAcceleration` → `…Mps2`; `turnSpeed`, `airTurnSpeed`, `turnSpeedAtRun` → `…RadPerS`; `stepSmoothing`, `gradeSmoothing` → `…S`.
+  - `WheeledBodySetup` (and `WHEELED_TUNING_KEYS`): `topSpeed`, `reverseSpeed`, `lowSpeed`, `steerFallSpeed`, `bounceSpeed` → `…Mps`; `sleepSeconds` → `sleepS`. `bounceSpeedMps` and `reverseEngageSpeedMps` are fixed when the body is made, as in 0.11: `retune` does not take them.
+  - `FlyingBodySetup` (and `FLYING_TUNING_KEYS`): `groundSpeed`, `groundBackSpeed`, `leapSpeed`, `leapForwardSpeed`, `trimSpeed`, `stallSpeed`, `stallBand` → `…Mps`; `groundAcceleration`, `groundDeceleration`, `landingDeceleration`, `beatThrust`, `beatLift` → `…Mps2`; `groundTurnSpeed` → `groundTurnSpeedRadPerS`; `attitudeRate` → `attitudePerS`; `beatRate`, `softBeatRate` → `beatHz`, `softBeatHz`; `beatEase` → `beatEaseS`.
+  - `FlightAssistSetup`: `minSpeed`, `maxSpeed`, `cruiseSpeed`, `climbRate`, `descentRate`, `stallMargin`, `landingSink` → `…Mps`; `speedChange`, `maxDeceleration`, `maxVerticalAcceleration` → `…Mps2`; `speedTime`, `climbTime`, `blockTime` → `…S`; `holdGain` → `holdGainPerS`; `stallDive` → `stallDiveRatio` (a ratio of two speeds).
+- **Breaking:** the sizes of the bodies carry `M` (metres), as every other setup length: `WalkerSetup` `radius`, `height`, `maxStepUp`, `gradeProbe` → `radiusM`, `heightM`, `maxStepUpM`, `gradeProbeM` (also in `ChartWalkerOptions.walker`; `maxStepDownM` is new); `WheeledBodySetup` `halfWidth`, `halfHeight`, `halfLength`, `hullRadius`, `uprightProbeHeight` → `…M`, and its speed `reverseEngageSpeed` → `reverseEngageSpeedMps`; `WheelSpec` `radius`, `restLength`, `travel` → `radiusM`, `restLengthM`, `travelM`; `fourWheels` options (`FourWheelsOptions`, `DEFAULT_FOUR_WHEELS`) `halfTrack`, `radius`, `restLength`, `travel` → `…M`; `FlyingBodySetup` `maxStepUp`, `maxStepDown` → `…M`, `ceilingY` → `ceilingM`, `ceilingBand` → `ceilingBandM` (also in `FLYING_TUNING_KEYS`); `FlightAssistSetup` `departHeight`, `landingHeight` → `…M`; `StandSpotOptions` `radius`, `height`, `maxStepUp`, `maxRise`, `tolerance` → `…M` and `NearestStandSpotOptions` `maxStepUp`, `maxRise` → `…M`. Unchanged: coordinates in a body's frame (`WheelSpec.x`, `y`, `z`, `hullY`, `mountY`, `frontZ`, `rearZ`), the positional parameters of `groundBelow` and `nearestStandSpot`, the live `WheeledBody.hullRadius`, and every saved state.
+- **Breaking:** the rigs' lengths carry `M`: `FollowSetup.near`, `far`, `pivotHeight`, `minFocus` → `nearM`, `farM`, `pivotHeightM`, `minFocusM`; `FollowRig.extraBoom`, `extraPivot` → `extraBoomM`, `extraPivotM`; `OrbitSetup.minEyeHeight` → `minEyeHeightM`; `FreeSetup.minClearance`, `minNear` → `minClearanceM`, `minNearM`, and its `minSpeed`, `maxSpeed` → `minSpeedMps`, `maxSpeedMps`. The state objects of the rigs (`distance`, `yawDeg`, …) and every saved format are unchanged.
+- **Breaking:** angle limits of `motion` in radians say so: `ChainAim` `maxYaw`, `maxUp`, `maxDown` → `maxYawRad`, `maxUpRad`, `maxDownRad`; `ChainLag` `maxAngle` → `maxAngleRad`; the ground fit's `maxAlign` → `maxAlignRad` and `alignStep` (metres) → `alignStepM`. `RigDesc.walkSpeed` → `walkSpeedMps`.
+- The step parameters `dtSeconds` of `WalkInput.read`, `FreeInput.step`, `FreeInput.move` and `LevelFade.update` are named `dtS` (a name in the signatures only; calls are unchanged).
+- `Engine.renderNow()` (and `settle`, and a resize with `renderOnResize`) runs the extraction hooks with `engine.frameSeconds` 0. Earlier, they saw the seconds of the last loop frame or `step` again, so an extraction that advances something by `frameSeconds` (a rig's `update`) moved it at every image drawn by hand.
+- `Simulation.addSystem` and `removeSystem` drop every checkpoint but the one of tick 0, so a seek back replays the past ticks with the systems registered now, whichever tick it goes to. Earlier, a system added after ticks ran was missing from the ticks before the checkpoint a seek started from.
+- `Simulation.snapshot()` also holds the pending commands that were queued inside ticks, and `restore` puts them back. The bytes and `stateHash()` of a state without such a command are unchanged; with one pending they differ from 0.11.
+
+### Migrating from 0.11
+
+Old → new for every name and call that changed, by area. A row marked "optional" is a shorter way to write what still works; every other row is needed to compile. After the tables: the changes of behaviour that the compiler does not show.
+
+#### Engine and frame
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `engine.moveSkyBefore(layer)` | `engine.add(engine.sky!, { before: layer })` |
+| `engine.moveSkyBefore(null)` | `engine.add(engine.sky!, { stage: 'world' })` |
+| `engine.addBelowClouds(layer)` | `engine.add(layer)` (before a far cloud layer added earlier: `engine.add(layer, { before: shell })`) |
+| `engine.add(layer); engine.moveCloudsBefore(layer)` | `engine.add(layer, { stage: 'clouds' })` |
+| `engine.moveCloudsBefore(layer)` (layer already in the world) | `if (engine.cloudVolume) engine.add(engine.cloudVolume, { before: layer })` |
+| `renderer.addBefore(layer, other)` next to the engine's layers | `engine.add(layer, { before: other })`; adding a layer again moves it (`renderer.addBefore` itself is unchanged) |
+| `renderer.add(layer)` after `createEngine`, to draw over the precipitation | `engine.add(layer, { stage: 'overlay' })` |
+| `headless.frame(realSeconds)` | `headless.step(seconds)` |
+| `env.time.pause(); env.time.set(s)` | `engine.setTime(s)` (optional) |
+| `env.day.pause(); env.day.set(h)` | `engine.setTimeOfDay(h)` (optional) |
+| `env.day.pause()` right after `createEngine` | drop it: the day clock starts paused |
+| `background: [r, g, b]` equal to the palette's row `sky` | leave it out (the default is the row `sky`); a colour, `'#rrggbb'` or a row name still work |
+| `renderer.background = c` after `createEngine` | `engine.setBackground(c)` (the environment link sets the renderer's background every frame) |
+| `renderer.bounds = b` right after `createEngine` | `createEngine({ …, bounds: b })` (optional; setting `renderer.bounds` still works) |
+| `createEngine({ sky: true, atmosphere: … })` | give one of them (both together throw) |
+| `const observer = observeCanvasSize(…); observer.disconnect()` | `const stop = observeCanvasSize(…); stop()` |
+| `engine.setBloom(o)` (no result) | `const changed = engine.setBloom(o)` |
+| `orbitControls: true` plus an own `bindOrbitInput` for a wheel factor | `orbitControls: { wheelFactor, draggingClass }` (optional) |
+| `createEngine({ view: orbit })`, then `engine.view.target` or a parameter typed `Engine<PerspectiveOrbitRig>` | `createEngine<PerspectiveOrbitRig>({ … })`: without a type argument the engine is `Engine<EngineView>`, whose `setView` takes any view |
+| `new FrameLoop({ …, maxStep })` | `new FrameLoop({ …, maxStepS })` |
+| `HeadlessEngine.keepAlive` (subclasses) | the protected `keptAlive()` |
+
+#### Renderer and shadows
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `renderer.beforeFrame.push(fn)` | `renderer.onBeforeFrame(fn)` (returns the remover) |
+| `renderer.beforeFrame.unshift(fn)` | `renderer.onBeforeFrame(fn, { early: true })` |
+| `renderer.beforeFrame.splice(renderer.beforeFrame.indexOf(fn), 1)` | call the function `onBeforeFrame` returned |
+| `renderer.beforeFrame.length` | no replacement (keep the removers you need) |
+| `RendererOptions.shadowSoftnessM` (also `createEngine({ renderer: { … } })`) | `shadows.softnessM` (default 0.9, as before) |
+| `RendererOptions.shadowMapSize` | `shadows.mapSizePx` (default 4096) |
+| `RendererOptions.shadowDistanceM` | `shadows.distanceM` (default Infinity) |
+| `renderer.setShadowFit({ softnessM, distanceM })` | `renderer.setShadows({ softnessM, distanceM })` |
+| `renderer.shadowFit` | `renderer.shadows` (every setting in effect; its result can be handed back to `setShadows`) |
+| `passDrawState(pass)` from `wallhammer-web/render` | `renderer.passDrawState(pass)` |
+
+#### LOD and streaming
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `adaptiveLod.update(radiusM, distanceM, viewportHeightPx, verticalFovRadians, childrenReady)` | `adaptiveLod.update({ radiusM, distanceM, viewportHeightPx, fovYRad, childrenReady })` |
+| `meshLodGroup.update(radiusM, distanceM, viewportHeightPx, verticalFovRadians)` | `meshLodGroup.update({ radiusM, distanceM, viewportHeightPx, fovYRad })` |
+| `streamingProjectionScale(h, verticalFovRad, minSplitEdges, maxErrorPx, errorPerEdge)` | `streamingProjectionScale({ viewportHeightPx: h, fovYRad, minSplitEdges, maxErrorPx, errorPerEdge })` |
+| `new StreamedWorld({ instanceProjection: () => …, … })` | remove the option: the world reads the projection from the frame's view |
+| `engine.world` (the `WorldRegistry`) | `engine.archetypes` |
+| `engine.world.register({ id, generate, bounds: { radius, height }, maxDistance })` | `engine.archetypes.register({ id, generate, extent: { radiusM, heightM }, maxDistanceM })` |
+| archetype `lods: [{ mesh, maxDistance }]` (`StreamArchetype`) | `lods: [{ mesh, maxDistanceM }]` |
+| `config.maxInFlight = 1` on the object given to `new StreamingManager(config)` | `manager.config.maxInFlight = 1`, then `manager.invalidate()` |
+| `new StreamingManager({ ...DEFAULT_STREAMING, shape, … })` | `new StreamingManager({ shape, … })` (optional; the spread still works) |
+
+#### Cameras and rigs
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `new PerspectiveOrbitRig(setup, { target, yawDeg, pitchDeg, distance })` | `new PerspectiveOrbitRig(setup, { state: { target, yawDeg, pitchDeg, distance } })` |
+| `new FreeRig(setup, { shape, heightAbove }, { position, yawDeg, pitchDeg })` | `new FreeRig(setup, { shape, heightAbove, state: { position, yawDeg, pitchDeg } })` |
+| `new FollowRig(setup, { clearance }); rig.setState(s)` | `new FollowRig(setup, { clearance, state: s })` (optional; the old form still works) |
+| `new SteppedOrthoRig(setup); rig.setRotation(r); rig.setZoom(z); rig.centerX = x; rig.centerZ = z` | `new SteppedOrthoRig(setup, { state: { rotation: r, zoom: z, center: { x, z } } })` or `rig.setState(…)` (optional) |
+| `orbitRig.yaw`, `orbitRig.pitch` (live, radians) | `orbitRig.yawRad`, `orbitRig.pitchRad` |
+| `freeRig.yaw`, `freeRig.pitch`, `freeRig.roll` (live, radians) | `freeRig.yawRad`, `freeRig.pitchRad`, `freeRig.rollRad` |
+| `orthoRig.yaw`, `orthoRig.pitch` (read only, radians) | `orthoRig.yawRad`, `orthoRig.pitchRad` |
+| `OrbitSetup`: `minDistance`, `maxDistance`, `minEyeHeight` | `minDistanceM`, `maxDistanceM`, `minEyeHeightM` |
+| `FollowSetup`: `minDistance`, `maxDistance` | `minDistanceM`, `maxDistanceM` |
+| `FollowSetup.fovDeg` | `fovYDeg` |
+| `FollowSetup`: `followLag`, `boomReturn`, `headingLag`, `headingPause` | `followLagS`, `boomReturnS`, `headingLagS`, `headingPauseS` |
+| `FollowSetup`: `near`, `far`, `pivotHeight`, `minFocus` | `nearM`, `farM`, `pivotHeightM`, `minFocusM` |
+| `followRig.extraBoom`, `followRig.extraPivot` | `extraBoomM`, `extraPivotM` |
+| `FreeSetup`: `minClearance`, `minNear`, `minSpeed`, `maxSpeed` | `minClearanceM`, `minNearM`, `minSpeedMps`, `maxSpeedMps` |
+| `{ clearance: (ox, oy, oz, dx, dy, dz, max) => world.clearance(ox, oy, oz, dx, dy, dz, max, r) }` | `{ clearance: world.boomClearance(r) }`, `chartWalker.boomClearance(r)` on a sphere (optional) |
+
+#### Collision world and all bodies
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `world.groundAt(x, z, y, maxStepUp, radius?)` | `world.groundBelow(x, y, z, maxStepUp, radius?)` |
+| `world.groundAt(x, z, 1e4, 0, radius?)` (the top of a column) | `world.topAt(x, z, radius?)` |
+| `world.groundTagAt(x, z, y, maxStepUp, radius?)` | `world.groundTagBelow(x, y, z, maxStepUp, radius?)` |
+| `world.ceilingAt(x, z, y, radius?)` | `world.ceilingAbove(x, y, z, radius?)` |
+| `world.addBox(x, z, halfX, halfZ, yawRad, minY, maxY, options?)` | `world.addBox({ x, z, halfX, halfZ, yawRad, minY, maxY, ...options })` (`yawRad` optional, default 0) |
+| `world.setBox(id, x, z, halfX, halfZ, yawRad, minY, maxY)` | `world.setBox(id, { x, z, halfX, halfZ, yawRad, minY, maxY })` (type `BoxShape`; reuse one object) |
+| `walker.simState(name)`, `wheeled.simState(name)`, `group.simState(name)`, `flying.simState(name)` | `….simState(name, sim)` (the simulation, or `{ hz }`) |
+| type `WalkerSimState` | type `BodySimState` |
+| a write into `body.setup` (`flying.setup.skipTag = tag`) | `body.retune({ … })` (`flying.retune({ skipTag: tag })`); `setup` is read only on `Walker`, `WheeledBody` and `FlyingBody` |
+| `SolidIndex.listen(…)` returns `() => void` | returns `Disposer` (the same shape; no change in calls) |
+
+#### Walker
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `WalkerSetup`: `radius`, `height`, `maxStepUp`, `gradeProbe` (also `ChartWalkerOptions.walker`) | `radiusM`, `heightM`, `maxStepUpM`, `gradeProbeM` |
+| `WalkerSetup`: `walkSpeed`, `runSpeed`, `jumpSpeed` (also `WALKER_TUNING_KEYS`, `retune`) | `walkSpeedMps`, `runSpeedMps`, `jumpSpeedMps` |
+| `WalkerSetup`: `acceleration`, `deceleration`, `runAcceleration` | `accelerationMps2`, `decelerationMps2`, `runAccelerationMps2` |
+| `WalkerSetup`: `turnSpeed`, `airTurnSpeed`, `turnSpeedAtRun` | `turnSpeedRadPerS`, `airTurnSpeedRadPerS`, `turnSpeedAtRunRadPerS` |
+| `WalkerSetup`: `stepSmoothing`, `gradeSmoothing` | `stepSmoothingS`, `gradeSmoothingS` |
+| `walker.teleport(x, world.groundAt(x, z, 1e4, 0, walker.setup.radius), z, yaw)` | `walker.setDown(x, z, yaw)` |
+| `chartWalker.teleportDirection(dir, 0, facing)` onto a solid's top | `chartWalker.setDown(dir, facing)` |
+| `walker.advance(dt, intent)` | unchanged; new optional third argument `{ beforeStep?, afterStep? }` (type `StepHooks`), also on `ChartWalker` |
+| `new WaterMovement(speeds, standDepthM, floatDepthM)` | `new WaterMovement({ speeds, standDepthM, floatDepthM })` |
+| `const s = water.speedsAt(depth)` (a new `{ walk, run }`) | `water.speedsAt(depth, out)` writes `out.walkSpeedMps`, `out.runSpeedMps` and returns `out` |
+| `const s = water.speedsAt(depth); walker.retune({ walkSpeed: s.walk, runSpeed: s.run }); afloat = water.afloat(depth, afloat)` | `afloat = water.apply(walker, depth, afloat)` |
+| tuple labels `[depthM, walk, run]` of `WaterSpeed` | `[depthM, walkSpeedMps, runSpeedMps]` (same order and numbers) |
+| `rig.forward(fw); intent.moveX = fw[0] * f - fw[2] * r; intent.moveZ = fw[2] * f + fw[0] * r; …` | `walkIntentFromView(rig, { forward: f, right: r, run, jump }, intent)` (optional) |
+| error texts `Walker: radius must be positive and height above maxStepUp`, `Walker: gradeProbe must be positive` | the same with the new names (`radiusM`, `heightM`, `maxStepUpM`, `gradeProbeM`) |
+
+#### Wheeled body
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `WheeledBodySetup`: `halfWidth`, `halfHeight`, `halfLength`, `hullRadius`, `uprightProbeHeight` | `halfWidthM`, `halfHeightM`, `halfLengthM`, `hullRadiusM`, `uprightProbeHeightM` |
+| `WheeledBodySetup`: `topSpeed`, `reverseSpeed`, `lowSpeed`, `steerFallSpeed`, `bounceSpeed`, `reverseEngageSpeed` (the first four also in `WHEELED_TUNING_KEYS` and `retune`; the last two only in the setup) | `topSpeedMps`, `reverseSpeedMps`, `lowSpeedMps`, `steerFallSpeedMps`, `bounceSpeedMps`, `reverseEngageSpeedMps` |
+| `WheeledBodySetup`: `maxSteer`, `peakSlip`, `steerRate` | `maxSteerRad`, `peakSlipRad`, `steerRadPerS` |
+| `WheeledBodySetup.sleepSeconds` | `sleepS` |
+| `WheelSpec`: `radius`, `restLength`, `travel` (`body.wheels[i].spec.radius`) | `radiusM`, `restLengthM`, `travelM` |
+| `fourWheels({ halfTrack, radius, restLength, travel })` | `fourWheels({ halfTrackM, radiusM, restLengthM, travelM })` |
+| `body.teleport(x, world.groundAt(x, z, 1e4, 0) + body.restHeight, z, yaw)` | `body.setDown(x, z, yaw)` |
+| `wheeled.advance(dt, intent, afterStep)` | `wheeled.advance(dt, intent, { afterStep })` (make the object once) |
+| `group.advance(dt, intents, (touching) => …)` | `group.advance(dt, intents, { afterStep: () => … group.touching … })` |
+
+#### Flying body and flight assist
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `FlyingBodySetup`: `maxStepUp`, `maxStepDown`, `ceilingY`, `ceilingBand` | `maxStepUpM`, `maxStepDownM`, `ceilingM`, `ceilingBandM` |
+| `FlyingBodySetup`: `groundSpeed`, `groundBackSpeed`, `leapSpeed`, `leapForwardSpeed`, `trimSpeed`, `stallSpeed`, `stallBand` | `groundSpeedMps`, `groundBackSpeedMps`, `leapSpeedMps`, `leapForwardSpeedMps`, `trimSpeedMps`, `stallSpeedMps`, `stallBandMps` |
+| `FlyingBodySetup`: `groundAcceleration`, `groundDeceleration`, `landingDeceleration`, `beatThrust`, `beatLift` | `groundAccelerationMps2`, `groundDecelerationMps2`, `landingDecelerationMps2`, `beatThrustMps2`, `beatLiftMps2` |
+| `FlyingBodySetup`: `groundTurnSpeed`, `attitudeRate`, `beatRate`, `softBeatRate`, `beatEase` | `groundTurnSpeedRadPerS`, `attitudePerS`, `beatHz`, `softBeatHz`, `beatEaseS` |
+| `FlyingBodySetup`: `maxBank`, `bankRate`, `noseAngle` | `maxBankRad`, `bankRadPerS`, `noseAngleRad` |
+| `FlightAssistSetup`: `minSpeed`, `maxSpeed`, `cruiseSpeed`, `climbRate`, `descentRate`, `stallMargin`, `landingSink` | `minSpeedMps`, `maxSpeedMps`, `cruiseSpeedMps`, `climbRateMps`, `descentRateMps`, `stallMarginMps`, `landingSinkMps` |
+| `FlightAssistSetup`: `speedChange`, `maxDeceleration`, `maxVerticalAcceleration` | `speedChangeMps2`, `maxDecelerationMps2`, `maxVerticalAccelerationMps2` |
+| `FlightAssistSetup`: `speedTime`, `climbTime`, `blockTime`, `holdGain`, `stallDive` | `speedTimeS`, `climbTimeS`, `blockTimeS`, `holdGainPerS`, `stallDiveRatio` |
+| `FlightAssistSetup`: `departHeight`, `landingHeight` | `departHeightM`, `landingHeightM` |
+| `body.teleport(x, world.groundAt(x, z, 1e4, 0), z, yaw)` | `body.setDown(x, z, yaw)` |
+| `flying.advance(dt, intent, prepare)` | `flying.advance(dt, intent, { beforeStep: prepare })` |
+
+#### Stand spots
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `StandSpotOptions`: `radius`, `height`, `maxStepUp`, `maxRise`, `tolerance` (`standSpot`, `firstStandSpot`) | `radiusM`, `heightM`, `maxStepUpM`, `maxRiseM`, `toleranceM` |
+
+#### Motion
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `stepCycle.save(out?, offset?)`, `.restore(bytes, offset?)`, `.byteLength` | `saveState(out?, offset?)`, `loadState(bytes, offset?)`, `stateBytes` |
+| `motionGraph.save(…)`, `.restore(…)`, `.byteLength` | `saveState(…)`, `loadState(…)`, `stateBytes` |
+| `seatTransition.save(…)`, `.restore(…)`, `.byteLength` | `saveState(…)`, `loadState(…)`, `stateBytes` |
+| `ChainAim`: `maxYaw`, `maxUp`, `maxDown` | `maxYawRad`, `maxUpRad`, `maxDownRad` |
+| `ChainLag.maxAngle` | `maxAngleRad` |
+| ground fit (`reach`): `maxAlign`, `alignStep` | `maxAlignRad`, `alignStepM` |
+| `RigDesc.walkSpeed` | `walkSpeedMps` |
+
+#### Environment and weather
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `env.wind = { fromDeg, speedMs }`, `wind: { speedMs }` in `EnvironmentConfig` | `{ fromDeg, speedMps }` |
+| `frameEnvironment.windSpeedMs` (an environment slot's `compute`) | `windSpeedMps` |
+| `waveTrains({ windSpeedMs, … })` | `waveTrains({ windSpeedMps, … })` |
+| `new LiquidSurface({ wind: { speedMs, fromDeg }, … })` | `wind: { speedMps, fromDeg }` |
+| `PrecipitationFall`: `fallMs`, `maxDriftMs` (`RAIN_FALL`, `SNOW_FALL`) | `fallMps`, `maxDriftMps` |
+| `SwayConfig.mPerMs` | `mPerMps` |
+| `createEngine({ environment: { day: { … } } })`, `new Environment({ day: { … } })` | `environment: { dayLight: { … } }` (`env.dayLight` and the clock `env.day` unchanged) |
+| `env.weather = { ...DEFAULT_WEATHER, cloudCover: 0.8, … }; engine.invalidate()` (a table of weathers per app) | `env.setWeather('rain')` (`WEATHER_PRESETS`) or `env.setWeather(name, { from: MY_TABLE })` (optional; the direct write still works but tells nobody) |
+| `env.weather = { ...env.weather, fog: 0.3 }` | `env.setWeather({ fog: 0.3 })` (optional) |
+| `cloudShadows.invalidate()` after a weather change | not needed after `env.setWeather` |
+| `DEFAULT_WEATHER.fog = 0.2` (a write into the default) | spread it: `{ ...DEFAULT_WEATHER, fog: 0.2 }` (frozen) |
+
+#### Materials and shaders
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `renderer.includes.set('name', glsl)` | `renderer.defineInclude('name', glsl, { needs: ['noise'] })` (`includes` is a read-only map) |
+| `#include <header>`, `<noise>`, `<lighting>`, `<sky>` listed by hand | unchanged, or `#include <header>` + `#include <surface>` (an include brings its needs) |
+| `toDisplay(albedo * u_warmTint.rgb * lightOn(n, sun, ao))` | `toDisplay(surfaceLight(albedo, n, v_world, sun, ao))` (optional) |
+| `aerialPerspective(applyFog(c, v_world), v_world)` | `surfaceAir(c, v_world)` (optional) |
+| both of the above in one line | `shadeSurface(albedo, n, v_world, sun, ao)` (optional) |
+| a hand-written lit `MaterialDesc` (vertex and fragment shader, depth pass) | `litMaterial({ name, layout, albedo })` (optional) |
+| a hand-written slope-shaded ground material | `slopeShadedMaterial({ name, layout, flat, steep, slope, noiseM, after })` (optional) |
+| `EnvSlot` whose GLSL uses `vnoise` (order by hand) | `EnvSlot.glslNeeds: ['noise']` |
+
+#### Tools
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `DataView` from `wallhammer-web/tools` (or the root entry) | `DataViewLayers` |
+| types `DataViewOptions`, `DataViewSetup`, `DataViewMask` | `DataViewLayersOptions`, `DataViewLayersSetup`, `DataViewLayersMask` |
+
+#### Height field, navigation, simulation, input
+
+| 0.11 | 0.12 |
+| --- | --- |
+| `new HeightField(step, cols, rows, heights)` | `new HeightField({ stepM, cols, rows, heights })` (optional `originX`, `originZ`) |
+| a fill loop `heights[j * n + i] = f(i * step, j * step)` + `new HeightField(…)` | `HeightField.sample({ stepM, cols, rows, heightAt: f })` (optional) |
+| `field.step` | `field.stepM` |
+| `HeightField.decimate(step, cols, rows, src, scale, offset, n)` | `HeightField.decimate({ stepM, cols, rows, heights: src, every: n, scale, offset })` |
+| `nav.edgeCost[e] = c`, `nav.blocked[e] = 1` | `nav.setCost(e, c)`, `nav.setBlocked(e, true)` |
+| `const out: Int32Array = nav.edgesFrom(n)` | `ArrayLike<number>` (read only) |
+| `agendas.add(…)` after the first tick | add every entity before the first tick (it throws now) |
+| `Math.atan2(-dx, -dz)` for a simulated heading | `yawToward(dx, dz)` from `base` (optional) |
+| `window.addEventListener('keydown', (e) => { const k = KEYS[e.code]; if (k && !e.repeat) k(); })` | `bindKeys(window, KEYS)` (optional; `by: 'key'` for `e.key.toLowerCase()`) |
+| parameter `dtSeconds` of `WalkInput.read`, `FreeInput.step` and `move`, `LevelFade.update` | `dtS` (a name in the signatures only; calls unchanged) |
+
+#### Units in general
+
+Setup and option names say their unit with a suffix: `M` metres, `S` seconds, `Ms` milliseconds, `Mps` metres per second, `Mps2` metres per second squared, `Deg`, `Rad`, `RadPerS`, `PerS`, `Hz`, `Px` (`docs/concepts.md`, Units and axes). In 0.11 `Ms` stood for metres per second in a few names; all of those are `Mps` now. Not renamed: the state objects of the rigs (`distance`, `yawDeg`, `pitchDeg`, `target`, `position`, …), the live fields of the bodies (`yaw`, `pitch`, `bank`, the live `WheeledBody.hullRadius`), every saved state and its byte format, coordinates in a body's frame (`WheelSpec.x`, `y`, `z`, `hullY`, `mountY`, `frontZ`, `rearZ`), positional parameters (`groundBelow`, `nearestStandSpot`), and forces, ratios and grip values.
+
+#### Behaviour changes that are not renames
+
+These compile unchanged and act differently.
+
+- **Shadow options are checked.** `new Renderer`, `createEngine` and `renderer.setShadows` throw a `RangeError` on a value that is not valid (`softnessM`, `penumbraTexels`, `reachM`, `firstReachM` positive and finite; `distanceM` positive or Infinity; `mapSizePx`, `minMapPx` positive integers; `polygonOffset` two finite numbers; `mode` one of the three modes, `reuse` a boolean; a number or a flag given as a string, or null, is refused). In 0.11 the constructor took anything and `setShadowFit` ignored a value that was not positive. `setShadows` also throws (an `Error`, after the values are checked) on a new value for a setting fixed at construction; a call that throws changes nothing.
+- **`AdaptiveLod.update` and `MeshLodGroup.update` throw on a view that cannot be projected**: a field of view outside (0, π) (degrees passed for radians), or a viewport height that is negative or not finite. In 0.11 the level silently stopped changing. Skip the call under an orthographic view.
+- **`StreamedWorld` takes the projection from the frame's view** (`1 / view.pixelGrowth`), not from a callback: the instance levels follow a resize or a change of the field of view by themselves. A world stepped by hand gets the view through `step(view?)`.
+- **`Engine.renderNow()` is the frame asked for before it.** `engine.invalidate(); engine.renderNow()` draws one image, not two; a per-frame counter read after it holds one frame.
+- **`createEngine` throws** when `sky` and `atmosphere` are both given, when `maxStepS` is not a positive number, and (before it makes a context) when `orbitControls` is given with a view that is not an orbit rig.
+- **`simState(name, sim)` throws** when the simulation's rate differs from the body's `stepHz`. In 0.11 such a body was saved and restored but stepped at the wrong rate.
+- **The `takeOff` of a flying body is the caller's.** `FlyingBody` keeps it as an edge and never writes the intent; `FlightAssist.step` no longer clears it. Clear your own flag after the frame: a flag left on leaps again at every touch-down.
+- **Simulation commands.** The commands of one tick apply in a fixed order (those queued from outside the ticks first, then those queued inside ticks). `Simulation.command` copies and freezes `data`: a later change of the object changes nothing, and a handler that writes into `cmd.data` throws. `Simulation.addSystem` throws during a tick, and adding or removing a system drops every checkpoint but the one of tick 0. `Agendas.add` throws after the first tick.
+- **Frozen and read-only data.** `DEFAULT_WEATHER` is frozen; the `setup` of `Walker`, `WheeledBody` and `FlyingBody` is read only; `NavGraph`'s arrays are read-only views; `renderer.includes` is a read-only map; `StreamingManager.config` is a merged copy of the options, so a later write into the object passed in changes nothing.
+- **The background belongs to the environment link.** It sets `renderer.background` every frame; a direct write does not last. Use `EngineOptions.background` or `engine.setBackground`.
+- **`Environment.setWeather` (new) refuses what a table lookup let through**: an unknown name throws with the names, and so do a number that is not finite and a kind other than `'rain'` or `'snow'`. It matters where it replaces code that fell back to clear weather. A direct write to `env.weather` still works and tells nobody.
+- **Shader includes.** An include registered with `needs` brings those includes in first, each once per program; a missing or circular need throws. A program that lists its includes in order expands to the same text as before.
+- **A renderer whose scene bounds were never set warns once** (it drew only the background without a word).
+- **A snapshot holds the commands queued inside ticks.** `Simulation.snapshot()` also carries the pending commands that a system or a handler queued inside a tick, and `restore` puts them back. The bytes and `stateHash()` of a state without such a pending command are what they were; with one pending they differ from 0.11, so a snapshot or a hash stored by 0.11 in that state does not compare equal.
+- **A change of the systems drops every checkpoint but tick 0's.** After `addSystem` or `removeSystem`, a seek back replays from tick 0 with the systems registered now, whichever tick it goes to: correct, and slower once for a long run.
+- **Frames drawn by hand run the extraction hooks with `frameSeconds` 0.** `engine.renderNow()`, `settle` and a render on resize no longer repeat the seconds of the last loop frame: an extraction that advances something by `engine.frameSeconds` (a rig's `update`) stands still in them.
+- **A `setWeather` made inside an `onWeatherChange` listener** is validated at once (a bad name or value throws there) and applied after the current round of listeners, so every listener of a round sees the same weather.
+- **The script interface's `ready` resolves on `dispose()`**: code that awaits `__wh.ready` of an interface taken off goes on instead of waiting for ever; check that the engine is still there before using it.
+
+### Fixed
+
+- Seeking back and forth replays commands that a system or a command handler queued inside a tick once, as the straight run did. Earlier, `restore` and `seek` kept them in the log, so the replayed tick queued them a second time. A command queued before the restored tick is kept.
+- `engine.animateWhile(fn)` keeps the loop drawing every frame while `fn` holds, also with the simulation and every environment clock paused. Earlier, the loop ran without drawing.
+- `Engine.dispose` releases the volumetric clouds' noise volumes and targets (`CloudVolumeLayer.dispose`). Every other engine-made layer that has a `dispose` is released too.
+- `createEngine` with `orbitControls` and a view that is not an orbit rig throws before it makes a context or a resize observer. Earlier, it left both behind.
+- A `takeOff` pressed in a frame shorter than the flying body's step is no longer lost above 60 frames a second. The next step leaps, as at any frame rate.
+- `WHEELED_LOAD_SLOTS` is exported from `wallhammer-web/world`, as the reference and the wheeled body's guide already said.
+- Documentation matches the code: the wheeled body's heading is `yaw` (not `heading`); a grouped body's own `alpha` is the group's, and its own `advance` throws; `setUpright()` puts an overturned body back on its wheels. The first scene of Getting started lights its material in the full order (`u_warmTint.rgb`, `toDisplay`, `applyFog`, `aerialPerspective`).
+- The reference names options and stats with their owner (`CollisionWorldOptions.baseTagAt`, `StreamedWorldStats.failingCells`) and lists other entries' names outside its first column.
+- walking.md: `slide` no longer claims that a circle never ends inside a solid. The guide now says where the push-out stops, and points to `nearestStandSpot`.
+- `simState` of a body no longer accepts a simulation that steps at another rate (see Changed).
+- The labels of the `WaterSpeed` tuple match the walking guide (`walkSpeedMps`, `runSpeedMps`), and the guide's water section has a type-checked sample.
+- A renderer whose scene bounds were never set drew only the background without a word; it now warns once (not when a streamed world set them to null before its first cell).
+- A snapshot restored after a seek back no longer loses a command that a system or a handler queued before the snapshot's tick for a later one (the seek had dropped it from the log, and the restored tick does not queue it again).
+- Registering the first system (`engine.system`, `Simulation.addSystem`) wakes a frame loop at rest; removing the last one lets it rest. `Simulation.onChange` reports both.
+- An error thrown by a system or a command handler no longer leaves the simulation refusing `addSystem` and `removeSystem` for good ("during a tick"). A remover of `engine.system` called inside a tick still throws, and works when called again after the tick.
+- `createEngine` that throws after it made the device (invalid `renderer.shadows`, for one) takes its listeners off the canvas (`contextRecovery`), disconnects its observers and disposes the device. Earlier, a context restore after such a failure threw from the leftover listener.
+- `Engine.dispose` releases the volumetric clouds' weather map and its context-restore listener (`CloudWeatherMap.dispose`, new; `CloudVolumeLayer.dispose` calls it).
+- With `cloudVolume` and `cloudShadows` together, the cloud shadow texture is drawn from the weather map of the same frame (`CloudShadowSource.prepareShadowDepth`, new and optional). Earlier, it read the map of the frame before, so the one frame drawn for a weather that was set showed new clouds over old shadows.
+- A cloud weather cube map whose inputs changed in the middle of a refresh and then came back no longer keeps faces of different covers: such a refresh is followed by a whole one.
+
+### Repository
+
+- `golden.ts` (the sim recipe) asserts that in-tick commands survive seeks to tick 0, to a tick between queueing and use, and back, with an unchanged log, and that a payload changed after queueing changes nothing. Hashes are unchanged.
+- `tools/runtime/check.ts` drives a whole engine on the fake WebGL context. It checks `animateWhile` while paused, `dispose` of the engine's own layers, the removers and the refused orbit view.
+- `tools/walk/flying-latch-scenarios.ts` checks the take-off as an edge: a press at 240 Hz, the caller's flag left as it was, a kept take-off in a saved state, and a take-off from `prepare`.
+- `check:docs` checks the reference per entry and both ways: every export named in its own entry's section, every name in a section's first column exported by that entry.
+- The bench forwards every argument of the renderer's pass and of a layer's cull, so a kept shadow map no longer draws every caster in both its static and its dynamic pass while measured.
+- The notes on the city repository's engine copy say what it holds: the 0.4.1 source, labelled 0.4.0 there.
+- `check:render` checks the shader check on a fake context. It covers a broken vertex stage, a broken fragment stage and a failed link with their logs and lines, reports them again without throwing, and still throws on first use. It also drives `exposeScriptApi` on a whole engine: version, readiness, views of an orbit and a free rig, presets, clocks, weather, a command, `help()` and `dispose()`.
+- The release skill bumps `ENGINE_VERSION` with the package version.
+- `tools/render/helper-cases.ts` covers the light phase and the flicker twin against the `<point-lights>` line, the edge fade and importance, the grade twin against `GRADE_GLSL` with the uniforms the device sets, and the layers' `dispose` on the fake context.
+- `tools/golden/engine/helper-checks.ts` runs before the recipes and adds no hash. It checks the vector functions, `MinHeap` against a sort and a naive queue, and the precipitation loop.
+- The walk scenario `nearest-stand-spot-rings` covers a block, a barred side, a slot narrower than the body, a pit, an overhang, a crate and the reach.
+- Every example page makes `window.__wh` with one `exposeScriptApi` call at the end of its setup instead of a hand-built object. The page's own members are commands that `__wh.help()` lists. No-op stubs are gone: `setTick` on `endless`, `neon-city`, `planet` and `endless/sphere.html`, and `setTimeOfDay` on `system`. Renamed members:
+  - `fantasy-village`: `movie.start/stop/active/seek` → `movieStart`, `movieStop`, `movieActive`, `movieSeek`; `walk.start/stop/active/state/walkTo/teleport/firstPerson/solids` → `walkStart`, `walkStop`, `walkActive`, `walkState`, `walkTo`, `walkTeleport`, `walkFirstPerson`, `walkSolids`.
+  - `destruction`: `hud(on)` → `showHud(on)` (`hud()` returns the panel's text, as on every page); `benchmark(n, dt)` → `measureStepped(n, dt)` (`benchmark(n)` is the engine's).
+  - `neon-city`: `stats().gpu` → the engine's `stats().memory`; `radiusM` and `orbitM` are in `stats()`, `tallest` is `tallest()`.
+  - `rivers`: `kind` is `'orbit'` or `'free'` (the camera drawn through) instead of `'rivers'`.
+  - `outpost` gained `hud()`; `system` gained `hash()`.
+- `tools/shot/shot.mjs` takes the presets of any example page with the engine's interface, whatever its camera (`free`, `follow`): `--orbit` needs an orbit page, and `--tod`, `--tick` and `--weather` need the page's `setTimeOfDay`, `setTick` and `setWeather`; a page without the member ends the run with the list of what it lacks. `--bench` measures with `measureFrame(30)`.
+- `tools/shot/shot.mjs` on an example page sets the default time 0 first (when `--time` is not given), then the view, then the command line (`--tod`, `--time`, `--tick`): `--tick 600` showed tick 0 on a page whose `setTime` and `setTick` drive one clock (`outpost`, `system`), and a preset's own hour or time overrode `--tod` and `--time`. On such a page `--tick` wins over `--time`. A view of `--views` that does not exist ends the run with exit code 1, no picture and the list of the page's views (it printed a line and exited 0).
+- `tools/shot/page-shot.mjs` works on a page without presets (`@hash` only), passes its timeout to `settled(ms)` and prints a multi-line `hud()`.
+- `tools/bench/bench.mjs` reads the page's own frame cost through `measureFrame` on pages with the engine's interface.
+- `check:render` checks the presence of `setTick` (a system added, then `simulation: false`), `timeOfDay: false`, and a command that replaces a built-in.
+- `tools/walk/body-api-scenarios.ts` checks the shared body API: the vertical queries and `setDown` of each body, the order and bit-equality of step hooks, the refused rate of `simState`, `maxStepDown` and `FlyingBody.retune`. The scenario `flying-take-off-from-prepare` is now `flying-take-off-from-before-step`.
+- The movement example sets bodies down with `setDown` and changes the glider's skipped tag through `retune` instead of writing its setup.
+- The weather tables of `minimal-3d` and `destruction` are the engine's `WEATHER_PRESETS` (the same numbers; both pages gain `overcast` and `drizzle`, `destruction` also `fog`); `planet` and `system` reset the weather with `env.setWeather('clear')`. `endless` and `neon-city` keep their own tables and set them through `env.setWeather` (`{ from }`). An unknown name given to `setWeather` of `minimal-3d`, `destruction` or `endless` now throws instead of giving clear weather. In the hash, `#w=fog`, `#w=overcast` and `#w=drizzle` of `destruction` and `#w=overcast` and `#w=drizzle` of `minimal-3d` used to fall back to clear weather and now select the preset.
+- `examples/shared/src/glsl/streamed-cells.ts` holds the GLSL the streamed-cell pages had in copies: `levelTint` (`planet`, `system`, `endless` flat and sphere, `neon-city`), `patternPos` and the instanced object's inputs (`planet`, `system`, `endless` sphere), the object's frame and vertex `main` (`planet`, `system`). Only equal text moved: every shader's source is byte for byte what it was.
+- `pnpm typecheck` also type-checks the checks and tools (`tools/**/*.ts`, `tools/tsconfig.json`, script `typecheck:tools`); the 95 findings of the first run are fixed (strictness in test code; no wrong result of a check).
+- `check:walk` and `check:motion` limit the CPU time of their process (12 s and 5 s) where they limited wall time (8 s and 5 s), so a loaded machine no longer fails them; the last line prints both times.
+- The shader check reads a page's programs when its `__wh.settled()` resolves instead of 1.5 s after `ready`: the count no longer depends on the machine's speed (504, 507 and 509 programs were seen on the same 26 pages; now 510). `tools/shot/shader-counts.json` holds the count per page; another count fails the run (`COUNT CHANGED`), `--print-counts` prints the numbers for the file. The full run takes about 3 minutes (2 before).
+- A whole run of the shader check (no `--pages`, no `--url`) compares its pages with `shader-counts.json` in both directions: a page of the file that the run did not have (`PAGE MISSING`) and a page of the run without a count (`PAGE NOT COUNTED`) fail it. Earlier, an example or a variant that left the run passed unnoticed.
+- The `settled` commands of `endless` (both pages), `neon-city`, `planet` and `system` are the engine's `settle` with the page's own condition: they take `timeoutMs` (they ignored it) and wait for the programs still compiling.
+- The `system` page reads `##world=0` as 0.11 did (no `world`: the second `#` belongs to the name).
+- `tools/vite/worker-urls.ts` and `new-files.ts` re-export the plugins of `wallhammer-web/vite` (the second with the engine source as a watched folder); the examples' configs are unchanged. `check:pack` runs `workerUrls` from the packed package and compares `docs/entries.json` with the exports.
+- Documentation: the worker samples of `streaming.md` and `cookbook.md` name the build plugin they need; `headless.md` lists what of `tools` runs in Node; the module table of `architecture.md` follows the modules of today; `streaming.md` says an archetype's `mesh` may be a getter.
+
+
 ## 0.11.0
 
 ### Added
@@ -17,6 +469,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Dedicated near-detail pools can refill between visible frames. Posted jobs still occupy their slots after leaving the view, and late results cannot replace a newer square.
 - `CachedCellProvider` can take the worker's edit callback to bypass base data for modified cells, including edits during a storage read.
 - `Device.updateRgba8Region` uploads a rectangle from an RGBA8 atlas. `shareShaderStages` opts into sharing pending shader stages on one device.
+- `WaterMovement` (`wallhammer-web/world`) holds a walker's speed profile over water depth (walk and run limits between knots) and the stand and float depths whose band keeps the afloat bit from flickering on a wavering waterline. `stepDampedWeight` (`wallhammer-web/motion`) moves a pose weight through two critically damped stages toward a changing target, with a state of four numbers to save for replay. (Added to this entry after the release.)
 
 ### Changed
 

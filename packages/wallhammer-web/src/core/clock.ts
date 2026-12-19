@@ -2,6 +2,8 @@
 // set to an exact value and advanced by a fixed step. Real time is fed in only by the frame loop
 // (loop.ts), so the same clock value always gives the same image and a frame of a specific moment can be reproduced.
 
+import type { Disposer } from '../base/dispose.ts';
+
 export interface ClockOptions {
   /** Initial value. */
   time?: number;
@@ -96,9 +98,9 @@ export class Clock {
     return true;
   }
 
-  /** Reports every change from outside (setting, start, stop, speed). Returns an unsubscribe function. */
-  onChange(listener: () => void): () => void {
+  /** Reports every change from outside (setting, start, stop, speed). Returns the function that unsubscribes. */
+  onChange(listener: () => void): Disposer {
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return () => void this.listeners.delete(listener);
   }
 }

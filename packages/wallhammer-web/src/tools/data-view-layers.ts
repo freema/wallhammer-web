@@ -5,14 +5,14 @@ import type { Mesh, Program } from '../gpu/index.ts';
 import { MeshLayer } from '../render/index.ts';
 import type { DrawContext, Layer, Renderer } from '../render/index.ts';
 import { DATA_TERRAIN_FS, LINE_FS, LINE_VS } from './data-view-glsl.ts';
-import type { DataViewSetup } from './debug-view.ts';
+import type { DataViewLayersSetup } from './debug-view.ts';
 
 /** Texture units used by the data ground. */
 const CLASS_UNIT = 2;
 const COLOR_UNIT = 3;
 const MASK_UNIT = 4;
 
-export interface DataViewOptions {
+export interface DataViewLayersOptions {
   /** Vertex shader of the ground mesh. It must pass `v_world`, `v_normal` and `flat v_kind` (> 0.5 = side skirt). May use includes. */
   groundVs: string;
   groundAttribs: Record<string, number>;
@@ -20,15 +20,15 @@ export interface DataViewOptions {
   skirt: RGB;
 }
 
-export class DataView {
+export class DataViewLayers {
   /** `null` = nothing to draw. */
-  setup: DataViewSetup | null = null;
+  setup: DataViewLayersSetup | null = null;
   /** The ground in class colours. Its `mesh` is the ground mesh of the scene. */
   readonly ground: MeshLayer;
   /** Lines over everything, without a depth test. Register it after all other layers of the data pass. */
   readonly lines: Layer;
 
-  constructor(renderer: Renderer, o: DataViewOptions) {
+  constructor(renderer: Renderer, o: DataViewLayersOptions) {
     const material = renderer.material({ name: 'data view', attribs: o.groundAttribs, passes: { data: { vs: o.groundVs, fs: DATA_TERRAIN_FS } } });
     this.ground = new MeshLayer({
       material,

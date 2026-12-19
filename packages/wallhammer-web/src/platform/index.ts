@@ -1,6 +1,7 @@
 // Layer 1, platform: the only place that touches the browser. Canvas size, raw input, the frame loop and real time,
-// workers and the keyed share across them, stores that outlive the page, and the marks panel, a developer tool
-// (marks/).
+// workers and the keyed share across them, stores that outlive the page, the page's global object and address for a
+// script interface (`exposeGlobal`, `addressHash`), the page's parameters (`pageParams`), keys bound to actions
+// (`bindKeys`), and the marks panel, a developer tool (marks/).
 
 export { canvasPixelRatio, observeCanvasSize, resizeCanvas, syncCanvasSize } from './canvas.ts';
 export type { Canvas, CanvasSizeTarget } from './canvas.ts';
@@ -15,6 +16,10 @@ export type { KeyedShareOptions, KeyedShareStats, ShareCodec, SharedKeyStats } f
 export { forgetSharedValue, hasSharedValue, provideShared, sharedValue, threadShareTotals } from './share-thread.ts';
 export { trackHeldKeys } from './keys.ts';
 export type { HeldKeys } from './keys.ts';
+export { bindKeys } from './bind-keys.ts';
+export type { BindKeysOptions } from './bind-keys.ts';
+export { pageParams } from './page-params.ts';
+export type { PageParams, PageParamsOptions, PageParamValue } from './page-params.ts';
 export { DEFAULT_FREE_KEYS, bindFreeInput } from './free-input.ts';
 export type { FreeControl, FreeInput, FreeInputOptions, FreeKeys } from './free-input.ts';
 export { openByteStore } from './byte-store.ts';
@@ -27,6 +32,7 @@ export { watchContextLoss } from './context-loss.ts';
 export type { ContextLossHandlers } from './context-loss.ts';
 export { DEFAULT_WALK_KEYS, bindWalkInput } from './walk-input.ts';
 export type { WalkInput, WalkInputOptions, WalkInputState, WalkKeys, WalkView } from './walk-input.ts';
+export { addressHash, exposeGlobal } from './page-global.ts';
 export { installMarking } from './marks/ui.ts';
 export type { MarkingApi } from './marks/ui.ts';
 export type { MarkHost, MarkingOptions } from './marks/host.ts';

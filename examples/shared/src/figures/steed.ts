@@ -1222,22 +1222,22 @@ function steed(): FigureKind & { readonly steps: SteedSteps } {
       bones: [id.neck, id.neck2, id.head],
       shares: [0.35, 0.3, 0.35],
       eye: B.local('head', onHead(0.14, 0.04)).at,
-      maxYaw: 70 * (Math.PI / 180),
-      maxUp: 15 * (Math.PI / 180),
-      maxDown: 25 * (Math.PI / 180),
+      maxYawRad: 70 * (Math.PI / 180),
+      maxUpRad: 15 * (Math.PI / 180),
+      maxDownRad: 25 * (Math.PI / 180),
     },
     lag: [
       // The tail: long and light, slow to follow, swinging after a stop.
-      { bones: [id.tail, id.tail2, id.tail3, id.tail4, id.tail5], end: [0, 0, -0.5 * S], stiffness: 110, damping: 13, gravity: 0.12, maxAngle: 0.3 },
+      { bones: [id.tail, id.tail2, id.tail3, id.tail4, id.tail5], end: [0, 0, -0.5 * S], stiffness: 110, damping: 13, gravity: 0.12, maxAngleRad: 0.3 },
       // The leaves at its tip follow it late.
-      { bones: [id.tuft], end: [0, 0, -0.45 * S], stiffness: 70, damping: 7, gravity: 0.1, maxAngle: 0.45 },
+      { bones: [id.tuft], end: [0, 0, -0.45 * S], stiffness: 70, damping: 7, gravity: 0.1, maxAngleRad: 0.45 },
       // The leaf feathers: stiff near the head, the tips light.
-      { bones: [id.featherL, id.featherL2], end: mul(featherDir(1), (FEATHER_LEN / 2) * S), stiffness: 170, damping: 10, gravity: 0.08, maxAngle: 0.35 },
-      { bones: [id.featherR, id.featherR2], end: mul(featherDir(-1), (FEATHER_LEN / 2) * S), stiffness: 170, damping: 10, gravity: 0.08, maxAngle: 0.35 },
+      { bones: [id.featherL, id.featherL2], end: mul(featherDir(1), (FEATHER_LEN / 2) * S), stiffness: 170, damping: 10, gravity: 0.08, maxAngleRad: 0.35 },
+      { bones: [id.featherR, id.featherR2], end: mul(featherDir(-1), (FEATHER_LEN / 2) * S), stiffness: 170, damping: 10, gravity: 0.08, maxAngleRad: 0.35 },
       // The lantern on its hook, swinging.
-      { bones: [id.lantern], end: [0, -0.2 * S, 0], stiffness: 30, damping: 3.5, gravity: 0.6, maxAngle: 0.7 },
+      { bones: [id.lantern], end: [0, -0.2 * S, 0], stiffness: 30, damping: 3.5, gravity: 0.6, maxAngleRad: 0.7 },
       // The big tassels at the corners of the rug.
-      ...[id.tasselFR, id.tasselHL, id.tasselHR].map((b) => ({ bones: [b], end: [0, -0.12 * S, 0] as [number, number, number], stiffness: 55, damping: 4.5, gravity: 0.5, maxAngle: 0.6 })),
+      ...[id.tasselFR, id.tasselHL, id.tasselHR].map((b) => ({ bones: [b], end: [0, -0.12 * S, 0] as [number, number, number], stiffness: 55, damping: 4.5, gravity: 0.5, maxAngleRad: 0.6 })),
     ],
     sockets: {
       seat: socket('body', SEAT),

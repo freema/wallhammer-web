@@ -1,12 +1,13 @@
 // Scenarios of the engine's pieces for bodies that carry other bodies, on made-up worlds (no example code): free places
-// to stand beside a carrier (`CollisionWorld.standSpot`, `firstStandSpot`), getting off with the walker put where it
+// to stand beside a carrier (`CollisionWorld.standSpot`, `firstStandSpot`) and the nearest one round a point
+// (`nearestStandSpot`), getting off with the walker put where it
 // will stand at once (`releaseToWalker`), fixed steps out of frame times (`FixedSteps` in core, behind `Walker` and
 // `WheeledGroup`) and the group's hook after every step.
 
 import { FrameSet, quatAxisTurns } from '../../packages/wallhammer-web/src/base/frames.ts';
 import { FixedSteps } from '../../packages/wallhammer-web/src/core/fixed-steps.ts';
 import { SeatTransition } from '../../packages/wallhammer-web/src/motion/seat-transition.ts';
-import { CollisionWorld } from '../../packages/wallhammer-web/src/world/collide.ts';
+import { CollisionWorld, newSlideResult } from '../../packages/wallhammer-web/src/world/collide.ts';
 import type { StandSpotOptions } from '../../packages/wallhammer-web/src/world/collide.ts';
 import { attachFromWalker, releaseToWalker } from '../../packages/wallhammer-web/src/world/seat-walker.ts';
 import { Walker, newWalkIntent } from '../../packages/wallhammer-web/src/world/walker.ts';
@@ -16,7 +17,7 @@ import { f, verdict } from './scenario.ts';
 import type { Scenario } from './scenario.ts';
 
 const flat = (): CollisionWorld => new CollisionWorld({ heightAt: () => 0, baseMinY: 0, baseMaxY: 0 });
-const BODY: StandSpotOptions = { radius: 0.3, height: 1.7, maxStepUp: 0.35 };
+const BODY: StandSpotOptions = { radiusM: 0.3, heightM: 1.7, maxStepUpM: 0.35 };
 
 export const SEAT_SCENARIOS: Scenario[] = [
   {
@@ -57,19 +58,19 @@ export const SEAT_SCENARIOS: Scenario[] = [
       // A carrier at the origin (its own box 1 × 2 m, a solid); candidates 1.2 m to each side. A wall 0.9 m to the
       // left blocks the left; a pit to the right is too deep, a low box (0.2 m) still stands, a high one (0.6 m) not.
       const w = flat();
-      w.addBox(0, 0, 0.5, 1, 0, 0, 1.5);
+      w.addBox({ x: 0, z: 0, halfX: 0.5, halfZ: 1, minY: 0, maxY: 1.5 });
       const left = [-0.85, 0, -1.2, 0];
       const right = [0.85, 0, 1.2, 0];
       const free = { l: w.standSpot(-0.85, 0, -1.2, 0, 0, BODY), r: w.standSpot(0.85, 0, 1.2, 0, 0, BODY) };
-      const wall = w.addBox(-0.95, 0, 0.05, 3, 0, 0, 2);
+      const wall = w.addBox({ x: -0.95, z: 0, halfX: 0.05, halfZ: 3, minY: 0, maxY: 2 });
       const walled = w.standSpot(-0.85, 0, -1.2, 0, 0, BODY);
       const out = new Float64Array(3);
       const first = w.firstStandSpot([...left, ...right], 0, BODY, out);
       w.remove(wall);
-      const low = w.addBox(1.2, 0, 0.5, 0.5, 0, 0, 0.2, { standable: true });
+      const low = w.addBox({ x: 1.2, z: 0, halfX: 0.5, halfZ: 0.5, minY: 0, maxY: 0.2, standable: true });
       const onLow = w.standSpot(0.85, 0, 1.2, 0, 0, BODY);
       w.remove(low);
-      const high = w.addBox(1.2, 0, 0.5, 0.5, 0, 0, 0.6, { standable: true });
+      const high = w.addBox({ x: 1.2, z: 0, halfX: 0.5, halfZ: 0.5, minY: 0, maxY: 0.6, standable: true });
       const onHigh = w.standSpot(0.85, 0, 1.2, 0, 0, BODY);
       w.remove(high);
       const pit = new CollisionWorld({ heightAt: (x) => (x > 1 ? -0.8 : 0) });
@@ -77,6 +78,53 @@ export const SEAT_SCENARIOS: Scenario[] = [
       const none = pit.firstStandSpot([0.85, 0, 1.2, 0], 0, BODY);
       const ok = free.l === 0 && free.r === 0 && Number.isNaN(walled) && first === 1 && out[0] === 1.2 && out[1] === 0 && Math.abs(onLow - 0.2) < 1e-12 && Number.isNaN(onHigh) && Number.isNaN(overPit) && none === -1;
       return verdict(ok, `open sides ${f(free.l)}/${f(free.r)}, left by the wall ${f(walled)}, first free ${first} at (${f(out[0]!)}, ${f(out[1]!)}), on a 0.2 m box ${f(onLow)}, on a 0.6 m box ${f(onHigh)}, over a 0.8 m pit ${f(overPit)} (none: ${none})`);
+    },
+  },
+  {
+    name: 'nearest-stand-spot-rings',
+    run() {
+      // A body of 0.3 × 1.7 m round points where it does not fit: inside a 2 × 2 m block, in a slot narrower than the
+      // body (where pushing out fails), over a deep pit, under a low overhang; on a low crate it fits where it is.
+      const out = new Float64Array(3);
+      const at = (w: CollisionWorld, x: number, y: number, z: number, height = 1.7, o = {}): string => {
+        const r = w.nearestStandSpot(x, y, z, 0.3, height, o, out);
+        return r === null ? 'none' : `${f(r[0]!)},${f(r[1]!)},${f(r[2]!)}`;
+      };
+      const free = flat();
+      const open = at(free, 2, 0, 3);
+      const block = flat();
+      block.addBox({ x: 0, z: 0, halfX: 1, halfZ: 1, minY: 0, maxY: 2 });
+      const inBlock = at(block, 0, 0, 0);
+      // The same block with a thin bar along +x: the first free candidate turns toward +z.
+      const barred = flat();
+      barred.addBox({ x: 0, z: 0, halfX: 1, halfZ: 1, minY: 0, maxY: 2 });
+      barred.addBox({ x: 1.6, z: 0, halfX: 0.4, halfZ: 0.2, minY: 0, maxY: 2 });
+      const r = barred.nearestStandSpot(0, 0, 0, 0.3, 1.7);
+      const turned = r !== null && Math.abs(Math.hypot(r[0], r[2]) - 1.5) < 1e-12 && r[2] > 1 && r[0] > 0;
+      // A slot 0.4 m wide between two walls 6 m long: the body cannot be pushed out across it.
+      const slot = flat();
+      slot.addBox({ x: -0.7, z: 0, halfX: 0.5, halfZ: 3, minY: 0, maxY: 2 });
+      slot.addBox({ x: 0.7, z: 0, halfX: 0.5, halfZ: 3, minY: 0, maxY: 2 });
+      const stuck = slot.slide(0, 0, 0.3, 0.35, 1.7, 0, 0, newSlideResult());
+      let overlapping = false;
+      slot.query(stuck.x, stuck.z, 0.3, (_id, _tag, d) => void (overlapping ||= d < 0.29));
+      const inSlot = at(slot, 0, 0, 0);
+      const pit = new CollisionWorld({ heightAt: (x) => (x < 1 ? -2 : 0) });
+      const overPit = at(pit, 0, 0, 0);
+      const roof = flat();
+      roof.addBox({ x: 0, z: 0, halfX: 2, halfZ: 2, minY: 1, maxY: 3 });
+      const tall = at(roof, 0, 0, 0);
+      const short = at(roof, 0, 0, 0, 0.9);
+      const crate = flat();
+      crate.addBox({ x: 5, z: 5, halfX: 0.5, halfZ: 0.5, minY: 0, maxY: 0.2 });
+      const onCrate = at(crate, 5, 0, 5);
+      const big = flat();
+      big.addBox({ x: 0, z: 0, halfX: 10, halfZ: 10, minY: 0, maxY: 3 });
+      const none = big.nearestStandSpot(0, 0, 0, 0.3, 1.7, { reachM: 5 }, out);
+      const same = block.nearestStandSpot(0, 0, 0, 0.3, 1.7, {}, out) === out;
+      const ok = open === '2.000,0.000,3.000' && inBlock === '1.500,0.000,0.000' && turned && overlapping && inSlot === '1.500,0.000,0.000'
+        && overPit === '1.000,0.000,0.000' && tall === '2.500,0.000,0.000' && short === '0.000,0.000,0.000' && onCrate === '5.000,0.200,5.000' && none === null && same;
+      return verdict(ok, `free ${open}; in a block ${inBlock}; barred along +x ${r ? `${f(r[0])},${f(r[2])}` : 'none'}; in a slot ${inSlot} (still in a wall after slide ${overlapping}); over a pit ${overPit}; under an overhang ${tall} (0.9 m tall: ${short}); on a crate ${onCrate}; in a 20 m block within 5 m ${none}; out reused ${same}`);
     },
   },
   {
@@ -147,7 +195,8 @@ export const SEAT_SCENARIOS: Scenario[] = [
           calls++;
           if (calls === 30) intents[0] = go;
         };
-        if (frames) for (let k = 0; k < 45; k++) steps += g.advance(1 / 30, intents, after);
+        const hooks = { afterStep: after };
+        if (frames) for (let k = 0; k < 45; k++) steps += g.advance(1 / 30, intents, hooks);
         else
           for (let k = 0; k < 90; k++) {
             g.step(intents);

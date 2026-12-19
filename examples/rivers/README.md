@@ -245,17 +245,18 @@ main thread between them, so the page stays responsive and the bar moves.
 - URL hash: `#seed=3&view=fall&free` (`seed` default 1, `view` one of the names above, default `island`; `free` or
   `mode=free` opens in free flight; `fov=<degrees>` sets the field of view after the view; `brooks=0` leaves the
   brooks out, `brooks=<nodes>` sets their threshold, see Brooks).
-- `window.__wh`: `ready`, `presets()`, `setView(v)` and `getView()` (orbit states; in free flight `getView()` gives
-  the orbit `F` would return to), `mode()` and `setMode('orbit' | 'free')`, `freeState()` (the free camera's position,
-  yaw, pitch and clearance), `progress()` (the loading `ProgressReport`), `settled()`, `setTimeOfDay(h)`,
-  `setTime(s)`, `stats()` (with `buildMs` and `loadMs`), `measureFrame(n)` (milliseconds of one frame of the
-  current view, the mean of `n` synchronous renders), `checks()`, the plan's numbers (lines, lakes, falls,
-  stretches where a level rises: 0), `paths()`, per path the places it joins, its length, its steepest grade over
-  10 m, its fords and the widest of them, `walkers()`, per walker at the current time its position, heading
-  (degrees, 0 toward −z, 90 toward +x), look (`variant`), motion, path, the stations of its stretch, the length
-  of its loop, the metres along it and the walker it follows in a pair (`leader`, −1: none), and `following()` and
-  `follow(i)`, the walker the `walker` view follows (−1: none), and `brooks()`, the brooks' threshold and numbers
-  (null without brooks).
+- `window.__wh` (the engine's `exposeScriptApi`; `__wh.help()` lists every member; `kind` is `'orbit'` or `'free'`,
+  the camera drawn through): `ready`, `presets()`, `setView(v)` and `getView()` (orbit states; in free flight
+  `getView()` gives the orbit `F` would return to, with the free camera's own fields), `mode()` and
+  `setMode('orbit' | 'free')`, `freeState()` (the free camera's position, yaw, pitch and clearance), `progress()` (the
+  loading `ProgressReport`), `settled()`, `setTimeOfDay(h)`, `setTime(s)`, `stats()` (with `buildMs` and `loadMs`),
+  `measureFrame(n)` (milliseconds of one frame of the current view, the mean of `n` synchronous renders), `checks()`,
+  the plan's numbers (lines, lakes, falls, stretches where a level rises: 0), `paths()`, per path the places it joins,
+  its length, its steepest grade over 10 m, its fords and the widest of them, `walkers()`, per walker at the current
+  time its position, heading (degrees, 0 toward −z, 90 toward +x), look (`variant`), motion, path, the stations of its
+  stretch, the length of its loop, the metres along it and the walker it follows in a pair (`leader`, −1: none), and
+  `following()` and `follow(i)`, the walker the `walker` view follows (−1: none), and `brooks()`, the brooks'
+  threshold and numbers (null without brooks).
 
 ## Pictures without a browser
 

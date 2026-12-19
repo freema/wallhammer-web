@@ -162,7 +162,14 @@ export interface StreamingConfig {
   ticketMoveM?: number;
 }
 
-export const DEFAULT_STREAMING: Omit<StreamingConfig, 'shape' | 'face'> = {
+/**
+ * What `StreamingManager` takes: a `StreamingConfig` in which only `shape` is required; every field left out (or
+ * given as `undefined`) is the one of `DEFAULT_STREAMING`.
+ */
+export type StreamingOptions = Partial<Omit<StreamingConfig, 'shape'>> & Pick<StreamingConfig, 'shape'>;
+
+/** The defaults `StreamingManager` fills in. */
+export const DEFAULT_STREAMING: Readonly<Omit<StreamingConfig, 'shape' | 'face'>> = {
   rootLevel: 4,
   leafLevel: 8,
   rootRange: 2,
@@ -310,7 +317,11 @@ export class StreamingManager {
   /** Cells fetched only ahead of need that the last step did not request for want of room in the memory budget. */
   private readonly noRoom = new Set<string>();
 
-  constructor(config: StreamingConfig) {
+  /** The options over `DEFAULT_STREAMING`. `config` is a copy: change it there (then `invalidate`), not the options. */
+  constructor(options: StreamingOptions) {
+    const config: StreamingConfig = { ...DEFAULT_STREAMING, shape: options.shape };
+    const into = config as unknown as Record<string, unknown>;
+    for (const [k, v] of Object.entries(options)) if (v !== undefined) into[k] = v;
     if (config.leafLevel < config.rootLevel) throw new Error('leafLevel must not be coarser than rootLevel');
     this.config = config;
   }

@@ -10,10 +10,11 @@
 // the mark mode (dev server only: a click pins a note to the ground; marks=1 turns the marks on in a page driven by a
 // script, marks=0 hides the pins).
 
-import { PerspectiveOrbitRig, definePalette } from 'wallhammer-web';
+import { PerspectiveOrbitRig, bindKeys, definePalette } from 'wallhammer-web';
 import { createEngine, heightPick, installEngineMarking } from 'wallhammer-web/runtime';
+import { pageParams } from 'wallhammer-web/platform';
 import { Simulation } from 'wallhammer-web/sim';
-import { formatProfile, profileFrame } from 'wallhammer-web/tools';
+import { exposeScriptApi, formatProfile, profileFrame } from 'wallhammer-web/tools';
 import type { FrameProfile } from 'wallhammer-web/tools';
 import { buildContext } from './context.ts';
 import type { MeshData } from 'wallhammer-web/base';
@@ -24,8 +25,9 @@ import { OutpostScene } from './render/scene.ts';
 import { terrain } from './terrain/height.ts';
 import type { Terrain } from './terrain/height.ts';
 
-const q = new URLSearchParams(location.hash.slice(1));
-const num = (k: string, d: number): number => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
+// The parameters of the URL hash, read once at the start (`q.text(name)`: the raw text or null, `q.given(name)`).
+const q = pageParams({});
+const num = (k: string, d: number): number => (q.given(k) && Number.isFinite(Number(q.text(k))) ? Number(q.text(k)) : d);
 const seed = Math.round(num('seed', 1));
 /** Cap of the canvas pixel ratio (pr=0: the device's own ratio). */
 const pixelRatioCap = num('pr', 1.5);
@@ -52,7 +54,7 @@ const PRESETS: ViewPreset[] = [
   { name: 'rover', target: [16.7, 1.2, 8.4], yawDeg: -12, pitchDeg: 16, distance: 12 },
 ];
 /** `#views=default,crew` limits the views listed to scripts (screenshot tools take every listed one). */
-const viewFilter = (q.get('views') ?? '').split(',').filter(Boolean);
+const viewFilter = (q.text('views') ?? '').split(',').filter(Boolean);
 const listedViews = viewFilter.length ? PRESETS.filter((p) => viewFilter.includes(p.name)) : PRESETS;
 /** Lowest eye height over the ground under it, metres. */
 const EYE_CLEARANCE = 1.5;
@@ -61,17 +63,16 @@ const EYE_CLEARANCE = 1.5;
 const layout = outpostLayout(seed);
 const sim = new Simulation({ seed: `outpost-${seed}`, hz: 30 });
 const view = new PerspectiveOrbitRig(
-  { fovYDeg: 50, minPitchDeg: 4, maxPitchDeg: 86, minDistance: 6, maxDistance: 180 },
-  { target: [num('tx', DEFAULT_VIEW.target[0]), num('ty', DEFAULT_VIEW.target[1]), num('tz', DEFAULT_VIEW.target[2])], yawDeg: num('yaw', DEFAULT_VIEW.yawDeg), pitchDeg: num('pitch', DEFAULT_VIEW.pitchDeg), distance: num('dist', DEFAULT_VIEW.distance) },
+  { fovYDeg: 50, minPitchDeg: 4, maxPitchDeg: 86, minDistanceM: 6, maxDistanceM: 180 },
+  { state: { target: [num('tx', DEFAULT_VIEW.target[0]), num('ty', DEFAULT_VIEW.target[1]), num('tz', DEFAULT_VIEW.target[2])], yawDeg: num('yaw', DEFAULT_VIEW.yawDeg), pitchDeg: num('pitch', DEFAULT_VIEW.pitchDeg), distance: num('dist', DEFAULT_VIEW.distance) } },
 );
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
 const engine = createEngine({
   canvas,
   view,
   palette: definePalette({ sky: '#000000' }),
-  background: [0, 0, 0],
   // Hard shadows: a small penumbra over the whole station, cut at one half by the toon material.
-  renderer: { shadowSoftnessM: 0.12, shadowDistanceM: 170 },
+  renderer: { shadows: { softnessM: 0.12, distanceM: 170 } },
   ...(pixelRatioCap > 0 ? { maxPixelRatio: pixelRatioCap } : {}),
   sim,
   // A sun fixed in the world; the look uses nothing else of the environment's light.
@@ -82,7 +83,7 @@ const { renderer, env } = engine;
 env.setFixedLight([...layout.sunDir]);
 
 // --- State ---------------------------------------------------------------------------------------------------------------
-let paused = q.get('p') === '1';
+let paused = q.text('p') === '1';
 let scene: OutpostScene | null = null;
 /** The ground, once built (the pick of the marks reads it). */
 let ground: Terrain | null = null;
@@ -119,7 +120,7 @@ function applyPause(): void {
 function hash(): string {
   const v = view.state();
   const r = (x: number): string => String(Math.round(x * 10) / 10);
-  return `seed=${seed}&yaw=${r(v.yawDeg)}&pitch=${r(v.pitchDeg)}&dist=${r(v.distance)}&tx=${r(v.target[0])}&ty=${r(v.target[1])}&tz=${r(v.target[2])}&p=${paused ? 1 : 0}${q.has('marks') ? `&marks=${q.get('marks')}` : ''}`;
+  return `seed=${seed}&yaw=${r(v.yawDeg)}&pitch=${r(v.pitchDeg)}&dist=${r(v.distance)}&tx=${r(v.target[0])}&ty=${r(v.target[1])}&tz=${r(v.target[2])}&p=${paused ? 1 : 0}${q.given('marks') ? `&marks=${q.text('marks')}` : ''}`;
 }
 let hashTimer = 0;
 function writeHash(): void {
@@ -166,7 +167,7 @@ function build(): void {
   }
   // The orbit keeps the eye EYE_CLEARANCE over the ground (raising the pitch when it would go under).
   view.setup.groundAt = t.heightAt;
-  view.setup.minEyeHeight = EYE_CLEARANCE;
+  view.setup.minEyeHeightM = EYE_CLEARANCE;
   view.keepAboveGround();
   meshes = list;
   scene = new OutpostScene(renderer, (layer) => engine.add(layer), contributions, layout.planet);
@@ -196,15 +197,13 @@ const togglePause = (): void => {
   applyPause();
 };
 const KEYS: Record<string, () => void> = { r: resetCamera, home: resetCamera, ' ': togglePause };
-window.addEventListener('keydown', (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-  const fn = KEYS[e.key.toLowerCase()];
-  if (!fn) return;
-  e.preventDefault();
-  fn();
-  engine.invalidate();
-  writeHash();
-  refreshHud(true);
+bindKeys(window, KEYS, {
+  by: 'key',
+  afterKey: () => {
+    engine.invalidate();
+    writeHash();
+    refreshHud(true);
+  },
 });
 document.getElementById('reset')!.addEventListener('click', () => {
   resetCamera();
@@ -241,55 +240,52 @@ function setTick(n: number): number {
   return sim.tick;
 }
 
-const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 let resolveReady: () => void = () => {};
 const ready = new Promise<void>((resolve) => (resolveReady = resolve));
-
-(window as unknown as { __wh: unknown }).__wh = {
-  kind: 'orbit',
-  ready,
-  presets: () => listedViews,
-  setView: (v: Partial<ViewPreset>) => (setView(v), engine.renderNow()),
-  getView: () => view.state(),
-  hash,
-  resetCamera: () => (resetCamera(), engine.renderNow()),
-  setPaused: (on: boolean) => ((paused = on), applyPause(), engine.renderNow(), paused),
-  /** Pauses and shows the state at simulation tick `n` (set up again from tick 0 and stepped). */
-  setTick,
-  /** Pauses and shows the state at `s` seconds of animation time (the nearest tick). */
-  setTime: (s: number) => setTick(Math.round(s * sim.hz)),
-  tick: () => sim.tick,
-  /** Resolves when the frame shows the current state (shaders compiled, shadow map drawn). */
-  settled: async (): Promise<boolean> => {
-    for (let i = 0; i < 3; i++) {
-      engine.renderNow();
-      await nextFrame();
-    }
-    return true;
-  },
-  stats: () => ({ ...renderer.lastStats, renderer: engine.device.name, seed, buildMs: Math.round(buildMs), scene: scene?.stats() }),
-  /** Triangles and size of every module's static mesh and part mesh (name filter optional). */
-  inspect: (filter = ''): string[] =>
-    meshes
-      .filter((m) => m.name.includes(filter))
-      .map(({ name, triangles, vertices, size, count }) => `${name}${count !== 1 ? ` ×${count}` : ''}: ${triangles} tris, ${vertices} verts, ${size.map((v) => v.toFixed(1)).join(' × ')} m`),
-  profile,
-  profileText: (frames = 20): string => formatProfile(profile(frames)),
-};
 
 // Marks (key N): notes pinned to points of the ground, picked against its height function (the station, its props,
 // the crew and the rover are not in it). A mark's hash is the page's own (`hash()`) with the simulation tick (`tick=`)
 // and the exact view; the light is fixed, so no clocks are recorded. Only in the dev server (the live demos have none);
 // `__wh.marks` is the script interface.
-if (import.meta.env.DEV) {
-  const marks = installEngineMarking(engine, {
-    pick: heightPick((x, z) => (ground ? ground.heightAt(x, z) : 0), { maxDistanceM: 2000, surface: 'ground' }),
-    hash: () => `${hash()}&tick=${sim.tick}`,
-    clocks: false,
-    allowed: () => scene !== null,
-  });
-  Object.assign((window as unknown as { __wh: object }).__wh, { marks });
-}
+const marks = import.meta.env.DEV
+  ? installEngineMarking(engine, {
+      pick: heightPick((x, z) => (ground ? ground.heightAt(x, z) : 0), { maxDistanceM: 2000, surface: 'ground' }),
+      hash: () => `${hash()}&tick=${sim.tick}`,
+      clocks: false,
+      allowed: () => scene !== null,
+    })
+  : null;
+
+// `window.__wh` (the engine's `exposeScriptApi`), made last so its members follow the finished setup: the orbit's
+// views, the numbers and the shader check, ready once the station is built. Its time is the simulation's, so `setTime`
+// and `setTick` are the page's (from tick 0, stepped), as is the profile's running frame.
+exposeScriptApi(engine, {
+  ready,
+  presets: () => listedViews.map((p) => ({ ...p })),
+  // The rig's fields are applied by the interface; the address follows.
+  applyView: () => writeHash(),
+  hash,
+  stats: () => ({ seed, buildMs: Math.round(buildMs), scene: scene?.stats() }),
+  marks,
+  commands: {
+    setTick: { run: setTick, description: 'Pauses and shows the state at simulation tick n (set up again from tick 0 and stepped); returns the tick.', args: 'tick' },
+    setTime: { run: (s: number) => setTick(Math.round(s * sim.hz)), description: 'Pauses and shows the state at s seconds of animation time (the nearest tick); returns the tick.', args: 'seconds' },
+    tick: { run: () => sim.tick, description: "The simulation's tick." },
+    setPaused: { run: (on: boolean) => ((paused = on), applyPause(), engine.renderNow(), paused), description: 'Pauses (true) or plays (false) the station, as the space key; returns whether it is paused.', args: 'on' },
+    resetCamera: { run: () => (resetCamera(), engine.renderNow()), description: 'The default view (key R or Home) and draws.' },
+    hud: { run: () => hud().replace(/<\/?b>/g, ''), description: 'The text of the panel.' },
+    inspect: {
+      run: (filter = ''): string[] =>
+        meshes
+          .filter((m) => m.name.includes(filter))
+          .map(({ name, triangles, vertices, size, count }) => `${name}${count !== 1 ? ` ×${count}` : ''}: ${triangles} tris, ${vertices} verts, ${size.map((v) => v.toFixed(1)).join(' × ')} m`),
+      description: "Triangles and size of every module's static mesh and part mesh (name filter optional).",
+      args: "filter = ''",
+    },
+    profile: { run: profile, description: 'The cost of the frame and of every layer (profileFrame); the running frame steps the simulation and the clocks by 1/60 s, the animation time is set back after. Blocks.', args: 'frames = 20' },
+    profileText: { run: (frames = 20): string => formatProfile(profile(frames)), description: 'profile() as a table of text.', args: 'frames = 20' },
+  },
+});
 
 function begin(): void {
   const loading = document.getElementById('loading');
@@ -303,7 +299,7 @@ function begin(): void {
     return;
   }
   engine.start();
-  if (q.has('tick')) setTick(num('tick', 0));
+  if (q.given('tick')) setTick(num('tick', 0));
   refreshHud(true);
   loading?.classList.add('done');
   // Ready once the loading screen has faded out, so a screenshot shows the scene alone.

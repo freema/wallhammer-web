@@ -67,13 +67,13 @@ interface UnitRun {
 async function unitRun(kind: LayerKind, o: { heldUnits?: 'restore' | 'throw'; frames?: number; cloudVolume?: boolean; precipitation?: boolean } = {}): Promise<UnitRun> {
   installPageStandIns();
   const runtime = await at('runtime/index.ts');
-  const camera = await at('camera/index.ts');
-  const core = await at('core/index.ts');
+  const camera = await at('camera/index.ts') as typeof import('../../packages/wallhammer-web/src/camera/index.ts');
+  const core = await at('core/index.ts') as typeof import('../../packages/wallhammer-web/src/core/index.ts');
   const env = await at('env/index.ts');
   const log: string[] = [];
   const state: FakeGlState = { width: 320, height: 180, lost: false, extensions: new Set(['EXT_clip_control', 'EXT_color_buffer_float', 'EXT_color_buffer_half_float', 'WEBGL_lose_context']) };
   const canvas = fakeCanvas(log, state);
-  const view = new camera.PerspectiveOrbitRig({ fovYDeg: 50, minDistance: 5, maxDistance: 4000 }, { yawDeg: 30, pitchDeg: 20, distance: 300 });
+  const view = new camera.PerspectiveOrbitRig({ fovYDeg: 50, minDistanceM: 5, maxDistanceM: 4000 }, { state: { yawDeg: 30, pitchDeg: 20, distance: 300 } });
   view.target = [0, 20, 0];
   const engine = runtime.createEngine({
     canvas,
@@ -140,7 +140,7 @@ async function unitRun(kind: LayerKind, o: { heldUnits?: 'restore' | 'throw'; fr
       } catch (e) {
         error ??= e as Error;
       }
-      view.yawDeg += 1;
+      view.setState({ yawDeg: view.state().yawDeg + 1 });
     }
   } finally {
     console.warn = warn;

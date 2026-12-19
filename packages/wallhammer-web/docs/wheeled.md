@@ -1,314 +1,201 @@
 # Wheeled body
 
-`WheeledBody` (in `wallhammer-web/world`) is one rigid body carried on wheel rays over the same `CollisionWorld` the
-walker uses: springs and dampers along the ground's normal, tyres with a slip curve and a friction circle, a drive
-force that falls to a top speed, brakes, a handbrake, steering eased and reduced with speed, and a hull of spheres that
-hits solids and the ground without passing through them. It runs in fixed steps, deterministically, without allocating,
-in plain Node. The same body with other numbers is a cart, a sled on runners (no driven wheels), a trolley or a
-six-wheeled hauler. The movement example drives two such bodies in a `WheeledGroup` (`examples/movement`).
+`WheeledBody` (in `wallhammer-web/world`) is a rigid body on wheel rays over a `CollisionWorld`: springs, tyres with a slip curve, drive, brakes, a handbrake, steering and a hull of spheres. It runs in fixed steps, also in plain Node. Other numbers make a cart, a sled (no driven wheels) or a six-wheeled hauler. `examples/movement` drives two in a `WheeledGroup`.
 
 ## Frames and units
 
-- The body's frame has its origin at the **centre of mass**, +x to the right, +y up, **−z forward**. Yaw 0 faces −z,
-  as for a view, the walker and `FollowRig`; `yaw` is that angle in radians.
+- The body's frame: +x right, +y up, **−z forward**. Its origin is the centre of mass of the body **without loads**. Yaw 0 faces −z; `yaw` is in radians.
 - `steer` positive turns right; `throttle` positive drives forward.
-- Metres, seconds, kilograms, newtons. Gravity is along −y.
+- Metres, seconds, kilograms, newtons. Gravity is along −y: flat worlds only.
 
-## Setup and the frame loop
+## Create and step
 
 <!-- check: wrap -->
 ```ts
 import { CollisionWorld, WheeledBody, fourWheels, newWheeledIntent } from 'wallhammer-web/world';
 import { mat34Identity } from 'wallhammer-web/base';
 
-const world = new CollisionWorld({ heightAt: (x, z) => 0.02 * x + 0.3 * Math.sin(z * 0.05) });
-world.addBox(0, -40, 6, 0.3, 0, 0, 2); // a wall across the way
+const world = new CollisionWorld({ heightAt: (x, z) => 0.02 * x });
+const body = new WheeledBody(world, { mass: 1100, wheels: fourWheels({ drive: 'all', body: { mass: 1100 } }) });
+body.setDown(0, 0, 0);
 
-// Any field left out takes DEFAULT_WHEELED_BODY's value (a 1,200 kg body 4.2 m long on four wheels).
-const body = new WheeledBody(world, {
-  mass: 1100,
-  wheels: fourWheels({ drive: 'all', frontGrip: 0.95 }),
-});
-body.setUpright(); // upright at rest height over the ground at its position (teleport(x, y, z, yaw?) sets one)
-
-const intent = newWheeledIntent(); // allocate once, reuse every frame
+const intent = newWheeledIntent();
 const pose = mat34Identity();
-
-function frame(dt: number, keys: { up: boolean; down: boolean; left: boolean; right: boolean; space: boolean }): void {
-  intent.throttle = (keys.up ? 1 : 0) - (keys.down ? 1 : 0);
-  intent.steer = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
-  intent.handbrake = keys.space;
-  intent.brake = 0;
-  body.advance(dt, intent); // the fixed steps due; the rest of dt is kept for the next frame
-  body.renderMatrix(pose); // between the last two steps (body.alpha)
-  // draw the hull mesh with `pose`
+function frame(dt: number, forward: number, right: number, handbrake: boolean): void {
+  intent.throttle = forward; // −1…1
+  intent.steer = right; // −1…1
+  intent.handbrake = handbrake;
+  body.advance(dt, intent);
+  body.renderMatrix(pose); // between the last two steps
 }
-frame(1 / 60, { up: true, down: false, left: false, right: false, space: false });
+frame(1 / 60, 1, 0, false);
 ```
 
-`advance(dt, intent)` runs the steps due (at most `maxStepsPerAdvance`, the rest of a long pause dropped) and returns
-their number; `step(intent)` runs exactly one, for scripts and checks. Cut the same seconds into frames of 1/30, 1/60
-or 1/144 s and the body takes the same steps with the same bits, as long as the intent changes only between steps.
-`advance(dt, intent, afterStep)` calls `afterStep()` once after every step, before the next one runs: the place for
-what follows each step (a force for the next one, the obstacle box, a timeline). It may change `intent`.
+Fields left out take `DEFAULT_WHEELED_BODY`. The constructor throws unless `stepHz`, `mass` and the half extents are positive, there are 1–64 wheels, and every wheel has a positive radius, rest length and stiffness.
 
-**Throttle and brake.** `throttle` forward drives forward; while the body rolls backward faster than 1 m/s it brakes
-instead. `throttle` backward brakes while the body rolls forward faster than 1 m/s and drives backward below that, so
-one stick or two keys both work. `brake` (0–1) is a share of `brakeForce` on every wheel. With no throttle the driven
-wheels feel `engineBrake`; every wheel has `rollingResistance`; the body has air `drag`. `handbrake` locks the wheels
-marked `handbrake` (the rear ones of `fourWheels`): they hold along their rolling and lose most of their sideways grip
-(`handbrakeGrip`), so the rear slides out.
+| Member | Meaning |
+| --- | --- |
+| `advance(dt, intent, hooks?)`, `step(intent)` | The fixed steps due (returns their number; past `maxStepsPerAdvance` the rest is dropped), or exactly one. |
+| `hooks` (`StepHooks`) | `beforeStep(intent, i)` may change the intent of step `i` of the call; `afterStep(i)` follows it. |
+| `setDown(x, z, yaw?)`, `teleport(x, y, z, yaw?)` | At rest on the highest ground at (x, z); the origin at a point, upright, at rest. |
+| `setUpright()` | Upright at rest height where the body is, keeping the heading. |
+| `renderMatrix(out, alpha?)`, `renderTransform(out, alpha?)`, `renderYaw(alpha?)` | Between the last two steps: a matrix; x, y, z and a quaternion; the heading in radians. |
 
-A body that stood still for `sleepSeconds` without throttle sleeps (`asleep`): it does not move by a bit until the
-throttle, a released brake, `wake()`, `applyImpulse`, `applyForce`, a changed load or a change of the ground under a
-wheel. Parked with the brake or the handbrake on a slope of 15° it settles within a centimetre and stays.
+Other members: [Reference](reference.md#wallhammer-webworld-layer-5).
+
+With the same intent at every fixed step and no dropped time, frames of 1/30, 1/60 and 1/144 s give the same poses and velocities.
+
+**Throttle and brake.** A throttle against the motion brakes while the body rolls faster than `reverseEngageSpeedMps` (1 m/s) and drives the asked way at or below it. The larger of that throttle and `brake` (0–1) sets the braking; `brakeForce` is split equally among the wheels. `handbrake` locks the wheels marked `handbrake` (the rear ones of `fourWheels`).
+
+**Sleep.** A body sleeps (`asleep`) after `sleepS` with a wheel or hull contact, no throttle and both its speed and its turning below `sleepSpeed` (m/s and rad/s). It wakes on throttle, on releasing all held brakes, when a wheel loses its ground or its compression changes by more than 0.01 m, on a collision with another body, and on `wake()`, `applyImpulse`, `applyForce` and a changed load. A solid moved into a sleeping hull does not wake it: call `wake()`.
 
 ## Drawing the wheels
 
-`wheelMatrix(i, out)` gives wheel `i` at its centre, turned by its steer and rolled by its spin, between the last two
-steps. A wheel mesh modelled round its centre with the axle along x is drawn with it as it is.
+`wheelMatrix(i, out, alpha?)` returns `out`: wheel `i` at its centre, turned by its steer and rolled by its spin, between the last two steps. The wheel mesh has its axle along x. An unknown index throws.
 
 <!-- check: wrap -->
 ```ts
-import { CollisionWorld, WheeledBody } from 'wallhammer-web/world';
+import type { WheeledBody } from 'wallhammer-web/world';
 import { mat34Identity } from 'wallhammer-web/base';
-
 declare const body: WheeledBody;
-declare function drawWheel(matrix: Float64Array, radius: number): void;
+declare function drawWheel(matrix: ArrayLike<number>, radius: number): void;
 
 const wheelPose = mat34Identity();
-for (let i = 0; i < body.wheels.length; i++) {
-  body.wheelMatrix(i, wheelPose);
-  drawWheel(wheelPose, body.wheels[i]!.spec.radius);
-}
-// Per wheel after the last step: grounded, compression (m), contact point and normal, load (N), slip (m/s sliding at
-// the contact: tyre marks and sound), spin (radians rolled), steer (radians), surface (the solid's id, −1 the base).
+for (let i = 0; i < body.wheels.length; i++) drawWheel(body.wheelMatrix(i, wheelPose), body.wheels[i]!.spec.radiusM);
 const skidding = body.wheels.some((w) => w.grounded && w.slip > 2);
-void skidding;
-void CollisionWorld;
 ```
 
-## A follow camera
+`body.wheels[i]` is a `WheelState` of the last step:
 
-`FollowRig` follows a point and a yaw in degrees; `renderYaw(alpha)` is the body's heading between the last two
-steps in radians.
-
-<!-- check: wrap -->
-```ts
-import { FollowRig } from 'wallhammer-web/camera';
-import { WheeledBody } from 'wallhammer-web/world';
-
-declare const body: WheeledBody;
-// The yaw eases behind the body (95 % in 0.8 s) and waits 1 s after the player turns the view.
-const rig = new FollowRig({ pivotHeight: 0.8, followLag: 0.15, headingLag: 0.8, headingPause: 1 });
-const at = new Float64Array(7);
-
-function frameCamera(dt: number): void {
-  body.renderTransform(at); // x, y, z, then the orientation quaternion
-  rig.follow(at[0]!, at[1]!, at[2]!);
-  rig.followHeading((body.renderYaw() * 180) / Math.PI);
-  rig.update(dt);
-}
-frameCamera(1 / 60);
-```
-
-Small gaps: the yaw follows the heading with a lag (`headingLag`), so a spin or a handbrake turn does not turn the
-picture as fast as the body (set `yawDeg` yourself for a rigid view); it has no pitch or roll of the body. The boom is cut by solids that
-block sight, and the body's own obstacle box does not block sight, so the boom never collides with its own body.
-
-One rig for a figure that gets in, drives and gets out (the point blended from the figure to the body by the game's
-weight of getting in, a longer boom, the yaw eased behind the heading unless the view is dragged):
-[A follow camera for a carried or driven body](cookbook.md#a-follow-camera-for-a-carried-or-driven-body). Getting in
-and out is the game's; put the figure's walker beside the door when getting out starts, not when it ends, or
-everything blended toward the walker (the camera) looks back to where it got in.
-
-## Obstacles and other bodies
-
-The body's hull hits the base surface and every solid of the world, standable or not, except those tagged with its
-`obstacleTag` (default `WHEELED_OBSTACLE_TAG`, −7). Its wheels stand on what a ray hits: the base and the solids that
-block sight.
-
-For a **walker** (and any mover that slides along solids) the body keeps a box round its hull in the world:
-`syncObstacle()` adds an upright box turned with the heading (`standable: false`, `blocksSight: false`, tagged
-`obstacleTag`) on the first call and moves it in place (`CollisionWorld.setBox`) on the next ones; call it after the
-steps of a frame, or once when the body is parked. The body's own hull and wheels do not see it.
-
-Two or more bodies meet through `WheeledGroup`: it steps every body, then pushes apart every pair whose hulls overlap,
-with equal and opposite impulses (restitution and friction) and the overlap shared by mass, in a fixed order of pairs.
-
-<!-- check: wrap -->
-```ts
-import { CollisionWorld, Walker, WheeledBody, WheeledGroup, newWalkIntent, newWheeledIntent } from 'wallhammer-web/world';
-
-const world = new CollisionWorld({ heightAt: () => 0 });
-const mine = new WheeledBody(world);
-mine.teleport(0, mine.restHeight, 0, 0);
-const parked = new WheeledBody(world);
-parked.teleport(0.5, parked.restHeight, -12, 0);
-const group = new WheeledGroup([mine, parked]);
-const walker = new Walker(world);
-walker.teleport(5, 0, -12);
-
-const drive = newWheeledIntent();
-drive.throttle = 1;
-const walk = newWalkIntent();
-
-function frame(dt: number): void {
-  group.advance(dt, [drive, null]); // null: idle
-  for (const b of group.bodies) b.syncObstacle(); // where the walker meets them
-  walker.advance(dt, walk);
-  // draw each body with b.renderMatrix(out, group.alpha)
-}
-frame(1 / 60);
-```
-
-**Something to do after every step.** `group.advance(dt, intents, afterStep)` calls `afterStep(touching)` once after
-each step (after the pairs were pushed apart; `touching` is the number of pairs that touched), before the next step
-runs. It may change `intents` for the next step: a script that holds a body until a moment, a seat that becomes empty,
-a sensor that reads the bodies at the step rate. The same frames cut into steps of a frame loop and by hand
-(`group.step(intents)` then the hook) give the same bits. `group.fixed` is the group's `FixedSteps` (core),
-`group.stepSeconds` its step and `group.alpha` the share of the way to the next step for drawing. A body belongs to
-one group: from then on its own `alpha` (the default of `renderMatrix` and the other drawing calls) is the group's, and
-its own `advance` throws, so a body cannot be stepped twice or drawn at a stale share by mistake.
-
-`collideWheeledBodies(a, b)` (or `a.collide(b)`) is the pair step alone, for a game that steps its bodies itself; call
-it after both took the same step.
-
-## Loads and forces
-
-A body carries up to `WHEELED_LOAD_SLOTS` (8) **loads**: `setLoad(slot, mass, x, y, z)` puts `mass` kg at a point of
-the body's frame, `setLoad(slot, 0)` empties the slot and `clearLoads()` all of them. A load is a point mass fixed to
-the body. With loads the steps run about the centre of mass of the body and its loads together, with their mass and
-their inertia, so everything follows from where the mass is:
-
-- the springs sink under the weight, and the body leans toward a load off its centre until the springs carry the
-  common centre of mass (300 kg at the centre of the reference body: 25 mm lower; 0.6 m to the right: 1.6° of roll);
-- a load high up rolls the body further out of a turn and lifts its nose further under drive (300 kg 1.1 m above the
-  centre: 5.6° of roll against 3.2° in the same turn at 10 m/s, the nose 1.25° up against 0.90° at full throttle);
-- the same drive, brakes and blows move the heavier body less (3.3 m against 4.2 m in the first 1.5 s), and a body
-  with a load off its centre turns when it is hit through its own centre.
-
-`position`, `velocity` and the frame stay those of the body alone: the origin is the centre of mass of the body
-without loads, and the wheels, the hull and what is drawn do not move in it. `loadMass` and `totalMass` read the
-masses; `kineticEnergy` and `restHeight` count the loads. Setting a slot to the values it has does nothing; a change
-wakes the body. Whose slot is whose is the game's to keep.
-
-`applyForce(px, py, pz, fx, fy, fz)` adds a force (N, in the world's axes) at a world point to **the next step only**:
-a pull, a wind, a thrust. Forces of several calls add up, and each call wakes the body. For a force that lasts, ask it
-again after every step, from `afterStep`. `applyImpulse` is the same for a single blow (N·s, at once).
-
-<!-- check: wrap -->
-```ts
-import { CollisionWorld, WheeledBody, newWheeledIntent } from 'wallhammer-web/world';
-
-const world = new CollisionWorld({ heightAt: () => 0 });
-const body = new WheeledBody(world);
-body.setUpright();
-const intent = newWheeledIntent();
-
-body.setLoad(0, 80, -0.4, 0.1, 0.2); // slot 0: 80 kg to the left of the centre, a little behind it
-body.setLoad(1, 250, 0, 1.1, 0.3); // slot 1: 250 kg high above it
-// body.loadMass is 330, body.totalMass 1530; body.setLoad(1, 0) takes the second one away again.
-
-// A pull of 2 kN toward +x at the body's rear end, for as long as `pulling` holds.
-let pulling = true;
-const pull = (): void => {
-  if (!pulling) return;
-  const R = body.rotation; // the body's right, up and back axes in the world, three numbers each
-  const p = body.position;
-  const back = body.setup.halfLength;
-  body.applyForce(p[0]! + R[6]! * back, p[1]! + R[7]! * back, p[2]! + R[8]! * back, 2000, 0, 0);
-};
-
-pull(); // for the first step
-function frame(dt: number): void {
-  body.advance(dt, intent, pull); // and after every step, for the next one
-}
-frame(1 / 60);
-pulling = false;
-```
-
-A force that waits for its step is dropped by `teleport` and `loadState` and is not part of the saved state. In a
-`WheeledGroup` the hook is the group's (`group.advance(dt, intents, afterStep)`); ask the forces of its bodies there.
+| Field | Meaning |
+| --- | --- |
+| `grounded` | The ray found ground within the spring's reach. |
+| `compression`, `length` | Spring compression from `restLengthM` (above `travelM`: on the bump stop); mount to wheel centre. Metres. |
+| `contact`, `normal` | World point and unit normal. Valid only while `grounded`; otherwise they keep old values. |
+| `load` | Normal force, N. |
+| `slip` | Sliding speed at the contact, m/s (tyre marks, sound). |
+| `spin`, `steer` | Angle rolled and steer angle, radians. |
+| `surface`, `surfaceTag` | The solid's id, −1 for the base, −2 in the air; the surface tag, −1 in the air. |
 
 ## Tuning
 
-`DEFAULT_WHEELED_BODY` (and the options of `fourWheels`) are a reference set, not a vehicle of the engine: a body of
-1,200 kg and 4.2 m on four wheels, rear-driven, to start from and to measure against. A game passes its own numbers,
-above all the hull box, the mass and the wheels' places of the mesh it draws (the movement example's cars take them
-from their mesh's measures, `COMPACT_CAR`). Its numbers, measured by
-`pnpm check:walk` on flat ground at 60 Hz: 0–100 km/h in 8.75 s, a top speed of 45.7 m/s, from 100 km/h to a stop in
-46.8 m, a turning circle of 11.8 m at walking pace, mild understeer at speed (at 25 m/s and full steer the front slides
-more than the rear, 0.92 g), and a handbrake turn of about twice the heading change of a plain one.
+`DEFAULT_WHEELED_BODY` is a reference set; pass your own hull box, mass and wheel places. `retune(tuning)` changes the fields marked ✓ (`WHEELED_TUNING_KEYS`); the others are fixed at construction. Units follow the name's suffix (`Mps` m/s, `Rad`, `RadPerS`, `S` s, `M` m); other units are noted.
 
-| Field | Default | What it does |
+| Field | Default | Retune | Meaning |
+| --- | --- | --- | --- |
+| `mass` | 1200 |  | Kg. |
+| `halfWidthM`, `halfHeightM`, `halfLengthM` | 0.9, 0.6, 2.1 |  | The hull box; it also gives the inertia. |
+| `inertiaScale` | 1 |  | Above 1: slower to turn and roll. |
+| `hullY` | 0.3 |  | m. Height of the box's centre above the origin. |
+| `hullRadiusM` | 0 |  | Radius of the hull spheres; 0 means 0.75 × the smaller of `halfWidthM` and `halfHeightM`. |
+| `wheels` | `fourWheels()` |  | `WheelSpec[]`. |
+| `driveForce`, `topSpeedMps` | 4600, 52 | ✓ | N, m/s. Force at a standstill, falling as 1 − (v / `topSpeedMps`)². |
+| `reverseForce`, `reverseSpeedMps` | 3000, 9 | ✓ | N, m/s. The same backward. |
+| `brakeForce`, `engineBrake` | 11000, 500 | ✓ | N. All wheels together at `brake` 1; on the driven wheels without drive. |
+| `rollingResistance`, `drag` | 0.015, 0.42 | ✓ | Share of load, N/(m/s)². |
+| `grip`, `peakSlipRad`, `slideGrip` | 1, 0.15, 0.8 | ✓ | –, rad, share. Peak friction; slip angle of the peak; share left when sliding (from 3 × `peakSlipRad`). |
+| `handbrakeGrip`, `loadSensitivity` | 0.4, 0.1 | ✓ | Share. Sideways grip of a locked wheel; grip lost per extra share of load. |
+| `lowSpeedMps` | 2 | ✓ | Below it the lateral grip blends toward a full static hold, reached at a standstill. |
+| `maxSteerRad`, `steerRadPerS`, `steerFallSpeedMps` | 0.45, 2.5, 14 | ✓ | Full steer at a standstill; fastest change; speed at which full steer is halved (0: never). |
+| `restitution`, `hullFriction` | 0.2, 0.4 | ✓ | Of the hull against the ground, solids and other bodies. |
+| `bounceSpeedMps` | 1 |  | Slower hull impacts do not bounce. |
+| `bumpStopFactor` | 10 |  | × stiffness. Stiffness past a spring's `travelM`. |
+| `wheelSphereShare` | 0.8 |  | × radius. Hull sphere at each wheel's bump stop. |
+| `reverseEngageSpeedMps` | 1 |  | See throttle and brake. |
+| `uprightProbeHeightM` | 1 |  | Height `setUpright` looks down from. |
+| `sleepSpeed`, `sleepS` | 0.03, 0.5 |  | m/s and rad/s, s. See sleep. |
+| `stepHz`, `maxStepsPerAdvance`, `gravity` | 60, 15, 9.81 |  | Hz, –, m/s². Fixed steps. |
+| `obstacleTag` | −7 |  | `WHEELED_OBSTACLE_TAG`; see obstacles. |
+
+A `WheelSpec` has the mount `x`, `y`, `z` in the body's frame, `radiusM`, `restLengthM`, `travelM`, `stiffness` (N/m), `damping` (N·s/m), `steers`, `driven`, `handbrake` and `grip` (a factor on the body's `grip`).
+
+`fourWheels(options?)` makes front left, front right, rear left, rear right; the front wheels steer and the rear ones hold the handbrake. Defaults (`DEFAULT_FOUR_WHEELS`):
+
+| Option | Default | Meaning |
 | --- | --- | --- |
-| `mass`, `halfWidth`, `halfHeight`, `halfLength`, `inertiaScale` | 1200, 0.9, 0.6, 2.1, 1 | The box of mass and its inertia; more `inertiaScale` turns and rolls slower. |
-| `hullY`, `hullRadius` | 0.3, 0 (auto 0.45) | Height of the hull box over the centre of mass; the radius of its spheres. |
-| `wheels` | `fourWheels()` | Mount, radius 0.33, `restLength` 0.35, `travel` 0.22, `stiffness` 30,000, `damping` 2,200, `grip` 1 front / 1.05 rear. |
-| `driveForce`, `topSpeed` | 4600, 52 | Drive force at a standstill, falling as 1 − (v / topSpeed)²; drag keeps the real top speed lower. |
-| `reverseForce`, `reverseSpeed` | 3000, 9 | The same backward. |
-| `brakeForce`, `engineBrake` | 11000, 500 | All wheels at `brake` 1 (each limited by its grip); against rolling without throttle. |
-| `rollingResistance`, `drag` | 0.015, 0.42 | A share of each wheel's load; N per (m/s)². |
-| `grip`, `peakSlip`, `slideGrip` | 1, 0.15, 0.8 | Peak friction, the slip angle of the peak (rad), the share left when sliding (from 3 × `peakSlip`). |
-| `handbrakeGrip`, `loadSensitivity`, `lowSpeed` | 0.4, 0.1, 2 | Sideways grip of a locked wheel; grip lost per extra share of load; below this speed (m/s) a full static hold. |
-| `maxSteer`, `steerRate`, `steerFallSpeed` | 0.45, 2.5, 14 | Steer angle (rad) at full steer, its fastest change (rad/s), the speed (m/s) where it is halved. |
-| `restitution`, `hullFriction` | 0.2, 0.4 | Of the hull against solids, the ground and other bodies (impacts faster than `bounceSpeed` bounce). |
-| `bounceSpeed` | 1 | Impacts of the hull slower than this (m/s) do not bounce; between two bodies the larger of their two. |
-| `bumpStopFactor` | 10 | Stiffness of the bump stop past a spring's `travel`, as a multiple of the spring's stiffness. |
-| `wheelSphereShare` | 0.8 | Radius of the hull sphere at each wheel's bump stop, as a share of the wheel's radius. |
-| `reverseEngageSpeed` | 1 | Forward speed (m/s) below which a throttle against the motion reverses (or drives forward again) rather than brakes. |
-| `uprightProbeHeight` | 1 | Height above the centre of mass that `setUpright` looks down for the ground from (m). |
-| `sleepSpeed`, `sleepSeconds` | 0.03, 0.5 | Still below this for this long without throttle: asleep. |
-| `stepHz`, `maxStepsPerAdvance`, `gravity` | 60, 15, 9.81 | Fixed steps. |
-| `obstacleTag` | −7 | Tag of the obstacle boxes the hull ignores. |
+| `halfTrackM` | 0.78 | Half the distance between left and right wheels, m. |
+| `frontZ`, `rearZ` | −1.3, 1.3 | Axle positions in the body's frame, m. |
+| `mountY` | 0.03 | Mount height, m. |
+| `radiusM`, `restLengthM`, `travelM` | 0.33, 0.35, 0.22 | m. |
+| `stiffness`, `damping` | 30000, 2200 | N/m, N·s/m; sized for 1,200 kg. |
+| `frontGrip`, `rearGrip` | 1, 1.05 | Less front grip than rear grip understeers more. |
+| `drive` | `'rear'` | `'front'`, `'rear'` or `'all'`. |
+| `body` | none | `{ mass }`: scales the `stiffness` and `damping` you leave out by mass / 1,200. |
 
-`retune(tuning)` changes the drive, brake, tyre, steering and hull numbers while the body lives (`WHEELED_TUNING_KEYS`,
-type `WheeledTuning`); the mass, the box and the wheels are fixed at construction, and so are `bounceSpeed`,
-`bumpStopFactor`, `wheelSphereShare`, `reverseEngageSpeed` and `uprightProbeHeight` (setup only). A front-heavy grip (`frontGrip`
-below `rearGrip`) understeers more; a lower `handbrakeGrip` or `slideGrip` slides further.
+## Obstacles and other bodies
+
+The hull hits the base surface and every solid of the world except those tagged with its `obstacleTag`. Each wheel casts a ray along the body's own −y and stands on the base and on solids that block sight.
+
+- **For walkers.** `syncObstacle()` adds (first call) or moves an upright box around the body's rotated hull box, `standable: false`, `blocksSight: false`, tagged `obstacleTag`, and returns its solid id. Call it after the steps of a frame. Wheels and loads may reach outside it. `removeObstacle()` removes it.
+- **Same tag.** Bodies with the same `obstacleTag` ignore each other's boxes, grouped or not. Keep one tag and let a group resolve their hulls.
+- **Other bodies.** `WheeledGroup` steps every body, then pushes apart each pair whose hull spheres overlap, with equal and opposite impulses; the lighter body is moved farther. `collideWheeledBodies(a, b)` (or `a.collide(b)`) is the pair step alone; call it after both took the same step.
+
+<!-- check: wrap -->
+```ts
+import { CollisionWorld, WheeledBody, WheeledGroup, newWheeledIntent } from 'wallhammer-web/world';
+
+const world = new CollisionWorld({ heightAt: () => 0 });
+const mine = new WheeledBody(world);
+const parked = new WheeledBody(world);
+const group = new WheeledGroup([mine, parked]);
+const drive = newWheeledIntent();
+drive.throttle = 1;
+
+function frame(dt: number): void {
+  group.advance(dt, [drive, null]); // null: idle
+  for (const b of group.bodies) b.syncObstacle();
+}
+frame(1 / 60);
+```
+
+A group's bodies must be distinct, in no other group and share `stepHz`; the first body's `maxStepsPerAdvance` is the group's. `group.step(intents)` returns the pairs that touched (`group.touching`). The hooks get the whole `intents` array and may change the intent objects. A grouped body draws at `group.alpha`. Its `advance` throws; its `step` does not, so do not call it.
+
+## Loads and forces
+
+`setLoad(slot, mass, x = 0, y = 0, z = 0)` fixes a point mass (kg) at a point of the body's frame. Slots are the integers 0 to `WHEELED_LOAD_SLOTS` − 1 (7); mass 0 empties a slot and `clearLoads()` all of them. A bad slot, a negative mass or a value that is not finite throws. A change wakes the body.
+
+With loads the steps run about the common centre of mass with the combined mass and inertia. On the reference springs, 300 kg at the centre sinks the body about 25 mm. `position`, `velocity` and the frame stay those of the body alone; `loadMass` and `totalMass` read the masses.
+
+`applyForce(px, py, pz, fx, fy, fz)` adds a force (N, world axes) at a world point to **the next step only**. Calls add up and each wakes the body. For a lasting force, ask it before every step. `applyImpulse` (N·s) acts at once. `teleport` and `loadState` drop a waiting force; it is not saved.
+
+<!-- check: wrap -->
+```ts
+import type { WheeledBody, WheeledIntent } from 'wallhammer-web/world';
+declare const body: WheeledBody;
+declare const intent: WheeledIntent;
+
+body.setLoad(0, 80, -0.4, 0.1, 0.2); // 80 kg left of the origin, a little up and back
+let pulling = true;
+const hooks = {
+  beforeStep: (): void => {
+    const p = body.position;
+    if (pulling) body.applyForce(p[0]!, p[1]!, p[2]!, 2000, 0, 0); // 2 kN toward +x
+  },
+};
+body.advance(1 / 60, intent, hooks);
+pulling = false;
+```
+
+In a group, ask the forces from the group's hooks.
 
 ## Saving and restoring
 
-`saveState(out?, offset?)` writes the whole moving state (pose, velocities, the pose before for drawing, the leftover
-time, steering, sleep, every wheel and the loads), `stateBytes` long (1,136 bytes with four wheels);
-`loadState(bytes, offset?)` puts it back, into this body or another of the same setup, and the steps after it are the
-same bits. `simState(name)` makes it a part of a `Simulation`'s state, as for the walker. A state written before loads
-existed (version 1, 880 bytes with four wheels) is still read: the body then carries no loads.
+- `saveState(out?, offset?)` writes the moving state, loads included, and returns the array. `stateBytes` is 240 + 160 per wheel + 256 bytes: 1,136 with four wheels.
+- `loadState(bytes, offset?)` restores it into a body of the same setup. It checks only the length, the version and the wheel count. A version-1 state (no loads; 880 bytes with four wheels) loads with empty slots.
+- `sim.addState(body.simState(name, sim))` registers the state with a `Simulation`; `simState` throws unless `sim.hz` equals `stepHz`. Step the body from a system.
+- `WheeledGroup` has the same members. Its state is a 24-byte header (version, body count, leftover time) and then every body's state in the order of `bodies`. Save the group, not its bodies one by one.
 
-A `WheeledGroup` has the same four members: its state is the group's leftover time followed by every body's state in
-the order of `bodies` (`stateBytes`: 24 bytes plus the bodies'), and a group of bodies with the same setups in the
-same order restored from it goes on to the same bits. Save the group, not its bodies one by one: a body in a group
-does not own the leftover time its steps come from.
+## A follow camera
+
+Follow with `rig.follow(x, y, z)` from `body.renderTransform(out)` and `rig.followHeading(degrees)` from `body.renderYaw()` (radians). Give the rig `{ clearance: body.world.boomClearance(0.25) }`, or the boom passes through solids ([FollowRig](cameras.md#followrig)). The rig does not take the body's pitch or roll, and the body's obstacle box does not block the boom. For a figure that gets in and out, see [A follow camera for a carried or driven body](cookbook.md#a-follow-camera-for-a-carried-or-driven-body) and [A body on wheels](cookbook.md#a-body-on-wheels).
 
 ## Limits
 
-- **Flat worlds only.** The body runs in a local frame with +y up and gravity along −y. On a sphere it would be wrapped
-  in a moving chart the way `ChartWalker` wraps `Walker`: a `ChartWheeledBody` would own a `SurfaceChart`, a flat
-  `CollisionWorld` of the chart's ground and solids, and this body inside it; at a step boundary past a distance it
-  would rechart under the body and carry the position, the orientation (turned by the change of the chart's frame),
-  both velocities and the previous pose (so drawing does not jump) into the new chart, and hand out world positions
-  and a render frame. Gravity stays along the chart's −y, which is the local down within a chart's reach.
-- **Body against body is sphere against sphere** after each step: fast bodies meeting head-on can overlap by a few
-  centimetres for a step before they are pushed apart, and there is no sweep between two bodies (each body's sweep is
-  only against the world). Bodies in a `WheeledGroup` do not see each other's obstacle boxes; a body not in a group
-  passes through another body unless the game calls `collideWheeledBodies`.
-- **Obstacle boxes are upright.** A body on its side or upside down keeps an upright box round its whole extent, a little
-  larger than the hull. Walkers do not stand on it (`standable: false`); the box follows only when `syncObstacle` is
-  called.
-- **Wheels are rays**: a wheel finds the ground straight below its mount, not the front of a step it rolls into. A
-  low kerb (0.15 m is checked) is driven onto by the springs; a step higher than the suspension can take is met by the
-  hull's spheres (one sits at each wheel's bump stop), which push the body back or up rather than rolling it over.
-- **No drivetrain**: no gears, clutch, differential, wheel inertia or anti-roll bar; the drive force is split evenly
-  among the driven wheels, the steer angle is the same for both steered wheels (no Ackermann).
-- **A constant of the step.** A wheel in the air loses 1 % of its spin per step, so the decay per second depends on
-  `stepHz` (at 60 Hz about 45 % a second). It only changes how a wheel in the air turns down, which is drawn, not the
-  motion; it stays a constant so that existing bodies keep their bits.
-- **Sleeping** wakes on the intent, on `applyImpulse`, `applyForce`, a changed load and on a change of the ground under
-  a wheel; a solid moved into a sleeping body's hull (not under its wheels) does not wake it: call `wake()`.
-- **Loads are point masses on a fixed frame.** The inertia of the body with its loads is taken about the body's own
-  axes through the common centre of mass (the products of inertia of a load off those axes are left out), a load has
-  no size and does not move or fall off, and the hull does not grow round it: a load that sticks out needs its own
-  solid or the game's own test. The tyres' load sensitivity (`loadSensitivity`) still measures a wheel's load against
-  the weight of the body alone, so a loaded body has a little less grip for its weight, as an overloaded one does.
-  `restHeight` shares the loads' weight evenly among the wheels, whatever their places.
+- **Flat worlds only.** There is no chart wrapper for a sphere.
+- **Solver caps**: 8 sub-steps per step, 4 contacts per hull sphere, 64 per sub-step, 5 mm of overlap left alone. Extreme speed or a start inside a solid can exceed them.
+- **Body against body is sphere against sphere after each step**, with no sweep: fast bodies can overlap for a step. A body outside a group passes through another unless you call `collideWheeledBodies`.
+- **Wheels are rays.** A wheel does not feel the front of a step it rolls into. The springs climb a low kerb (0.15 m is checked); a higher step meets the hull spheres.
+- **No drivetrain**: no gears, differential, wheel inertia or anti-roll bar; drive is split evenly and both steered wheels take the same angle.
+- **Airborne wheels** lose 1 % of their spin rate per step, so the decay per second depends on `stepHz`. It changes the drawing only.
+- **Loads** have no size, do not move and do not grow the hull. Tyre `loadSensitivity` still measures against the weight of the body alone, and `restHeight` shares the loads evenly among the wheels.
+- **Parking.** On the 15° check slope a braked body moves less than 0.15 m while it settles and then drifts less than 5 mm.

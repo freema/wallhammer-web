@@ -33,6 +33,7 @@ import { farSurface, orbitScript, trigTable } from './frames-scenario.ts';
 import { depthModes } from './depth-scenario.ts';
 import { bisectScript, ceilingScript, packScript } from './tiles-scenario.ts';
 import { flowReference, flowVariants, regionRoutes } from './flow-scenario.ts';
+import { checkHelpers } from './helper-checks.ts';
 import { flowProbeLine } from '../../../packages/wallhammer-web/src/sim/index.ts';
 import { drapeEvery, drapeTiles, prismMesh, triangulateRing } from '../../../packages/wallhammer-web/src/gen-mesh/index.ts';
 import { VALUE_RAMPS, colorRamp, quantizeValues, valueTableSize, wordTexture, wordValue } from '../../../packages/wallhammer-web/src/gen-tex/index.ts';
@@ -80,7 +81,7 @@ function hash(...parts: unknown[]): string {
 }
 
 // --- Fixed inputs -------------------------------------------------------------------------------------------------
-const field = new HeightField(4, 9, 7, Float32Array.from({ length: 63 }, (_, i) => 100 + ((i * 37) % 11) * 0.3 + (i % 9) * 0.2));
+const field = new HeightField({ stepM: 4, cols: 9, rows: 7, heights: Float32Array.from({ length: 63 }, (_, i) => 100 + ((i * 37) % 11) * 0.3 + (i % 9) * 0.2) });
 const ground = (x: number, z: number): number => field.heightAt(x, z);
 const rect = (x: number, z: number, w: number, d: number): Ring => {
   const r = Float32Array.of(x, z, x + w, z, x + w, z + d, x, z + d);
@@ -277,7 +278,7 @@ const RECIPES: Record<string, () => string> = {
     const parts: unknown[] = [block.glsl];
     for (const mode of ['studio', 'day'] as const) {
       for (const [day, hour] of [[60, 7], [120, 13], [290, 19.5], [350, 23]] as const) {
-        const env = new Environment({ mode, site: { latitudeDeg: 50.66, longitudeDeg: 14.03, dayOfYear: day }, hour, wind: { speedMs: 4, fromDeg: 250 }, weather: { cloudCover: 0.4, snowCover: 0.5, precipitation: 0.3, precipitationKind: 'snow', wetness: 0.2, fog: 0.4 }, fogLayer: { bottomY: 140, topY: 260 }, animate: false });
+        const env = new Environment({ mode, site: { latitudeDeg: 50.66, longitudeDeg: 14.03, dayOfYear: day }, hour, wind: { speedMps: 4, fromDeg: 250 }, weather: { cloudCover: 0.4, snowCover: 0.5, precipitation: 0.3, precipitationKind: 'snow', wetness: 0.2, fog: 0.4 }, fogLayer: { bottomY: 140, topY: 260 }, animate: false });
         env.time.set(12.5);
         const r = block.pack(env.frame({ heading: 0.7 }), out);
         parts.push(out.afterLight.slice(), out.afterView.slice(), r.shadowKey);
@@ -469,7 +470,7 @@ const RECIPES: Record<string, () => string> = {
       y,
       quads: 16,
       heightAt: (px, py, pz) => 400 * valueNoise3(px, py, pz, 5000, 7),
-      colorAt: (px, py, pz, h) => [90, Math.round(100 + h * 0.2), 60, 0],
+      colorAt: (_px, _py, _pz, h) => [90, Math.round(100 + h * 0.2), 60, 0],
       skirtDepth: 20,
     });
     const coverAt = (px: number, py: number, pz: number, h: number): [number, number, number, number] => [40, 90, 30, h > 320 ? 0 : Math.round(255 * valueNoise3(px, py, pz, 3000, 11))];
@@ -624,8 +625,8 @@ function mediumScript(): unknown[] {
 function wavesScript(): unknown[] {
   const out: unknown[] = [WAVES_GLSL];
   const FIELDS = [
-    { windSpeedMs: 6, towardX: 0.5, towardZ: 0.866, seed: 2611 },
-    { windSpeedMs: 14, towardX: -1, towardZ: 0.2, seed: 7, count: 5, spreadRad: 0.4, heightScale: 0.6, sharpness: 0.85, shortest: 0.25 },
+    { windSpeedMps: 6, towardX: 0.5, towardZ: 0.866, seed: 2611 },
+    { windSpeedMps: 14, towardX: -1, towardZ: 0.2, seed: 7, count: 5, spreadRad: 0.4, heightScale: 0.6, sharpness: 0.85, shortest: 0.25 },
   ];
   for (const options of FIELDS) {
     const trains = waveTrains(options);
@@ -837,7 +838,7 @@ function cloudVolumeScript(): unknown[] {
   }
   const down = cloudVolumeSpan([0, R + 8000, 0], [0, -1, 0], R, S.baseM, S.topM, 120000);
   if (Math.abs(down[0] - 4000) > 1e-6 || Math.abs(down[1] - 6500) > 1e-6) throw new Error(`cloud volume: straight down from 8 km spans ${down[0]}–${down[1]}`);
-  for (const [eye, dir] of [[[0, 10, 0], [0, 1, 0]], [[0, 2000, 0], unit([1, 0.1, 0])], [[0, 6000, 0], unit([0, -1, 1])], [[0, 10, 0], [1, 0, 0]]] as const) out.push(cloudVolumeSpan(eye, dir, 0, S.baseM, S.topM, 120000).map((x) => Math.round(x * 1000)));
+  for (const [eye, dir] of [[[0, 10, 0], [0, 1, 0]], [[0, 2000, 0], unit([1, 0.1, 0])], [[0, 6000, 0], unit([0, -1, 1])], [[0, 10, 0], [1, 0, 0]]] as const) out.push(cloudVolumeSpan([...eye], [...dir], 0, S.baseM, S.topM, 120000).map((x) => Math.round(x * 1000)));
   for (const h of [0, 15000, 20000, 25000, 30000, 40000]) out.push(r6(cloudVolumeFade(h, 15000, 30000)));
   for (let i = 0; i < 64; i++) {
     const j = cloudVolumeJitter(i % 8, i >> 3, i % 3);
@@ -1255,7 +1256,7 @@ function chainRig(gait?: 'pair' | 'free'): RigDesc {
     height: 1.1,
     radius: 1.2,
     ...(gait ? { gait } : {}),
-    ...(gait === 'free' ? { dip: 0.04, walkSpeed: [0.2, 1.0] as const } : {}),
+    ...(gait === 'free' ? { dip: 0.04, walkSpeedMps: [0.2, 1.0] as const } : {}),
   };
 }
 
@@ -1380,6 +1381,9 @@ function nearScatterScript(): unknown[] {
   }
   return [all.data, all.start, half.start, Float64Array.from(keeps)];
 }
+
+// Self-checks of small helpers (vectors, the min-heap, the precipitation loop); no hash of their own.
+checkHelpers();
 
 // Check the very first read (zero seed, origin), repeated reads, and direct-map collisions
 // in all four key components before any recipe can warm the cache.

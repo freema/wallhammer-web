@@ -31,18 +31,22 @@
 // server K switches the mode of the developer's marks (marks.ts).
 
 import { definePalette } from 'wallhammer-web';
+import type { Disposer } from 'wallhammer-web';
 import { quatAxisTurns, quatRotate, relativeMatrix, snapRenderOrigin } from 'wallhammer-web/base';
 import type { DepthMode, Vec3 } from 'wallhammer-web/base';
 import { FreeRig } from 'wallhammer-web/camera';
 import type { UpSource } from 'wallhammer-web/camera';
 import { BodySystem, orbitPosition } from 'wallhammer-web/core';
 import type { Body } from 'wallhammer-web/core';
-import { DEFAULT_WEATHER, atmosphereFor, cloudFieldSlot } from 'wallhammer-web/env';
+import { atmosphereFor, cloudFieldSlot } from 'wallhammer-web/env';
 import type { CellContent, CellId } from 'wallhammer-web/gen-core';
-import { WorkerPool, bindFreeInput, workersAvailable } from 'wallhammer-web/platform';
+import { bindFreeInput, bindKeys, pageParams, WorkerPool, workersAvailable } from 'wallhammer-web/platform';
+import type { MarkingApi } from 'wallhammer-web/platform';
 import type { Material, SceneBounds } from 'wallhammer-web/render';
 import { CloudShellLayer, StreamedWorld, createEngine, viewerTickets } from 'wallhammer-web/runtime';
 import type { StreamArchetype } from 'wallhammer-web/runtime';
+import { exposeScriptApi } from 'wallhammer-web/tools';
+import type { ScriptView } from 'wallhammer-web/tools';
 import { DEFAULT_STREAMING, GeneratorCellProvider, decodeCell, streamingProjectionScale } from 'wallhammer-web/world';
 import type { CellProvider, CellResult, SphereWorld, StreamingConfig, Ticket } from 'wallhammer-web/world';
 import { CLOCK_HZ, SUN, SURFACES, bodyDefs } from './bodies.ts';
@@ -77,9 +81,10 @@ import { DEFAULT_SEED, MIN_SPLIT_EDGES, ROOT_LEVEL, SELECTION, bodyShape, direct
 
 /** The hash the page was opened with (the page rewrites it while the camera moves). */
 const startHash = location.hash.slice(1);
-const arrivalDemo = new URLSearchParams(location.search).get('arrival') === '1';
-const q = new URLSearchParams(arrivalDemo ? 'world=2&life=0&rate=0&clouds=0' : startHash);
-const num = (k: string, d: number): number => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
+const arrivalDemo = pageParams({}, { from: 'search' }).text('arrival') === '1';
+// The hash goes in with its `#`: only that one is dropped, so a second `#` stays part of the first name.
+const q = pageParams({}, { text: arrivalDemo ? 'world=2&life=0&rate=0&clouds=0' : `#${startHash}` });
+const num = (k: string, d: number): number => (q.given(k) && Number.isFinite(Number(q.text(k))) ? Number(q.text(k)) : d);
 const seed = Math.round(num('seed', DEFAULT_SEED));
 /** Stage of the plan of Hearth; 0: no plan at all. */
 const stage = Math.min(STAGE_MAX, Math.max(0, Math.round(num('world', STAGE_MAX))));
@@ -99,7 +104,7 @@ const FOV_DEG = 50;
 /** The budget the example is built for: milliseconds of a frame and megabytes of GPU memory. */
 const BUDGET = { frameMs: 8, gpuMb: 600 } as const;
 const MB = 1048576;
-const depth: DepthMode = q.get('depth') === 'logarithmic' ? 'logarithmic' : 'reversed';
+const depth: DepthMode = q.text('depth') === 'logarithmic' ? 'logarithmic' : 'reversed';
 const gpuCeilingMb = Math.max(0, num('gpu', 560));
 /** Multiplier of the time a flight takes. */
 const pace = Math.min(8, Math.max(0.25, num('pace', 1)));
@@ -190,7 +195,7 @@ function upOf(index: number, p: V3): Vec3 {
 }
 const upSource: UpSource = { upAt: (p) => upOf(attached, p) };
 
-const src = q.get('src') ?? (workersAvailable() ? 'workers' : 'main');
+const src = q.text('src') ?? (workersAvailable() ? 'workers' : 'main');
 const onMain = src === 'main' || !workersAvailable();
 const pool = onMain ? null : new WorkerPool(new URL('./cell-worker.ts', import.meta.url));
 const providerName = pool ? `generator (${pool.size} workers, one pool for every body)` : 'generator (main thread)';
@@ -265,7 +270,7 @@ function above(s: Surface, d: V3, alt: number): Vec3 {
 // --- Engine ----------------------------------------------------------------------------------------------------------
 // The camera takes up from the bodies and keeps itself above them; its speed follows its height, up to a speed that
 // crosses the system in seconds.
-const rig = new FreeRig({ fovYDeg: FOV_DEG, maxPitchDeg: 90, minClearance: 2, minSpeed: 5, maxSpeed: 40_000_000 }, { shape: upSource, heightAbove });
+const rig = new FreeRig({ fovYDeg: FOV_DEG, maxPitchDeg: 90, minClearanceM: 2, minSpeedMps: 5, maxSpeedMps: 40_000_000 }, { shape: upSource, heightAbove });
 
 /** Turns the view to a heading (a direction, its part along the horizon counts) and a pitch. */
 function setHeading(dir: V3, pitch: number): void {
@@ -273,7 +278,7 @@ function setHeading(dir: V3, pitch: number): void {
   // Far enough ahead that the sum keeps the direction, whatever the size of the position.
   const k = Math.max(1000, len(p) * 1e-3);
   rig.lookAt([p[0] + dir[0] * k, p[1] + dir[1] * k, p[2] + dir[2] * k]);
-  rig.pitch = pitch;
+  rig.pitchRad = pitch;
 }
 
 /** The sphere up points away from in the shaders: the attached body, whose centre is the origin of the picture's frame. */
@@ -329,9 +334,9 @@ document.addEventListener('visibilitychange', () => {
 
 /** From stage 2: Hearth's cloud cover by place (weather.ts), and whether the clouds are shown (`clouds=0`, key C). */
 const cloudSlot = stage >= STAGE.climate ? cloudFieldSlot({ ...NO_CLOUD_FIELD }) : null;
-let showClouds = q.get('clouds') !== '0';
+let showClouds = q.text('clouds') !== '0';
 /** `cover=`: one cloud cover for all of Hearth in place of the profile by latitude and its patches, null without it. */
-const forcedCover = q.has('cover') ? Math.min(1, Math.max(0, num('cover', 0))) : null;
+const forcedCover = q.given('cover') ? Math.min(1, Math.max(0, num('cover', 0))) : null;
 /** Height of the cloud shell above the base sphere, metres. */
 const CLOUD_SHELL_M = 3000;
 
@@ -341,21 +346,19 @@ const engine = createEngine({
   view: rig,
   // From stage 3 the rows of the structures follow the sky (structures.ts, `STRUCTURE_ROW_BASE`).
   palette: stage >= STAGE.sites ? definePalette({ sky: '#000000', ...STRUCTURE_ROWS }) : definePalette({ sky: '#000000' }),
-  background: [0, 0, 0],
   // `radialUp`: up points away from the centre of the attached body in every shader that asks for it. The object is
   // kept by the renderer and its radius changed here when the camera goes over to another body.
-  renderer: { shadowSoftnessM: 1.2, shadowDistanceM: 4000, shadowMapSize: 4096, depth, radialUp: upSphere },
-  environment: { mode: 'day', site: { latitudeDeg: 0, longitudeDeg: 0, dayOfYear: 172, utcOffsetHours: 0 }, hour: 12, hoursPerSecond: 0.5, weather: {}, wind: { fromDeg: 240, speedMs: 6 }, clouds: { sizeM: 2400 } },
+  renderer: { shadows: { softnessM: 1.2, distanceM: 4000, mapSizePx: 4096 }, depth, radialUp: upSphere },
+  environment: { mode: 'day', site: { latitudeDeg: 0, longitudeDeg: 0, dayOfYear: 172, utcOffsetHours: 0 }, hour: 12, hoursPerSecond: 0.5, weather: {}, wind: { fromDeg: 240, speedMps: 6 }, clouds: { sizeM: 2400 } },
   // The default air of the engine fitted to a body. Every body with air has a shell of the same share of its radius,
   // so the tables computed here hold for all of them (see `AIR_PER_RADIUS`).
   atmosphere: atmosphereFor(firstAir.radiusM, firstAir.airM),
   // From stage 2 the shadows of Hearth's clouds, and below 15 km its clouds as the engine's volumetric clouds (they hand
   // over to the cloud shell up to 30 km; `volume=0` keeps the shell at every height).
-  ...(cloudSlot ? { cloudShadows: true, ...(q.get('volume') !== '0' ? { cloudVolume: true } : {}) } : {}),
+  ...(cloudSlot ? { cloudShadows: true, ...(q.text('volume') !== '0' ? { cloudVolume: true } : {}) } : {}),
   onFrame: () => meter.end(performance.now()),
 });
 const { renderer, env } = engine;
-env.day.pause();
 // From stage 2 the clouds, the rain and the weather run on the time of the system (set every frame).
 if (cloudSlot) env.time.pause();
 // One exposure everywhere: the picture must not change its brightness where the camera goes over between bodies.
@@ -378,21 +381,20 @@ const scene: FarScene = {
   paths: [],
   pathAlpha: 0,
   marks: [],
-  showMarks: stage > 0 && q.get('map') === '1',
+  showMarks: stage > 0 && q.text('map') === '1',
 };
 // Stage 5: the far bodies carry the shade of the relief (only the planned one has it; the others draw lit).
 const farLayer = new FarLayer(renderer, scene, { shade: stage >= STAGE.shade });
 const shellLayer = new ShellLayer(renderer, scene);
 engine.add(farLayer);
-engine.add(shellLayer);
-/** From stage 2: Hearth's clouds, a shell drawn after the solid bodies and before the shells of air. */
+// The shells of air are seen through the clouds: after the volumetric clouds, in their stage.
+engine.add(shellLayer, { stage: 'clouds' });
+/** From stage 2: Hearth's clouds, a shell drawn after the solid bodies and before the volumetric clouds. */
 const cloudShell = cloudSlot ? new CloudShellLayer(renderer, engine.link) : null;
 if (cloudShell) {
   cloudShell.opacity = 0;
   cloudShell.heightM = CLOUD_SHELL_M;
-  renderer.addBefore(cloudShell, shellLayer);
-  // The volumetric clouds right after the shell: after every solid layer, before the shells of air.
-  engine.moveCloudsBefore(shellLayer);
+  engine.add(cloudShell);
 }
 
 /** The paths: one round of every body, in the frame of the body it goes round. */
@@ -409,8 +411,8 @@ const paths: { path: FarPath; parentFrame: number }[] = surfaces.map((s) => {
   scene.paths.push(path);
   return { path, parentFrame: system.bodies[s.body.parent]!.carriedFrame };
 });
-let showPaths = q.get('orbits') !== '0';
-let showNames = q.get('names') !== '0';
+let showPaths = q.text('orbits') !== '0';
+let showNames = q.text('names') !== '0';
 let showLevels = num('levels', 0) === 1;
 
 // --- The coarsest cells of every body --------------------------------------------------------------------------------
@@ -497,7 +499,7 @@ if (inh) {
       });
       planSettled = true;
       // Stage 3: `site=<n>` in the address starts over that site (`alt`, default 300 m).
-      if (q.has('site') && inh.plan()?.sites) goToSite(Math.round(num('site', 0)), num('alt', 300));
+      if (q.given('site') && inh.plan()?.sites) goToSite(Math.round(num('site', 0)), num('alt', 300));
       engine.invalidate();
     },
     () => void (planSettled = true),
@@ -540,8 +542,7 @@ let lightsLayer: LightsLayer | null = null;
 /** Puts the lights after the streamed surface (re-added on every change of body) and before the shells. */
 function placeLights(): void {
   if (!lightsLayer) return;
-  renderer.remove(lightsLayer);
-  renderer.addBefore(lightsLayer, cloudShell ?? shellLayer);
+  engine.add(lightsLayer, { before: cloudShell ?? shellLayer });
 }
 if (inh && stage >= STAGE.shade)
   inh.whenReady.then(
@@ -555,10 +556,7 @@ if (inh && stage >= STAGE.shade)
   );
 const settlementLayer = inh && stage >= STAGE.sites ? new SettlementLayer(renderer, planned.packed, { pool, stage, clock: () => env.time.time, onChange: () => engine.invalidate() }) : null;
 if (settlementLayer) {
-  renderer.addBefore(settlementLayer, cloudShell ?? shellLayer);
-  renderer.addBefore(settlementLayer.intact, cloudShell ?? shellLayer);
-  renderer.addBefore(settlementLayer.damaged, cloudShell ?? shellLayer);
-  renderer.addBefore(settlementLayer.transient, cloudShell ?? shellLayer);
+  for (const layer of [settlementLayer, settlementLayer.intact, settlementLayer.damaged, settlementLayer.transient]) engine.add(layer, { before: cloudShell ?? shellLayer });
 }
 /** The eye in Hearth's frame while Hearth is the body near (for the pick of the structures), else null. */
 let structureEye: Vec3 | null = null;
@@ -572,7 +570,7 @@ function strikeView(): number[] {
  * `hit=1`: once the near structures of the view are built, fixed strikes on the front walls of the two nearest
  * (their middle, 2.5 m up), so the picture shows damage without a hand on the keys.
  */
-const hitOnce = q.get('hit') === '1';
+const hitOnce = q.text('hit') === '1';
 let hitDone: (() => void) | null = null;
 const hitApplied = new Promise<void>((resolve) => (hitDone = resolve));
 function applyFixedHits(): void {
@@ -604,11 +602,11 @@ const TREE_FAR_M = 5000;
 /** The shapes of stage 2 (climate.ts places them on Hearth); the trees replace the terrain's own. */
 const climateArchetypes: Readonly<Record<string, StreamArchetype>> = cloudSlot
   ? {
-      tree: { material: 'tree', lods: [{ mesh: treeMesh(true), maxDistance: TREE_FINE_M }, { mesh: treeMesh(false), maxDistance: TREE_FAR_M }] },
-      broadleaf: { material: 'tree', lods: [{ mesh: broadleafMesh(true), maxDistance: TREE_FINE_M }, { mesh: broadleafMesh(false), maxDistance: TREE_FAR_M }] },
-      shrub: { material: 'object', lods: [{ mesh: shrubMesh(true), maxDistance: 120 }, { mesh: shrubMesh(false), maxDistance: 900 }] },
-      'flat-crown': { material: 'tree', lods: [{ mesh: flatCrownMesh(true), maxDistance: TREE_FINE_M }, { mesh: flatCrownMesh(false), maxDistance: TREE_FAR_M }] },
-      shard: { material: 'object', lods: [{ mesh: shardMesh(true), maxDistance: 140 }, { mesh: shardMesh(false), maxDistance: 1600 }] },
+      tree: { material: 'tree', lods: [{ mesh: treeMesh(true), maxDistanceM: TREE_FINE_M }, { mesh: treeMesh(false), maxDistanceM: TREE_FAR_M }] },
+      broadleaf: { material: 'tree', lods: [{ mesh: broadleafMesh(true), maxDistanceM: TREE_FINE_M }, { mesh: broadleafMesh(false), maxDistanceM: TREE_FAR_M }] },
+      shrub: { material: 'object', lods: [{ mesh: shrubMesh(true), maxDistanceM: 120 }, { mesh: shrubMesh(false), maxDistanceM: 900 }] },
+      'flat-crown': { material: 'tree', lods: [{ mesh: flatCrownMesh(true), maxDistanceM: TREE_FINE_M }, { mesh: flatCrownMesh(false), maxDistanceM: TREE_FAR_M }] },
+      shard: { material: 'object', lods: [{ mesh: shardMesh(true), maxDistanceM: 140 }, { mesh: shardMesh(false), maxDistanceM: 1600 }] },
     }
   : {};
 /**
@@ -628,11 +626,11 @@ const GUARD: SceneBounds = { min: [-1e6, -1e6, -1e6], max: [1e6, 1e6, 1e6] };
 const guard = (): void => {
   if (!world || !renderer.bounds) renderer.bounds = GUARD;
 };
+let unguard: Disposer = () => {};
 /** Puts the guard behind every other step of the frame (a new streamed world adds its step at the end). */
 function placeGuard(): void {
-  const i = renderer.beforeFrame.indexOf(guard);
-  if (i >= 0) renderer.beforeFrame.splice(i, 1);
-  renderer.beforeFrame.push(guard);
+  unguard();
+  unguard = renderer.onBeforeFrame(guard);
 }
 placeGuard();
 
@@ -657,8 +655,8 @@ function syncWorld(): void {
     ...(gpuCeilingMb > 0 ? { gpuCeilingBytes: gpuCeilingMb * MB } : {}),
     materials: want === planned && plannedMaterials ? { terrain: plannedMaterials.terrain, object: plannedMaterials.object, tree: plannedMaterials.tree, water: plannedMaterials.water, ...(wayMaterial ? { way: wayMaterial } : {}) } : { terrain, object },
     archetypes: {
-      tree: { material: 'object', lods: [{ mesh: treeMesh(true), maxDistance: TREE_FINE_M },{ mesh: treeMesh(false), maxDistance: 2600 }] },
-      rock: { material: 'object', lods: [{ mesh: rockMesh(true), maxDistance: 140 }, { mesh: rockMesh(false), maxDistance: 2600 }] },
+      tree: { material: 'object', lods: [{ mesh: treeMesh(true), maxDistanceM: TREE_FINE_M },{ mesh: treeMesh(false), maxDistanceM: 2600 }] },
+      rock: { material: 'object', lods: [{ mesh: rockMesh(true), maxDistanceM: 140 }, { mesh: rockMesh(false), maxDistanceM: 2600 }] },
       ...(want === planned ? climateArchetypes : {}),
     },
     uploadMsPerFrame: 3,
@@ -666,7 +664,7 @@ function syncWorld(): void {
     onActivity: () => engine.invalidate(),
   });
   // Between the solid bodies and the shells of air (from stage 2: before the clouds).
-  renderer.addBefore(world, cloudShell ?? shellLayer);
+  engine.add(world, { before: cloudShell ?? shellLayer });
   placeLights();
   placeGuard();
 }
@@ -702,7 +700,7 @@ function updateFrames(): void {
     const heading = frames.convertDirection(rig.headingDir(), drawFrame, nextFrame);
     const position = frames.convertPoint(p, drawFrame, nextFrame);
     const velocity = frames.convertDirection(rig.velocity, drawFrame, nextFrame);
-    const pitch = rig.pitch;
+    const pitch = rig.pitchRad;
     drawFrame = nextFrame;
     refresh();
     rig.position = position;
@@ -729,7 +727,7 @@ function placeAt(s: Surface, dir: V3, alt: number, yawDeg?: number, pitchDeg?: n
   drawFrame = s.body.turningFrame;
   refresh();
   onAttach();
-  rig.setState({ position: above(s, dir, Math.max(alt, rig.setup.minClearance)), ...(yawDeg !== undefined ? { yawDeg } : {}), ...(pitchDeg !== undefined ? { pitchDeg } : {}) });
+  rig.setState({ position: above(s, dir, Math.max(alt, rig.setup.minClearanceM)), ...(yawDeg !== undefined ? { yawDeg } : {}), ...(pitchDeg !== undefined ? { pitchDeg } : {}) });
   updateFrames();
 }
 
@@ -746,7 +744,7 @@ function placeOverview(): void {
 }
 
 // --- Start view ------------------------------------------------------------------------------------------------------
-const startBody = surfaces.find((s) => s.spec.name.toLowerCase() === (q.get('body') ?? '').toLowerCase()) ?? null;
+const startBody = surfaces.find((s) => s.spec.name.toLowerCase() === (q.text('body') ?? '').toLowerCase()) ?? null;
 if (startBody) placeAt(startBody, directionAt(num('lat', 0), num('lon', 0)), num('alt', LAND_M), num('yaw', 0), num('pitch', 3));
 else placeOverview();
 
@@ -805,9 +803,9 @@ const RIVER_FLIGHT_S = 150;
 /** Stops of the tour: indices in the system, 0 is the view of the whole system. */
 const TOUR = [...surfaces.map((s) => s.index + 1), 0];
 let tourAt = -1;
-let touring = q.get('tour') === '1' || q.get('movie') === '1';
-if (q.get('movie') === '1') document.body.classList.add('movie');
-let pendingFlight = q.get('fly') === '1' || touring;
+let touring = q.text('tour') === '1' || q.text('movie') === '1';
+if (q.text('movie') === '1') document.body.classList.add('movie');
+let pendingFlight = q.text('fly') === '1' || touring;
 /** Seconds the tour still waits at a stop. */
 let tourWaitS = 0;
 /** Result of the last measurement with key B, in ms. */
@@ -895,7 +893,7 @@ function aim(v: V3, dt: number, snap: boolean, hint: V3 | null = null): void {
     const perSecond = 5 * clear + (hint ? 1.2 * (1 - clear) : 0);
     rig.turn(angle * (snap ? 1 : 1 - Math.exp(-dt * perSecond)), 0);
   }
-  rig.pitch = -Math.asin(rise);
+  rig.pitchRad = -Math.asin(rise);
 }
 
 /**
@@ -1042,7 +1040,7 @@ let covered = false;
 
 /** Pixels one radian covers, never less than what splits a cell at `MIN_SPLIT_EDGES` edges (the blend needs the room). */
 function ticketPixels(): number {
-  return streamingProjectionScale(engine.canvas.clientHeight || engine.canvas.height, FOV_DEG * DEG, MIN_SPLIT_EDGES, maxErrorPx, SELECTION.errorPerEdge);
+  return streamingProjectionScale({ viewportHeightPx: engine.canvas.clientHeight || engine.canvas.height, fovYRad: FOV_DEG * DEG, minSplitEdges: MIN_SPLIT_EDGES, maxErrorPx, errorPerEdge: SELECTION.errorPerEdge });
 }
 
 /**
@@ -1086,7 +1084,7 @@ function dragAlong(dtS: number): void {
   if (share <= 0) return;
   const turn = quatAxisTurns(s.body.spin.axis, (share * dtS) / period);
   const heading = quatRotate(turn, rig.headingDir());
-  const pitch = rig.pitch;
+  const pitch = rig.pitchRad;
   rig.position = quatRotate(turn, p);
   rig.velocity = quatRotate(turn, rig.velocity);
   setHeading(heading, pitch);
@@ -1193,7 +1191,7 @@ function syncClimate(toSun: Vec3): void {
       volume.enabled = false;
       volume.shell = null;
     }
-    env.weather = { ...DEFAULT_WEATHER };
+    env.setWeather('clear');
     weatherHere = null;
     if (!plan || !onHearth) return;
   } else cloudSlot.params = hearthCloudField(timeS, forcedCover);
@@ -1241,7 +1239,7 @@ function syncClimate(toSun: Vec3): void {
 const BIOME_NAMES = ['sea', 'ice', 'tundra', 'taiga', 'forest', 'meadow', 'dry land', 'rocks'] as const;
 
 // Before every other step of the frame: the time, the camera, the frames, and what follows from them.
-renderer.beforeFrame.unshift(() => {
+renderer.onBeforeFrame(() => {
   const now = performance.now();
   const gap = lastFrameMs > 0 ? now - lastFrameMs : 0;
   // Real time, but never more than a tenth of a second per frame, and nothing after a rest of the loop.
@@ -1303,7 +1301,7 @@ renderer.beforeFrame.unshift(() => {
   }
   lightsLayer?.update(world && worldOf === planned ? rig.position : null);
   if (flight || (river && !river.held) || touring || rootsLeft > 0 || (rate > 0 && !scripted) || !(inh?.details()?.settled() ?? true)) engine.invalidate();
-});
+}, { early: true });
 
 /** Average time of a frame of the current view in ms, with the graphics work finished (blocks for the measurement). */
 function measureFrame(count = 30): number {
@@ -1418,10 +1416,7 @@ const KEYS: Record<string, () => void> = {
   KeyJ: () => void (shadeView = stage >= STAGE.shade && !shadeView),
   KeyV: () => setMovie(!document.body.classList.contains('movie')),
 };
-window.addEventListener('keydown', (e) => {
-  const k = KEYS[e.code];
-  if (k && !e.repeat) (k(), engine.invalidate());
-});
+bindKeys(window, KEYS, { afterKey: () => engine.invalidate() });
 
 const fmt = (v: number, d = 0): string => v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 const metres = (m: number): string => (Math.abs(m) < 1000 ? `${fmt(m, 1)} m` : `${fmt(m / 1000, Math.abs(m) < 100_000 ? 2 : Math.abs(m) < 10_000_000 ? 1 : 0)} km`);
@@ -1506,7 +1501,7 @@ function climateLine(): string {
  * whole tens of seconds while it runs, so the address does not change with every frame.
  */
 function viewHash(exact = false): string {
-  const keep = ['pace', 'px', 'cells', 'gpu', 'cover', 'volume', ...(exact ? [] : ['marks'])].filter((k) => q.has(k)).map((k) => `&${k}=${q.get(k)}`).join('');
+  const keep = ['pace', 'px', 'cells', 'gpu', 'cover', 'volume', ...(exact ? [] : ['marks'])].filter((k) => q.given(k)).map((k) => `&${k}=${q.text(k)}`).join('');
   const s = home();
   let where = '';
   if (s) {
@@ -1518,7 +1513,7 @@ function viewHash(exact = false): string {
   const t = exact || rate === 0 ? tick / CLOCK_HZ : Math.floor(tick / CLOCK_HZ / 10) * 10;
   const r = exact ? 0 : rate;
   const flow = exact && plannedMaterials ? `&flow=${flowTime}` : '';
-  return `seed=${seed}${where}&t=${t}&rate=${r}${flow}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${showPaths ? '' : '&orbits=0'}${showNames ? '' : '&names=0'}${q.has('depth') ? `&depth=${depth}` : ''}${q.has('world') ? `&world=${stage}` : ''}${scene.showMarks ? '&map=1' : ''}${cloudSlot && !showClouds ? '&clouds=0' : ''}${showDetails ? '' : '&details=0'}${showLife ? '' : '&life=0'}${keep}`;
+  return `seed=${seed}${where}&t=${t}&rate=${r}${flow}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${showPaths ? '' : '&orbits=0'}${showNames ? '' : '&names=0'}${q.given('depth') ? `&depth=${depth}` : ''}${q.given('world') ? `&world=${stage}` : ''}${scene.showMarks ? '&map=1' : ''}${cloudSlot && !showClouds ? '&clouds=0' : ''}${showDetails ? '' : '&details=0'}${showLife ? '' : '&life=0'}${keep}`;
 }
 
 /**
@@ -1564,7 +1559,8 @@ setInterval(() => {
 }, 250);
 
 // --- Script interface (tools/shot/shot.mjs) --------------------------------------------------------------------------
-interface ViewSpec {
+/** A view of the page's own as `__wh.setView` takes it: a body, a place on it, the free rig's angles and more. */
+interface ViewSpec extends ScriptView {
   name?: string;
   /** Name of a body; without it the view of the whole system. */
   body?: string;
@@ -1589,231 +1585,266 @@ interface ViewSpec {
   /** A pose of the flight along the river, 0–1, instead of the place. */
   riverFlight?: number;
 }
-const nextTask = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
-/** Renders frames until the bodies are there and the streaming has settled. */
-async function settle(limit = 6000): Promise<boolean> {
-  for (let i = 0; i < limit; i++) {
-    engine.renderNow();
-    if (loaded()) {
-      engine.renderNow();
-      return true;
-    }
-    await nextTask();
-  }
-  return false;
-}
+/**
+ * Renders frames until the bodies are there and the streaming has settled (`loaded`), as the engine's `settle`: no program still compiling, one more frame after that (it draws
+ * the last uploads and makes the programs they need), and no longer than `timeoutMs` (false then).
+ */
+const settle = (timeoutMs = 120_000): Promise<boolean> => engine.settle({ until: loaded, timeoutMs });
 /** `routeStats` per plan, for the script interface. */
 const routeStatsOf = new WeakMap<WorldPlan, RouteStats>();
-(window as unknown as { __wh: unknown }).__wh = {
-  kind: 'free',
-  // With a plan: also once it is there (or has failed) and every worker holds it.
-  ready: Promise.all([new Promise<void>((resolve) => requestAnimationFrame(() => (engine.renderNow(), resolve()))), inh ? inh.whenReady.catch(() => {}) : null, hitOnce && settlementLayer ? hitApplied : null]).then(() => engine.renderNow()),
-  presets: (): ViewSpec[] => [
-    { name: 'system-whole' },
-    ...surfaces.flatMap((s): ViewSpec[] => [
-      { name: `system-${s.spec.name.toLowerCase()}-far`, body: s.spec.name, lat: 20, lon: 30, height: 4 * s.spec.radiusM, lookAtBody: true },
-      { name: `system-${s.spec.name.toLowerCase()}-surface`, body: s.spec.name, lat: 20, lon: 30, height: LAND_M, pitchDeg: 3 },
-    ]),
-    // The views of the plan, each at a time with the sun high over its place (the clock is put back after the search).
-    ...(inh?.plan()
-      ? planViews(inh.plan()!, (d) => {
-          const t = daylightTime(system, planned.body, d);
-          system.setTick(tick, CLOCK_HZ);
-          return t;
-        })
-      : []),
-    // Stage 1: the views of the water, from the plan and its main stem.
-    ...(inh?.plan() && plannedB?.stem()
-      ? waterViews(inh.plan()!, plannedB.stem()!, (d) => {
-          const t = daylightTime(system, planned.body, d);
-          system.setTick(tick, CLOCK_HZ);
-          return t;
-        })
-      : []),
-    // Stage 2: the views of the climate and the weather.
-    ...(cloudSlot && inh?.plan()
-      ? climateViews(inh.plan()!, (d) => {
-          const t = daylightTime(system, planned.body, d);
-          system.setTick(tick, CLOCK_HZ);
-          return t;
-        })
-      : []),
-    // Stage 3: the views of the settlements.
-    ...(inh?.plan()?.sites
-      ? siteViews(inh.plan()!, (d) => {
-          const t = daylightTime(system, planned.body, d);
-          system.setTick(tick, CLOCK_HZ);
-          return t;
-        })
-      : []),
-    // Stage 4: the views of the roads.
-    ...(inh?.plan()?.routes
-      ? routeViews(inh.plan()!, (d) => {
-          const t = daylightTime(system, planned.body, d);
-          system.setTick(tick, CLOCK_HZ);
-          return t;
-        })
-      : []),
-    // Stage 3: the views of the structures.
-    ...(settlementLayer && inh?.plan()?.sites
-      ? structureViews(inh.plan()!, (d) => {
-          const t = daylightTime(system, planned.body, d);
-          system.setTick(tick, CLOCK_HZ);
-          return t;
-        })
-      : []),
-    // Stage 5 (and the morning view at stage 4): the shade of the relief and the lights at night.
-    ...(inh?.plan()?.routes
-      ? (() => {
-          const period = Math.abs(planned.body.spin.periodS) || 86_400;
-          const sun = system.bodies[0]!;
-          const views = shadeViews(inh.plan()!, stage, {
-            periodS: period,
-            toSun: (t) => {
-              system.setTime(t);
-              const s = system.frames.convertPoint([0, 0, 0], sun.carriedFrame, planned.body.turningFrame);
-              const l = Math.sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
-              return [s[0] / l, s[1] / l, s[2] / l];
-            },
-          });
-          system.setTick(tick, CLOCK_HZ);
-          return views;
-        })()
-      : []),
-    // From stage 3: the views of the creatures, each at a pinned time.
-    ...(inh?.life() && inh.plan()
-      ? lifeViews(inh.plan()!, stage, (d) => {
-          const t = daylightTime(system, planned.body, d);
-          system.setTick(tick, CLOCK_HZ);
-          return t;
-        })
-      : []),
-    // From stage 2: the views of the details near the camera.
-    ...(inh?.details() && inh.plan()
-      ? detailViews(inh.plan()!, (d) => {
-          const t = daylightTime(system, planned.body, d);
-          system.setTick(tick, CLOCK_HZ);
-          return t;
-        })
-      : []),
-  ],
-  /** Fingerprint of the water of the plan (`planHash(plan, 'water')`), or null without a plan. */
-  planHash: (): string | null => inh?.report()?.hash ?? null,
-  /** Stage 4: what the roads of the plan are (`routeStats`), or null below stage 4. */
-  routes: (): RouteStats | null => {
-    const p = inh?.plan();
-    if (!p?.routes) return null;
-    // Samples the ground along every road: once per plan, never on the panel's refresh.
-    let st = routeStatsOf.get(p);
-    if (!st) routeStatsOf.set(p, (st = routeStats(p)));
-    return st;
-  },
-  setView: (v: ViewSpec): void => {
-    scripted = true;
-    loader?.hide();
-    stopFlight(false);
-    river = null;
-    if (v.time !== undefined) {
-      tick = Math.round(v.time * CLOCK_HZ);
-      system.setTick(tick, CLOCK_HZ);
-    }
-    const s = surfaces.find((x) => x.spec.name.toLowerCase() === (v.body ?? '').toLowerCase());
-    if (s) {
-      placeAt(s, directionAt(v.lat ?? 0, v.lon ?? 0), v.height ?? LAND_M, v.yawDeg ?? 0, v.pitchDeg ?? 3);
-      // Up is the axis of the body from 5 radii out, not the line from its centre, so "straight down" would look
-      // past the body there; aim at its centre instead.
-      if (v.lookAtBody) rig.lookAt(centers[s.index + 1]!);
-      else if (v.toward) rig.lookAt(v.toward);
-    } else placeOverview();
-    if (v.riverFlight !== undefined && startRiverFlight(true)) {
-      river!.t = Math.min(1, Math.max(0, v.riverFlight)) * river!.seconds;
-      applyRiverFlight(river!, 0);
-      updateFrames();
-    }
-    showLevels = v.levels ?? false;
-    shadeView = stage >= STAGE.shade && (v.shadeView ?? false);
-    scene.showMarks = inh !== null && (v.map ?? false);
-    panel.classList.toggle('hidden', !v.overlay);
-    engine.renderNow();
-  },
-  getView: () => ({ ...rig.state(), height: rig.clearance, body: attachedSurface()?.spec.name ?? SUN.name, near }),
-  settled: async (): Promise<boolean> => {
-    const ok = await settle();
-    hud.textContent = hudText();
-    panel.textContent = panelText();
-    return ok;
-  },
-  isSettled: loaded,
-  setTimeOfDay: (): void => {},
-  /** The time of the system in seconds, or in ticks of its clock; the clock of the page then stands still. */
-  setTime: (s: number): void => {
-    scripted = true;
-    loader?.hide();
-    tick = Math.round(s * CLOCK_HZ);
-    engine.renderNow();
-  },
-  setTick: (n: number): void => {
-    scripted = true;
-    loader?.hide();
-    tick = Math.round(n);
-    engine.renderNow();
-  },
-  stats: () => ({ ...renderer.lastStats, renderer: engine.device.name, seed, time: tick / CLOCK_HZ, attached: system.bodies[attached]!.name, near, streaming: world ? world.stats() : null, bareCells: bareCells(), provider: providerName, memory: engine.device.memory(), frame: { cpuMs: meter.cpuMs, intervalMs: meter.intervalMs }, system: system.fingerprint(), plan: inh?.report() ?? null, details: inh?.details()?.stats() ?? null, life: inh?.life()?.stats() ?? null, structures: settlementLayer?.stats() ?? null }),
-  /** A strike at the structure part in the middle of the view (key X); keys of the structures it changed. */
-  strike: (): number[] => (engine.invalidate(), strikeView()),
-  /** Hash of the damage table of the structures, or null below stage 3. */
-  damageHash: (): string | null => settlementLayer?.damage.hash() ?? null,
-  overlay: panelText,
-  hud: hudText,
-  /** Flights: to a body by name (anything else: the whole system), by the clock or at a time set by the script. */
-  startFlight: (body?: string): boolean => startFlight(1 + surfaces.findIndex((x) => x.spec.name.toLowerCase() === (body ?? '').toLowerCase())) !== null,
-  stopFlight: (): void => stopFlight(false),
-  flightSeconds: (): number => (flight ? flightSeconds(flight.legs) : 0),
-  setFlight: (t: number): void => {
-    scripted = true;
-    loader?.hide();
-    if (!flight) return;
-    flight.held = true;
-    flight.t = Math.max(0, Math.min(flightSeconds(flight.legs), t));
-    engine.renderNow();
-  },
-  flightReport: (): FlightReport | null => (report ? { ...report } : null),
-  /** The flight along the main river (key R): started by the clock, or held at a share 0–1 by the script. */
-  startRiverFlight: (): boolean => startRiverFlight(),
-  setRiverFlight: (t01: number): void => {
-    scripted = true;
-    loader?.hide();
-    if (!river && !startRiverFlight(true)) return;
-    river!.held = true;
-    river!.t = Math.min(1, Math.max(0, t01)) * river!.seconds;
-    engine.renderNow();
-  },
-  measureFrame,
-};
+/** A named view of `__wh.presets()`. */
+type Preset = ViewSpec & { name: string };
+/** Puts the camera where a view says (the page's `setView`). */
+function applyView(v: ViewSpec): void {
+  scripted = true;
+  loader?.hide();
+  stopFlight(false);
+  river = null;
+  if (v.time !== undefined) {
+    tick = Math.round(v.time * CLOCK_HZ);
+    system.setTick(tick, CLOCK_HZ);
+  }
+  const s = surfaces.find((x) => x.spec.name.toLowerCase() === (v.body ?? '').toLowerCase());
+  if (s) {
+    placeAt(s, directionAt(v.lat ?? 0, v.lon ?? 0), v.height ?? LAND_M, v.yawDeg ?? 0, v.pitchDeg ?? 3);
+    // Up is the axis of the body from 5 radii out, not the line from its centre, so "straight down" would look
+    // past the body there; aim at its centre instead.
+    if (v.lookAtBody) rig.lookAt(centers[s.index + 1]!);
+    else if (v.toward) rig.lookAt(v.toward);
+  } else placeOverview();
+  if (v.riverFlight !== undefined && startRiverFlight(true)) {
+    river!.t = Math.min(1, Math.max(0, v.riverFlight)) * river!.seconds;
+    applyRiverFlight(river!, 0);
+    updateFrames();
+  }
+  showLevels = v.levels ?? false;
+  shadeView = stage >= STAGE.shade && (v.shadeView ?? false);
+  scene.showMarks = inh !== null && (v.map ?? false);
+  panel.classList.toggle('hidden', !v.overlay);
+}
 
 // Marks (marks.ts, key K; N toggles the names): notes pinned to points of the surface of the body the camera is near,
-// kept by the dev server's store. Only in the dev server: the static build of the live demos has none of it.
-// `__wh.marks` is the script interface.
-if (import.meta.env.DEV) {
-  void import('./marks.ts').then(({ installMarks }) => {
-    const marks = installMarks({
-      startHash,
-      engine,
-      rig,
-      key: 'KeyK',
-      body: () => {
-        const s = home();
-        return s ? { name: s.spec.name, radiusM: s.spec.radiusM, shape: s.shape, heightAt: (x, y, z) => surfaceOf(s, x, y, z) } : null;
+// kept by the dev server's store. Only in the dev server: the static build of the live demos has none of it. The script
+// interface waits for them (`__wh.marks`).
+const marksLoaded: Promise<MarkingApi | null> = import.meta.env.DEV
+  ? import('./marks.ts').then(({ installMarks }) =>
+      installMarks({
+        startHash,
+        engine,
+        rig,
+        key: 'KeyK',
+        body: () => {
+          const s = home();
+          return s ? { name: s.spec.name, radiusM: s.spec.radiusM, shape: s.shape, heightAt: (x, y, z) => surfaceOf(s, x, y, z) } : null;
+        },
+        allowed: () => home() !== null && !flight && !river && !document.body.classList.contains('movie'),
+        hash: () => viewHash(true),
+        gotoHash,
+        surfaceReady: () => !plannedB || plannedB.surfaceAt(0, planned.spec.radiusM, 0) !== null,
+        facts: () => ({ seed, stage, timeS: tick / CLOCK_HZ, rate, flowS: flowTime }),
+      }),
+    )
+  : Promise.resolve(null);
+
+/**
+ * The script interface (`window.__wh`, the engine's `exposeScriptApi`), made last, once the marks are there. The
+ * system keeps its own time in ticks of its clock: `setTime` and `setTick` are the page's, and the hour of the
+ * environment does not set its light (no `setTimeOfDay`).
+ */
+function exposeScript(marks: MarkingApi | null): void {
+  exposeScriptApi(engine, {
+    // With a plan: also once it is there (or has failed) and every worker holds it.
+    ready: Promise.all([inh ? inh.whenReady.catch(() => {}) : null, hitOnce && settlementLayer ? hitApplied : null]),
+    timeOfDay: false,
+    // The views of the plan's modules are their own types: copied into the interface's.
+    presets: () =>
+      [
+        { name: 'system-whole' },
+        ...surfaces.flatMap((s): Preset[] => [
+          { name: `system-${s.spec.name.toLowerCase()}-far`, body: s.spec.name, lat: 20, lon: 30, height: 4 * s.spec.radiusM, lookAtBody: true },
+          { name: `system-${s.spec.name.toLowerCase()}-surface`, body: s.spec.name, lat: 20, lon: 30, height: LAND_M, pitchDeg: 3 },
+        ]),
+        // The views of the plan, each at a time with the sun high over its place (the clock is put back after the search).
+        ...(inh?.plan()
+          ? planViews(inh.plan()!, (d) => {
+              const t = daylightTime(system, planned.body, d);
+              system.setTick(tick, CLOCK_HZ);
+              return t;
+            })
+          : []),
+        // Stage 1: the views of the water, from the plan and its main stem.
+        ...(inh?.plan() && plannedB?.stem()
+          ? waterViews(inh.plan()!, plannedB.stem()!, (d) => {
+              const t = daylightTime(system, planned.body, d);
+              system.setTick(tick, CLOCK_HZ);
+              return t;
+            })
+          : []),
+        // Stage 2: the views of the climate and the weather.
+        ...(cloudSlot && inh?.plan()
+          ? climateViews(inh.plan()!, (d) => {
+              const t = daylightTime(system, planned.body, d);
+              system.setTick(tick, CLOCK_HZ);
+              return t;
+            })
+          : []),
+        // Stage 3: the views of the settlements.
+        ...(inh?.plan()?.sites
+          ? siteViews(inh.plan()!, (d) => {
+              const t = daylightTime(system, planned.body, d);
+              system.setTick(tick, CLOCK_HZ);
+              return t;
+            })
+          : []),
+        // Stage 4: the views of the roads.
+        ...(inh?.plan()?.routes
+          ? routeViews(inh.plan()!, (d) => {
+              const t = daylightTime(system, planned.body, d);
+              system.setTick(tick, CLOCK_HZ);
+              return t;
+            })
+          : []),
+        // Stage 3: the views of the structures.
+        ...(settlementLayer && inh?.plan()?.sites
+          ? structureViews(inh.plan()!, (d) => {
+              const t = daylightTime(system, planned.body, d);
+              system.setTick(tick, CLOCK_HZ);
+              return t;
+            })
+          : []),
+        // Stage 5 (and the morning view at stage 4): the shade of the relief and the lights at night.
+        ...(inh?.plan()?.routes
+          ? (() => {
+              const period = Math.abs(planned.body.spin.periodS) || 86_400;
+              const sun = system.bodies[0]!;
+              const views = shadeViews(inh.plan()!, stage, {
+                periodS: period,
+                toSun: (t) => {
+                  system.setTime(t);
+                  const s = system.frames.convertPoint([0, 0, 0], sun.carriedFrame, planned.body.turningFrame);
+                  const l = Math.sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+                  return [s[0] / l, s[1] / l, s[2] / l];
+                },
+              });
+              system.setTick(tick, CLOCK_HZ);
+              return views;
+            })()
+          : []),
+        // From stage 3: the views of the creatures, each at a pinned time.
+        ...(inh?.life() && inh.plan()
+          ? lifeViews(inh.plan()!, stage, (d) => {
+              const t = daylightTime(system, planned.body, d);
+              system.setTick(tick, CLOCK_HZ);
+              return t;
+            })
+          : []),
+        // From stage 2: the views of the details near the camera.
+        ...(inh?.details() && inh.plan()
+          ? detailViews(inh.plan()!, (d) => {
+              const t = daylightTime(system, planned.body, d);
+              system.setTick(tick, CLOCK_HZ);
+              return t;
+            })
+          : []),
+      ].map((p): Preset => ({ ...p })),
+    applyView: (v) => (applyView(v as ViewSpec), true),
+    viewFields: () => ({ height: rig.clearance, body: attachedSurface()?.spec.name ?? SUN.name, near }),
+    settled: loaded,
+    hash: () => viewHash(),
+    stats: () => ({ seed, time: tick / CLOCK_HZ, attached: system.bodies[attached]!.name, near, streaming: world ? world.stats() : null, bareCells: bareCells(), provider: providerName, frame: { cpuMs: meter.cpuMs, intervalMs: meter.intervalMs }, system: system.fingerprint(), plan: inh?.report() ?? null, details: inh?.details()?.stats() ?? null, life: inh?.life()?.stats() ?? null, structures: settlementLayer?.stats() ?? null }),
+    marks,
+    commands: {
+      settled: {
+        run: async (timeoutMs?: number): Promise<boolean> => {
+          const ok = await settle(timeoutMs);
+          hud.textContent = hudText();
+          panel.textContent = panelText();
+          return ok;
+        },
+        description: 'Renders until the bodies are there, the streaming has settled and no program is compiling (the line and the panel then show its numbers); resolves true when settled, false after timeoutMs.',
+        args: 'timeoutMs = 120000',
       },
-      allowed: () => home() !== null && !flight && !river && !document.body.classList.contains('movie'),
-      hash: () => viewHash(true),
-      gotoHash,
-      surfaceReady: () => !plannedB || plannedB.surfaceAt(0, planned.spec.radiusM, 0) !== null,
-      facts: () => ({ seed, stage, timeS: tick / CLOCK_HZ, rate, flowS: flowTime }),
-    });
-    Object.assign((window as unknown as { __wh: object }).__wh, { marks });
+      setTime: {
+        run: (s: number): void => {
+          scripted = true;
+          loader?.hide();
+          tick = Math.round(s * CLOCK_HZ);
+          engine.renderNow();
+        },
+        description: "Sets the time of the system in seconds (the nearest tick of its clock); the page's clock then stands still. Draws.",
+        args: 'seconds',
+      },
+      setTick: {
+        run: (n: number): void => {
+          scripted = true;
+          loader?.hide();
+          tick = Math.round(n);
+          engine.renderNow();
+        },
+        description: "Sets the time of the system in ticks of its clock (CLOCK_HZ per second); the page's clock then stands still. Draws.",
+        args: 'tick',
+      },
+      planHash: { run: (): string | null => inh?.report()?.hash ?? null, description: "Fingerprint of the water of the plan (planHash(plan, 'water')), or null without a plan." },
+      routes: {
+        run: (): RouteStats | null => {
+          const p = inh?.plan();
+          if (!p?.routes) return null;
+          // Samples the ground along every road: once per plan, never on the panel's refresh.
+          let st = routeStatsOf.get(p);
+          if (!st) routeStatsOf.set(p, (st = routeStats(p)));
+          return st;
+        },
+        description: 'Stage 4: what the roads of the plan are (routeStats), or null below stage 4.',
+      },
+      strike: { run: (): number[] => (engine.invalidate(), strikeView()), description: 'A strike at the structure part in the middle of the view (key X); the keys of the structures it changed.' },
+      damageHash: { run: (): string | null => settlementLayer?.damage.hash() ?? null, description: 'Hash of the damage table of the structures, or null below stage 3.' },
+      overlay: { run: panelText, description: 'The text of the panel.' },
+      hud: { run: hudText, description: 'The text of the line at the top.' },
+      startFlight: {
+        run: (body?: string): boolean => startFlight(1 + surfaces.findIndex((x) => x.spec.name.toLowerCase() === (body ?? '').toLowerCase())) !== null,
+        description: 'Starts a flight by the clock to a body by name (anything else: the whole system); false when none starts.',
+        args: 'body?',
+      },
+      stopFlight: { run: (): void => stopFlight(false), description: 'Stops the flight.' },
+      flightSeconds: { run: (): number => (flight ? flightSeconds(flight.legs) : 0), description: 'Seconds of the flight in progress (0 without one).' },
+      setFlight: {
+        run: (t: number): void => {
+          scripted = true;
+          loader?.hide();
+          if (!flight) return;
+          flight.held = true;
+          flight.t = Math.max(0, Math.min(flightSeconds(flight.legs), t));
+          engine.renderNow();
+        },
+        description: 'Holds the flight in progress at t seconds and draws; nothing without one.',
+        args: 't',
+      },
+      flightReport: { run: (): FlightReport | null => (report ? { ...report } : null), description: 'The report of the last flight, or null before one.' },
+      startRiverFlight: { run: (): boolean => startRiverFlight(), description: 'Starts the flight along the main river by the clock (key R); false without one.' },
+      setRiverFlight: {
+        run: (t01: number): void => {
+          scripted = true;
+          loader?.hide();
+          if (!river && !startRiverFlight(true)) return;
+          river!.held = true;
+          river!.t = Math.min(1, Math.max(0, t01)) * river!.seconds;
+          engine.renderNow();
+        },
+        description: 'Holds the flight along the main river at a share 0–1 of it and draws.',
+        args: 't01',
+      },
+      // The frames of a measurement stay out of the flight's frame times: the page's own measurement.
+      measureFrame: { run: measureFrame, description: 'Milliseconds of one frame of the current view with the graphics work finished, averaged over the frames (kept out of the flight report). Blocks.', args: 'frames = 30' },
+      benchmark: { run: measureFrame, description: 'The same as measureFrame.', args: 'frames = 30' },
+    },
   });
 }
+void marksLoaded
+  .catch((e: unknown) => {
+    console.error(e);
+    return null;
+  })
+  .then(exposeScript);
 // The catalog links directly to a fixed daylight view. Only the details restart on replay.
 if (arrivalDemo && inh) {
   const controls = document.querySelector<HTMLElement>('#arrival')!;

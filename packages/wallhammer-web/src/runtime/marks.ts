@@ -30,6 +30,7 @@ import { PerspectiveOrbitRig } from '../camera/orbit.ts';
 import type { Clock } from '../core/clock.ts';
 import type { Canvas } from '../platform/canvas.ts';
 import type { MarkHost } from '../platform/marks/host.ts';
+import type { Renderer } from '../render/index.ts';
 import { hashParam, pageMarking } from '../platform/marks/page.ts';
 import { installMarking } from '../platform/marks/ui.ts';
 import type { MarkingApi } from '../platform/marks/ui.ts';
@@ -51,7 +52,7 @@ export interface MarkEngine {
   readonly canvas: Canvas;
   readonly view: View;
   readonly env: { readonly day: Clock; readonly time: Clock };
-  readonly renderer: { readonly beforeFrame: ((view: View) => void)[] };
+  readonly renderer: Pick<Renderer, 'onBeforeFrame'>;
   renderNow(): void;
   invalidate(): void;
 }
@@ -101,10 +102,10 @@ function rigOf(view: View): MarkRig | null {
  * orbit in radians, its own fields), numbers in their shortest round-trip form.
  */
 export function rigViewText(rig: MarkRig): string {
-  if (rig instanceof PerspectiveOrbitRig) return ['orbit', ...rig.target, rig.yaw, rig.pitch, rig.distance].map(String).join(',');
+  if (rig instanceof PerspectiveOrbitRig) return ['orbit', ...rig.target, rig.yawRad, rig.pitchRad, rig.distance].map(String).join(',');
   if (rig instanceof FreeRig) {
     const s = rig.state();
-    return ['free', ...s.position, s.yawDeg, s.pitchDeg, rig.roll].map(String).join(',');
+    return ['free', ...s.position, s.yawDeg, s.pitchDeg, rig.rollRad].map(String).join(',');
   }
   const s = rig.state();
   return ['follow', ...s.target, ...s.pivot, s.yawDeg, s.pitchDeg, s.distance, s.boom].map(String).join(',');
@@ -121,15 +122,15 @@ export function restoreRigView(rig: MarkRig, text: string, placeTarget?: (target
   if (rig instanceof PerspectiveOrbitRig) {
     if (parts[0] !== 'orbit' || n.length !== 6) return false;
     rig.target = [n[0]!, n[1]!, n[2]!];
-    rig.yaw = n[3]!;
-    rig.pitch = n[4]!;
+    rig.yawRad = n[3]!;
+    rig.pitchRad = n[4]!;
     rig.distance = n[5]!;
     return true;
   }
   if (rig instanceof FreeRig) {
     if (parts[0] !== 'free' || n.length !== 6) return false;
     rig.setState({ position: [n[0]!, n[1]!, n[2]!], yawDeg: n[3]!, pitchDeg: n[4]! });
-    rig.roll = n[5]!;
+    rig.rollRad = n[5]!;
     return true;
   }
   if (parts[0] !== 'follow' || n.length !== 10) return false;
@@ -238,7 +239,7 @@ export function engineMarkHost(engine: MarkEngine, options: EngineMarkingOptions
     facts,
     renderNow: () => engine.renderNow(),
     invalidate: () => engine.invalidate(),
-    onFrame: (f) => void engine.renderer.beforeFrame.push(() => f()),
+    onFrame: (f) => engine.renderer.onBeforeFrame(() => f()),
     goto,
   };
 }

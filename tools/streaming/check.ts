@@ -37,7 +37,7 @@ import type { CellProvider, CellResult, CellStore, StreamingConfig } from '../..
 import { StreamedWorld, viewTickets } from '../../packages/wallhammer-web/src/runtime/streaming.ts';
 import { WorkerCellProvider } from '../../packages/wallhammer-web/src/runtime/worker-cells.ts';
 import { shareCellKeys } from '../../packages/wallhammer-web/src/runtime/cell-share.ts';
-import type { Renderer } from '../../packages/wallhammer-web/src/render/index.ts';
+import { fakeRenderer } from './fakes.ts';
 
 installWorkerShim();
 // The page thread builds region values itself where a generator runs here (the main-thread provider, the reference).
@@ -202,24 +202,6 @@ async function cacheAbort(): Promise<Result> {
 
 // --- Failed cell jobs -------------------------------------------------------------------------------------------------
 
-/** Just enough of a renderer for a `StreamedWorld` whose cells hold no meshes. */
-function fakeRenderer(): Renderer {
-  const r = {
-    beforeFrame: [] as (() => void)[],
-    device: { onRestored: () => () => {}, retainUploads: true, memory: () => ({ total: 0 }), deleteMesh() {}, deleteInstances() {}, shareMesh() {} },
-    bounds: null,
-    worldOrigin: [0, 0, 0],
-    invalidateShadows() {},
-    remove() {},
-    createMesh() {
-      return {};
-    },
-    createInstances() {
-      return {};
-    },
-  };
-  return r as unknown as Renderer;
-}
 
 const FLAT_CONFIG: StreamingConfig = { ...DEFAULT_STREAMING, shape: new FlatWorld(4096), face: 7, rootLevel: 0, leafLevel: 0, rootRange: 1.5, maxInFlight: 8, memoryBudgetBytes: 1e9 };
 const EMPTY = (cell: CellId): CellContent => ({ cell, domainVersion: 1, bounds: { min: [0, 0, 0], max: [1, 1, 1] }, meshes: [], instances: [] });
@@ -324,7 +306,7 @@ async function generateMsAvg(): Promise<Result> {
   const config: StreamingConfig = { ...FLAT_CONFIG, shape: new FlatWorld(4096) };
   // The test cells live on level 6; a flat world of level 0 roots asks for cells of level 0, which the thread makes too.
   const dot = { layout: { stride: 12, attribs: [] }, vertices: new Float32Array(9), indices: null, count: 3 };
-  const world = new StreamedWorld({ renderer: fakeRenderer(), config, provider, materials: { m: {} as never }, archetypes: { dot: { material: 'm', lods: [{ mesh: dot, maxDistance: 1e9 }] } } });
+  const world = new StreamedWorld({ renderer: fakeRenderer(), config, provider, materials: { m: {} as never }, archetypes: { dot: { material: 'm', lods: [{ mesh: dot, maxDistanceM: 1e9 }] } } });
   world.setTickets(viewTickets([2048, 0, 2048], 100, [0, 1]));
   for (let i = 0; i < 400 && !(world.settled && !world.busy); i++) {
     world.step();

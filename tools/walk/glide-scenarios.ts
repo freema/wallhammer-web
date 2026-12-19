@@ -39,11 +39,11 @@ function setup(mounted: boolean): Glide {
   const c = course();
   const profile = MOVE_PROFILES.default;
   const rw = new Walker(c.world, profile.walker);
-  const body = new PathfinderBody(rw.setup.height, profile, (px, pz, py) => c.world.groundAt(px, pz, py + 0.5, rw.setup.maxStepUp));
+  const body = new PathfinderBody(rw.setup.heightM, profile, (px, pz, py) => c.world.groundBelow(px, py + 0.5, pz, rw.setup.maxStepUpM));
   const yaw = PLACE[2] * DEG;
   // Left (−cos, sin), back (sin, cos).
   const fx = PLACE[0] - Math.cos(yaw) * 2.6 + Math.sin(yaw) * 3.4, fz = PLACE[1] + Math.sin(yaw) * 2.6 + Math.cos(yaw) * 3.4;
-  rw.teleport(fx, c.world.groundAt(fx, fz, 1e4, 0), fz, yaw);
+  rw.setDown(fx, fz, yaw);
   body.reset();
   const g = new Glide(c.world, body, rw, PLACE[0], PLACE[1], yaw, c.field.maxY + FLIGHT_CEILING_M);
   g.area = FLIGHT_AREA;
@@ -72,7 +72,7 @@ function dist(a: ArrayLike<number>, i: number, b: ArrayLike<number>, j: number):
 /** The lowest point of the hull's spheres above the ground under the middle. */
 function hullClearance(g: Glide): number {
   const b = g.body, h = b.setup.hull, p = b.position;
-  const ground = course().world.groundAt(p[0]!, p[2]!, p[1]! + 1, 0.5);
+  const ground = course().world.groundBelow(p[0]!, p[1]! + 1, p[2]!, 0.5);
   let low = Infinity;
   for (let i = 0; i < h.length; i += 4) low = Math.min(low, p[1]! + h[i + 1]! - h[i + 3]! - ground);
   return low;
@@ -286,7 +286,7 @@ export const GLIDE_SCENARIOS: Scenario[] = [
       t = 0;
       while ((g.mode !== 'off' || g.posesRider) && t < 3) (step(g, null), (t += 1 / 60));
       const p = rw.position, q = g.body.position;
-      const ground = course().world.groundAt(p[0]!, p[2]!, p[1]! + 0.4, 0.4);
+      const ground = course().world.groundBelow(p[0]!, p[1]! + 0.4, p[2]!, 0.4);
       // The glider faces −z: its left is −x, its back +z.
       const left = q[0]! - p[0]!, back = p[2]! - q[2]!;
       const standing = Math.abs(p[1]! - ground) < 1e-6;
@@ -316,7 +316,7 @@ export const GLIDE_SCENARIOS: Scenario[] = [
     run() {
       const once = (): { g: Glide; r: ReturnType<typeof assistedCircuit> } => {
         const g = setup(true);
-        return { g, r: assistedCircuit(g, g.assist.safeSpeed, GLIDER_ASSIST.maxSpeed!) };
+        return { g, r: assistedCircuit(g, g.assist.safeSpeed, GLIDER_ASSIST.maxSpeedMps!) };
       };
       const a = once(), b = once();
       const sa = a.g.body.saveState(), sb = b.g.body.saveState();
@@ -325,7 +325,7 @@ export const GLIDE_SCENARIOS: Scenario[] = [
       for (let i = 0; same && i < wa.length; i++) same = Object.is(wa[i], wb[i]);
       const r = a.r, by = (n: string): Stretch => r.stretches.find((s) => s.name === n)!;
       const fast = by('fast'), slow = by('slow'), cruise = by('cruise'), leap = by('leap'), down = by('down');
-      const vmax = GLIDER_ASSIST.maxSpeed!, vmin = a.g.assist.safeSpeed;
+      const vmax = GLIDER_ASSIST.maxSpeedMps!, vmin = a.g.assist.safeSpeed;
       const body = a.g.body;
       const ok =
         same &&
@@ -351,10 +351,10 @@ export const GLIDE_SCENARIOS: Scenario[] = [
     run() {
       // In the air over the course's length, the speed held, Space and then Shift for 4 s each: the vertical speed of
       // the last 2 s of each against the asked 3.5 m/s.
-      const want = GLIDER_ASSIST.climbRate!, down = GLIDER_ASSIST.descentRate!;
+      const want = GLIDER_ASSIST.climbRateMps!, down = GLIDER_ASSIST.descentRateMps!;
       const parts: string[] = [];
       let ok = true;
-      for (const speed of [setup(true).assist.safeSpeed, GLIDER_ASSIST.cruiseSpeed!, GLIDER_ASSIST.maxSpeed!]) {
+      for (const speed of [setup(true).assist.safeSpeed, GLIDER_ASSIST.cruiseSpeedMps!, GLIDER_ASSIST.maxSpeedMps!]) {
         for (const climb of [1, -1]) {
           const g = setup(true);
           g.launch(60, climb > 0 ? 8 : 26, COURSE_SIZE_M - 5, 0, speed);
@@ -395,7 +395,7 @@ export const GLIDE_SCENARIOS: Scenario[] = [
         for (let k = 0; k < 3 * hz; k++) flyStep(g, it, inp);
         inp.climb = 0;
         inp.throttle = 1;
-        const top = GLIDER_ASSIST.maxSpeed!;
+        const top = GLIDER_ASSIST.maxSpeedMps!;
         let reached = -1, low = Infinity, high = 0, stalls = 0, touching = 0, far = 0, lowAlt = Infinity, turned = 0, last = b.yaw;
         for (let k = 0; k < 30 * hz; k++) {
           flyStep(g, it, inp);
@@ -416,7 +416,7 @@ export const GLIDE_SCENARIOS: Scenario[] = [
       };
       const r = runOnce(), r2 = runOnce();
       const same = r.g.body.saveState().every((x, i) => x === r2.g.body.saveState()[i]);
-      const top = GLIDER_ASSIST.maxSpeed!;
+      const top = GLIDER_ASSIST.maxSpeedMps!;
       const ok = same && r.reached > 0 && r.low > top - 1.5 && r.high < top + 1 && r.stalls === 0 && r.touching === 0 && r.far > 0 && r.far < FLIGHT_AREA.soft + FLIGHT_AREA.band + 60 && r.lowAlt > FLIGHT_AREA.floor - 0.5 && r.turned > 90;
       return verdict(ok, `top speed ${top} m/s reached after ${f(r.reached, 2)} s, then ${f(r.low, 2)}–${f(r.high, 2)} m/s; stalled steps ${r.stalls}, touching ${r.touching}; out over the land up to ${f(r.far, 0)} m beyond the course (lowest ${f(r.lowAlt, 1)} m there), turned back by ${f(r.turned, 0)}° in all; two runs ${same ? 'bit-equal' : 'differ'}`);
     },
@@ -427,7 +427,7 @@ export const GLIDE_SCENARIOS: Scenario[] = [
       // 40 m outside the course, 10 m up, flying away from it, Shift held for 60 s: it does not come down outside (the
       // floor), the flight range turns it back, and it lands on the course where the figure can get off.
       const g = setup(true);
-      g.launch(60, course().world.groundAt(60, -40, 1e4, 0) + 10, -40, 0, GLIDER_ASSIST.cruiseSpeed!);
+      g.launch(60, course().world.topAt(60, -40) + 10, -40, 0, GLIDER_ASSIST.cruiseSpeedMps!);
       const b = g.body;
       const it = newFlyingIntent(), inp = newFlightAssistInput();
       inp.climb = -1;

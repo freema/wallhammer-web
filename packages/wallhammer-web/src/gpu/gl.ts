@@ -107,13 +107,113 @@ function linkStages(gl: GL, program: WebGLProgram, vs: string, fs: string, attri
   }
 }
 
-function shaderError(gl: GL, sh: WebGLShader, src: string, label: string): Error {
+/**
+ * Where a stretch of an expanded shader source came from: from line `at` of the expanded text on (1-based), the lines
+ * of the include `include` (null: the program's own text) from its line `line` on. A source's stretches are in the
+ * order of `at`; the renderer's include expansion makes them (`Device.noteSourceOrigins`).
+ */
+export interface SourceStretch {
+  at: number;
+  include: string | null;
+  line: number;
+}
+
+/** A line a compile log names: its number in the expanded source (`at`) and where it came from. */
+export interface FaultSpot {
+  at: number;
+  /** The include the line came from; null for the program's own text or a source without a line map. */
+  include: string | null;
+  /** The line within that include (or own text); equals `at` without a line map. */
+  line: number;
+}
+
+/**
+ * What is wrong with a program that failed: the stage that failed (`'link'` when both stages compiled), the driver's
+ * log, the lines the log names (`spots`, each with the include it came from) and the source lines around them
+ * (`lines`: numbered, the named ones marked with `>`, each with its origin `<include>:line` or `own:line` when the
+ * source came through the renderer's includes; empty for a link failure or a log that names no line).
+ */
+export interface ProgramFault {
+  label: string;
+  stage: 'vertex' | 'fragment' | 'link';
+  log: string;
+  lines: string[];
+  spots: FaultSpot[];
+}
+
+/** Lines of source shown before and after a line a compile log names. */
+const FAULT_CONTEXT = 3;
+/** Most lines a fault quotes around (the first ones the log names). */
+const FAULT_LINES_NAMED = 5;
+
+/** The source line numbers a compile log names: `ERROR: 0:12: …` (most drivers) or `0:12(5): error: …` (Mesa). */
+function namedLines(log: string): number[] {
+  const out = new Set<number>();
+  for (const m of log.matchAll(/(?:^|\s)\d+:(\d+)(?=[:(])/gm)) out.add(Number(m[1]));
+  return [...out].sort((a, b) => a - b).slice(0, FAULT_LINES_NAMED);
+}
+
+/** Where line `n` of an expanded source came from (the last stretch that starts at or before it). */
+function originOf(n: number, stretches: readonly SourceStretch[] | null): FaultSpot {
+  if (!stretches) return { at: n, include: null, line: n };
+  let found: SourceStretch | null = null;
+  for (const s of stretches) {
+    if (s.at > n) break;
+    found = s;
+  }
+  return found ? { at: n, include: found.include, line: found.line + (n - found.at) } : { at: n, include: null, line: n };
+}
+
+/** The origin of a line as text: `<include>:line`, or `own:line` for the program's own text. */
+const originText = (o: FaultSpot): string => (o.include === null ? `own:${o.line}` : `<${o.include}>:${o.line}`);
+
+/** One numbered line of source, marked with `>` when the log names it; with a line map, its origin after the number. */
+const numberedLine = (n: number, text: string, named: boolean, stretches: readonly SourceStretch[] | null): string =>
+  `${named ? '>' : ' '}${String(n).padStart(4)}${stretches ? ` ${originText(originOf(n, stretches))}` : ''}: ${text}`;
+
+/** The source lines around the lines a compile log names, `...` between stretches that do not touch. */
+function faultLines(src: string, log: string, stretches: readonly SourceStretch[] | null): string[] {
+  const named = namedLines(log);
+  if (named.length === 0) return [];
+  const source = src.split('\n');
+  const out: string[] = [];
+  let last = 0;
+  for (const at of named) {
+    const from = Math.max(last + 1, at - FAULT_CONTEXT, 1);
+    const to = Math.min(source.length, at + FAULT_CONTEXT);
+    if (from > to) continue;
+    if (last > 0 && from > last + 1) out.push('  ...');
+    for (let n = from; n <= to; n++) out.push(numberedLine(n, source[n - 1]!, named.includes(n), stretches));
+    last = to;
+  }
+  return out;
+}
+
+/** The fault of a stage that did not compile, from its log, source and line map. */
+function stageFault(gl: GL, sh: WebGLShader, src: string, label: string, stage: 'vertex' | 'fragment', stretches: readonly SourceStretch[] | null): ProgramFault {
   const log = gl.getShaderInfoLog(sh) ?? '';
+  return { label, stage, log, lines: faultLines(src, log, stretches), spots: namedLines(log).map((n) => originOf(n, stretches)) };
+}
+
+/**
+ * The error a program's first use throws for its fault: the log, where the named lines came from and, for a stage,
+ * its whole source numbered (with each line's origin when there is a line map).
+ */
+function faultError(f: ProgramFault, src: string, stretches: readonly SourceStretch[] | null): Error {
+  if (f.stage === 'link') return new Error(`Program ${f.label} failed to link: ${f.log}`);
+  const named = namedLines(f.log);
   const numbered = src
     .split('\n')
-    .map((l, i) => `${String(i + 1).padStart(4)}: ${l}`)
+    .map((l, i) => numberedLine(i + 1, l, named.includes(i + 1), stretches))
     .join('\n');
-  return new Error(`Shader ${label} failed to compile:\n${log}\n${numbered}`);
+  const where = stretches ? f.spots.map((s) => `line ${s.at} is ${s.include === null ? `line ${s.line} of the program's own text` : `line ${s.line} of <${s.include}>`}\n`).join('') : '';
+  return new Error(`Shader ${f.label} (${f.stage}) failed to compile:\n${f.log}\n${where}${numbered}`);
+}
+
+/** The line maps of a program's two sources, where known. */
+export interface ProgramOrigins {
+  vs?: readonly SourceStretch[] | undefined;
+  fs?: readonly SourceStretch[] | undefined;
 }
 
 /** Uniform blocks shared by all programs and their fixed binding points. */
@@ -139,24 +239,33 @@ export function forgetContextExtensions(gl: GL): void {
 /**
  * A shader program. Compiling and linking are only started here; the result is checked on first use (or by
  * `settle()`), so a batch of programs made together compiles in parallel in the driver instead of one after another.
- * With `KHR_parallel_shader_compile`, `isComplete()` tells without blocking whether the driver is done.
+ * With `KHR_parallel_shader_compile`, `isComplete()` tells without blocking whether the driver is done. `check()`
+ * reads the result without throwing (`Device.checkPrograms`); a program that failed still throws on its first use.
  */
 export class Program {
   /** The WebGL program. Replaced by `restore` after a context loss, so read it when it is needed. */
   handle: WebGLProgram;
-  /** What the program was made from, kept so it can be made again (`restore`). */
-  private readonly made: { label: string; vs: string; fs: string; attribs: Record<string, number>; share: boolean };
+  /** What the program was made from, kept so it can be made again (`restore`), with the line maps of its sources. */
+  private readonly made: { label: string; vs: string; fs: string; attribs: Record<string, number>; share: boolean; origins: ProgramOrigins };
   private readonly gl: GL;
   private readonly locations = new Map<string, WebGLUniformLocation | null>();
   private pending: { label: string; vs: string; fs: string; v: WebGLShader; f: WebGLShader } | null;
+  /** What the check found wrong (null: nothing, or not checked yet) and whether a use has thrown it already. */
+  private fault: ProgramFault | null = null;
+  private faultThrown = false;
   /** Last value of `u_whDepthBias` set on this program (a uniform starts at 0). */
   private biasFactor = 0;
   private biasUnits = 0;
+  /** Set by `delete`: every use afterwards throws. */
+  private deleted = false;
 
-  /** `attribs` assigns fixed numbers to attribute names so one VAO can be shared between programs. */
-  constructor(gl: GL, label: string, vs: string, fs: string, attribs: Record<string, number> = {}, share = false) {
+  /**
+   * `attribs` assigns fixed numbers to attribute names so one VAO can be shared between programs. `origins` are the
+   * line maps of the two sources (`SourceStretch`), for faults that name the include a line came from.
+   */
+  constructor(gl: GL, label: string, vs: string, fs: string, attribs: Record<string, number> = {}, share = false, origins: ProgramOrigins = {}) {
     this.gl = gl;
-    this.made = { label, vs, fs, attribs, share };
+    this.made = { label, vs, fs, attribs, share, origins };
     // A program made while the context is lost has nothing behind it until `restore`.
     if (gl.isContextLost()) {
       this.handle = null as unknown as WebGLProgram;
@@ -180,6 +289,8 @@ export class Program {
     this.locations.clear();
     this.biasFactor = 0;
     this.biasUnits = 0;
+    this.fault = null;
+    this.faultThrown = false;
     const p = gl.createProgram();
     if (!p) {
       this.pending = null;
@@ -197,8 +308,31 @@ export class Program {
     return !ext || this.gl.getProgramParameter(this.handle, ext.COMPLETION_STATUS_KHR) === true;
   }
 
-  /** Waits for the driver if needed, checks compile and link status (throws with the log) and binds uniform blocks. */
+  /**
+   * Waits for the driver if needed, checks compile and link status and binds uniform blocks. A program that failed
+   * throws its fault (with the log and the numbered source) here once: on the first call after the check.
+   */
   settle(): void {
+    if (this.deleted) throw new Error(`Shader ${this.made.label}: the program is used after its delete (Device.deleteProgram)`);
+    this.inspect();
+    if (!this.fault || this.faultThrown) return;
+    this.faultThrown = true;
+    const vertex = this.fault.stage === 'vertex';
+    throw faultError(this.fault, vertex ? this.made.vs : this.made.fs, (vertex ? this.made.origins.vs : this.made.origins.fs) ?? null);
+  }
+
+  /**
+   * Settles the program as `settle` does, without throwing: what is wrong with it, or null when it compiled and
+   * linked (and while the context is lost, when nothing can be read). A failed program is reported by every call.
+   */
+  check(): ProgramFault | null {
+    if (this.pending && this.gl.isContextLost()) return null;
+    this.inspect();
+    return this.fault;
+  }
+
+  /** Reads the status of a pending compile and link once: keeps the fault, releases the stages, binds the blocks. */
+  private inspect(): void {
     const q = this.pending;
     if (!q) return;
     this.pending = null;
@@ -206,29 +340,54 @@ export class Program {
     const p = this.handle;
     try {
       if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-        if (!gl.getShaderParameter(q.v, gl.COMPILE_STATUS)) throw shaderError(gl, q.v, q.vs, `${q.label} (vertex)`);
-        if (!gl.getShaderParameter(q.f, gl.COMPILE_STATUS)) throw shaderError(gl, q.f, q.fs, `${q.label} (fragment)`);
-        throw new Error(`Program ${q.label} failed to link: ${gl.getProgramInfoLog(p) ?? ''}`);
+        const origins = this.made.origins;
+        if (!gl.getShaderParameter(q.v, gl.COMPILE_STATUS)) this.fault = stageFault(gl, q.v, q.vs, q.label, 'vertex', origins.vs ?? null);
+        else if (!gl.getShaderParameter(q.f, gl.COMPILE_STATUS)) this.fault = stageFault(gl, q.f, q.fs, q.label, 'fragment', origins.fs ?? null);
+        else this.fault = { label: q.label, stage: 'link', log: gl.getProgramInfoLog(p) ?? '', lines: [], spots: [] };
       }
     } finally {
       releaseShader(gl, gl.VERTEX_SHADER, q.vs, q.v);
       releaseShader(gl, gl.FRAGMENT_SHADER, q.fs, q.f);
     }
+    if (this.fault) return;
     for (const [name, binding] of Object.entries(UBO_BINDING)) {
       const idx = gl.getUniformBlockIndex(p, name);
       if (idx !== gl.INVALID_INDEX) gl.uniformBlockBinding(p, idx, binding);
     }
   }
 
+  /** Whether `settle` has something left to do: a pending compile, or a fault not thrown yet (or the program is deleted). */
+  private get unsettled(): boolean {
+    return this.pending !== null || (this.fault !== null && !this.faultThrown) || this.deleted;
+  }
+
+  /**
+   * Deletes the program on the graphics card and releases its stages; a use afterwards throws. Call it through
+   * `Device.deleteProgram`, which also forgets the program (no check, no restore). Calling it again does nothing.
+   */
+  delete(): void {
+    if (this.deleted) return;
+    this.deleted = true;
+    const gl = this.gl;
+    const q = this.pending;
+    this.pending = null;
+    if (q) {
+      releaseShader(gl, gl.VERTEX_SHADER, q.vs, q.v);
+      releaseShader(gl, gl.FRAGMENT_SHADER, q.fs, q.f);
+    }
+    if (this.handle) gl.deleteProgram(this.handle);
+    this.locations.clear();
+  }
+
   use(): void {
-    if (this.pending) this.settle();
+    if (this.unsettled) this.settle();
     this.gl.useProgram(this.handle);
   }
 
   loc(name: string): WebGLUniformLocation | null {
     let l = this.locations.get(name);
     if (l === undefined) {
-      if (this.pending) this.settle();
+      if (this.unsettled) this.settle();
       l = this.gl.getUniformLocation(this.handle, name);
       this.locations.set(name, l);
     }

@@ -7,13 +7,13 @@ import type { EnvSlot } from '../base/index.ts';
 /** How wind moves canopies. */
 export interface SwayConfig {
   /** Deflection of an ordinary tree's top in metres per 1 m/s of wind, and its cap. */
-  mPerMs: number;
+  mPerMps: number;
   maxM: number;
   /** Canopy surface flutter as a share of the deflection. */
   flutterShare: number;
 }
 
-export const DEFAULT_SWAY: SwayConfig = { mPerMs: 0.075, maxM: 0.28, flutterShare: 0.2 };
+export const DEFAULT_SWAY: SwayConfig = { mPerMps: 0.075, maxM: 0.28, flutterShare: 0.2 };
 
 export interface SwayState {
   /** Top deflection of a tree with flexibility 1, and the flutter, in metres. */
@@ -28,14 +28,14 @@ export interface SwayState {
 const SWAY_BOUND = 1.03;
 const FLUTTER_BOUND = 1.46;
 
-export function swayAt(windSpeedMs: number, p: SwayConfig = DEFAULT_SWAY): SwayState {
-  const swayM = Math.min(p.maxM, Math.max(0, windSpeedMs) * p.mPerMs);
+export function swayAt(windSpeedMps: number, p: SwayConfig = DEFAULT_SWAY): SwayState {
+  const swayM = Math.min(p.maxM, Math.max(0, windSpeedMps) * p.mPerMps);
   return { swayM, flutterM: swayM * p.flutterShare };
 }
 
 /** How far a canopy with the given flexibility deflects horizontally at most. A check compares it with the gap at a wall. */
-export function maxSway(windSpeedMs: number, flex = 1, p: SwayConfig = DEFAULT_SWAY): number {
-  const { swayM, flutterM } = swayAt(windSpeedMs, p);
+export function maxSway(windSpeedMps: number, flex = 1, p: SwayConfig = DEFAULT_SWAY): number {
+  const { swayM, flutterM } = swayAt(windSpeedMps, p);
   return flex * swayM * SWAY_BOUND + flutterM * FLUTTER_BOUND;
 }
 
@@ -45,7 +45,7 @@ export function swaySlot(sway: Partial<SwayConfig> = {}): EnvSlot<SwayConfig, Sw
     name: 'sway',
     params: { ...DEFAULT_SWAY, ...sway },
     fields: [{ member: 'u_wind', lanes: 'zw', doc: 'z tree top deflection in metres, w foliage flutter in metres' }],
-    compute: (env, p) => swayAt(env.windSpeedMs, p),
+    compute: (env, p) => swayAt(env.windSpeedMps, p),
     lanes: (s) => [s.swayM, s.flutterM],
   };
 }

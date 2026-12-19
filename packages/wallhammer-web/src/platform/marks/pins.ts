@@ -37,12 +37,14 @@ export class Pins {
   private readonly els = new Map<string, HTMLDivElement>();
   private marks: readonly Mark[] = [];
   private readonly host: MarkHost;
+  private readonly style: HTMLStyleElement;
 
   constructor(host: MarkHost) {
     this.host = host;
     const style = document.createElement('style');
     style.textContent = STYLE;
     document.head.append(style);
+    this.style = style;
     this.root = document.createElement('div');
     this.root.className = 'mk-pins';
     document.body.append(this.root);
@@ -78,6 +80,14 @@ export class Pins {
       el.title = status;
       el.firstElementChild!.textContent = m.note;
     }
+  }
+
+  /** Takes the pins and their style out of the page. */
+  dispose(): void {
+    this.root.remove();
+    this.style.remove();
+    this.els.clear();
+    this.marks = [];
   }
 
   /** Places the pins for the frame; `visible` false hides them all, `notes` shows each pin's note above it. */

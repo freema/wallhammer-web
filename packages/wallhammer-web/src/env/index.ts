@@ -10,11 +10,13 @@ export {
   DEFAULT_WIND,
   DEFAULT_CLOUDS,
   DEFAULT_WEATHER,
+  WEATHER_PRESETS,
   DEFAULT_SNOW_ALBEDO,
   studioLightDirection,
   cloudCoverTerms,
+  weatherPreset,
 } from './environment.ts';
-export { CLOUD_NOISE, CLOUD_NOISE_RADIAL, CLOUD_OCTAVES, CLOUD_REGIONS_GLSL, CLOUD_WEATHER_GLSL, LIGHTING, SHADOW_QUERY, cloudShadowFillFs, cloudWeatherFillFs, lightingGlsl, shadowGlsl } from './glsl.ts';
+export { CLOUD_NOISE, CLOUD_NOISE_RADIAL, CLOUD_OCTAVES, CLOUD_REGIONS_GLSL, CLOUD_WEATHER_GLSL, LIGHTING, SHADOW_QUERY, SURFACE_GLSL, cloudShadowFillFs, cloudWeatherFillFs, lightingGlsl, shadowGlsl } from './glsl.ts';
 export {
   DEFAULT_WEATHER_GROUND,
   PRECIPITATION_GLSL,
@@ -35,6 +37,7 @@ export {
   precipitationEyeOffset,
   precipitationImpactAt,
   precipitationImpactClock,
+  precipitationLoopLife,
   precipitationTiles,
   precipitationVelocity,
   weatherGround,
@@ -106,7 +109,7 @@ export {
 export type { AtmosphereMedium, AtmosphereParams, AtmospherePaint, AtmosphereSlot, AtmosphereTables, AtmosphereValues } from './atmosphere.ts';
 export { ENV_CORE_SLOT, assembleFrameBlock } from './frame-block.ts';
 export type { EnvFrameBlock, FrameBlockValues, FrameRegions } from './frame-block.ts';
-export type { CloudConfig, DayLight, EnvironmentConfig, FixedLight, StudioLight, SunObserver, WeatherState, WindConfig } from './environment.ts';
+export type { CloudConfig, DayLight, EnvironmentConfig, FixedLight, SetWeatherOptions, StudioLight, SunObserver, WeatherPresetName, WeatherState, WeatherTable, WindConfig } from './environment.ts';
 export { dayOfYear, skyDirection, sphereSunDirection, sunPosition } from './sun.ts';
 export type { SunPosition, SunSite } from './sun.ts';
 export { LIQUID_RIPPLES, LIQUID_SIMPLEX_SKEW, LiquidSurface, liquidClearDistance, liquidGlsl, liquidRipplesGlsl, liquidShaftsGlsl } from './liquid.ts';

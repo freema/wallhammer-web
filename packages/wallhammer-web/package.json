@@ -1,6 +1,6 @@
 {
   "name": "wallhammer-web",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "type": "module",
   "license": "MIT",
   "description": "Small general-purpose WebGL2 engine: plain WebGL2, layered modules, stateless randomness, all graphics from code.",
@@ -44,7 +44,8 @@
     "./sim/destruction": "./src/sim/destruction/index.ts",
     "./runtime": "./src/runtime/index.ts",
     "./tools": "./src/tools/index.ts",
-    "./marks-store": "./src/marks-store/index.ts"
+    "./marks-store": "./src/marks-store/index.ts",
+    "./vite": "./src/vite/index.ts"
   },
   "bin": {
     "wallhammer-marks": "./src/marks-store/cli.ts"
@@ -143,6 +144,10 @@
       "./marks-store": {
         "types": "./dist/marks-store/index.d.ts",
         "default": "./dist/marks-store/index.js"
+      },
+      "./vite": {
+        "types": "./dist/vite/index.d.ts",
+        "default": "./dist/vite/index.js"
       }
     }
   },
@@ -164,7 +169,7 @@
     "earcut": "^3.2.4"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "typescript": "^7.0.2"
   }
 }

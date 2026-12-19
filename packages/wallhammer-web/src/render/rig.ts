@@ -77,8 +77,8 @@ vec3 toWorld(vec3 q, float seg, out vec3 fwd, out vec3 right) {
 `;
 
 /**
- * Vertex include of rig posing (registered as `<rig-pose>` by `RigLayer`; write it after `<header>` and
- * `<noise>`): the part attributes and instance record (`RIG_ATTRIBS`), the uniforms `RigLayer` sets (`u_rig`,
+ * Vertex include of rig posing (registered as `<rig-pose>` by `RigLayer`; write it after `<header>`, it brings
+ * `<noise>` where the source has not included it): the part attributes and instance record (`RIG_ATTRIBS`), the uniforms `RigLayer` sets (`u_rig`,
  * `u_rig2`, with `WH_RIG_EXT` also `u_rig3`) and two functions. `bool rigPose(out vec3 pos, out vec3 nrm)`: the
  * world position and unit normal of the vertex in the pose of its instance; false when the instance lacks the
  * part's variant (collapse the vertex). `vec3 rigColor()`: the part's colour times its instance colour slot.
@@ -451,7 +451,7 @@ export class RigLayer implements Layer {
 
   constructor(renderer: Renderer, o: RigLayerOptions = {}) {
     this.renderer = renderer;
-    if (!renderer.includes.has('rig-pose')) renderer.includes.set('rig-pose', RIG_POSE_GLSL);
+    if (!renderer.includes.has('rig-pose')) renderer.defineInclude('rig-pose', RIG_POSE_GLSL, { needs: ['noise'] });
     this.bodyDesc = o.material ?? BODY_MATERIAL;
     this.body = renderer.material(this.bodyDesc);
     this.contact = renderer.material(CONTACT_MATERIAL);
@@ -494,7 +494,7 @@ export class RigLayer implements Layer {
       rig: [desc.stride ?? 0, desc.steerBase ?? 0, desc.roll ?? 0, desc.rollLimit ?? 0],
       rig2: [desc.bob ?? 0, 1, 0, legs?.amount ?? 1],
       ext,
-      rig3: desc.gait === 'free' ? [1, desc.dip ?? 0, desc.walkSpeed?.[0] ?? 0.15, desc.walkSpeed?.[1] ?? 0.9] : [0, 0, 0.15, 0.9],
+      rig3: desc.gait === 'free' ? [1, desc.dip ?? 0, desc.walkSpeedMps?.[0] ?? 0.15, desc.walkSpeedMps?.[1] ?? 0.9] : [0, 0, 0.15, 0.9],
       rig4: [desc.orient === 'frame' ? 1 : 0, 0, 0, 0],
       rates,
     });

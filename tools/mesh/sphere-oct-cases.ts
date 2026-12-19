@@ -18,7 +18,6 @@ interface Result {
   ok: boolean;
   detail: string;
 }
-const pass = (detail: string): Result => ({ ok: true, detail });
 const fail = (detail: string): Result => ({ ok: false, detail });
 
 const R = 100_000;

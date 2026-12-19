@@ -7,33 +7,63 @@ export type RGB = readonly [number, number, number];
 
 export const DEG = Math.PI / 180;
 
-export function dot(a: Vec3, b: Vec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+// Vector functions read their inputs as `ArrayLike<number>` (a `Vec3`, a read-only tuple, a `Float64Array`, a plain
+// array; the first three numbers) and return a new `Vec3`, or write `out`. None of them changes an input.
+
+export function dot(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  return a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
 }
 
-export function cross(a: Vec3, b: Vec3): Vec3 {
-  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+export function cross(a: ArrayLike<number>, b: ArrayLike<number>): Vec3 {
+  return [a[1]! * b[2]! - a[2]! * b[1]!, a[2]! * b[0]! - a[0]! * b[2]!, a[0]! * b[1]! - a[1]! * b[0]!];
 }
 
 /** `cross` written into `out` (which may not be `a` or `b`); returns `out`. */
-export function crossInto(a: Vec3, b: Vec3, out: Vec3): Vec3 {
-  out[0] = a[1] * b[2] - a[2] * b[1];
-  out[1] = a[2] * b[0] - a[0] * b[2];
-  out[2] = a[0] * b[1] - a[1] * b[0];
+export function crossInto(a: ArrayLike<number>, b: ArrayLike<number>, out: Vec3): Vec3 {
+  out[0] = a[1]! * b[2]! - a[2]! * b[1]!;
+  out[1] = a[2]! * b[0]! - a[0]! * b[2]!;
+  out[2] = a[0]! * b[1]! - a[1]! * b[0]!;
   return out;
 }
 
-export function normalize(a: Vec3): Vec3 {
-  const l = Math.hypot(a[0], a[1], a[2]) || 1;
-  return [a[0] / l, a[1] / l, a[2] / l];
+/** `a` scaled to length 1 (a zero vector stays zero), measured as `length` measures it. */
+export function normalize(a: ArrayLike<number>): Vec3 {
+  const l = Math.hypot(a[0]!, a[1]!, a[2]!) || 1;
+  return [a[0]! / l, a[1]! / l, a[2]! / l];
 }
 
-export function scale(a: Vec3, s: number): Vec3 {
-  return [a[0] * s, a[1] * s, a[2] * s];
+export function scale(a: ArrayLike<number>, s: number): Vec3 {
+  return [a[0]! * s, a[1]! * s, a[2]! * s];
 }
 
-export function add(a: Vec3, b: Vec3): Vec3 {
-  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+export function add(a: ArrayLike<number>, b: ArrayLike<number>): Vec3 {
+  return [a[0]! + b[0]!, a[1]! + b[1]!, a[2]! + b[2]!];
+}
+
+/** `a − b`. */
+export function sub(a: ArrayLike<number>, b: ArrayLike<number>): Vec3 {
+  return [a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!];
+}
+
+/** Length of `a` (`Math.hypot`, as `normalize` divides by it). */
+export function length(a: ArrayLike<number>): number {
+  return Math.hypot(a[0]!, a[1]!, a[2]!);
+}
+
+/** Squared length of `a`: `dot(a, a)`, no root. */
+export function lengthSq(a: ArrayLike<number>): number {
+  return a[0]! * a[0]! + a[1]! * a[1]! + a[2]! * a[2]!;
+}
+
+/** Distance between the points `a` and `b`: `length(sub(a, b))` without the allocation. */
+export function distance(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  return Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
+}
+
+/** Squared distance between the points `a` and `b`, no root. */
+export function distanceSq(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  const x = a[0]! - b[0]!, y = a[1]! - b[1]!, z = a[2]! - b[2]!;
+  return x * x + y * y + z * z;
 }
 
 export function clamp(v: number, lo: number, hi: number): number {

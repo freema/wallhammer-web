@@ -12,3 +12,7 @@ export * from './camera/index.ts';
 export * from './env/index.ts';
 export * from './world/index.ts';
 export * from './tools/index.ts';
+
+// `gpu` re-exports core's display grade; the root names it once.
+export { DEFAULT_DISPLAY_GRADE } from './core/index.ts';
+export type { DisplayGrade } from './core/index.ts';

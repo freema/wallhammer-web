@@ -11,8 +11,8 @@ export interface OrbitSetup {
   /** Limits of the pitch above the horizon and of the distance to the target. */
   minPitchDeg: number;
   maxPitchDeg: number;
-  minDistance: number;
-  maxDistance: number;
+  minDistanceM: number;
+  maxDistanceM: number;
   /** Radians of turn per CSS pixel of drag. */
   turnPerPx: number;
   /**
@@ -21,10 +21,10 @@ export interface OrbitSetup {
    */
   groundAt?: ((x: number, z: number) => number) | null;
   /** Least height of the eye over `groundAt`, metres. Default 1. Read only when `groundAt` is set. */
-  minEyeHeight?: number;
+  minEyeHeightM?: number;
 }
 
-export const DEFAULT_ORBIT: OrbitSetup = { fovYDeg: 45, minPitchDeg: 5, maxPitchDeg: 85, minDistance: 2, maxDistance: 500, turnPerPx: 0.006 };
+export const DEFAULT_ORBIT: OrbitSetup = { fovYDeg: 45, minPitchDeg: 5, maxPitchDeg: 85, minDistanceM: 2, maxDistanceM: 500, turnPerPx: 0.006 };
 
 export interface OrbitState {
   target: Vec3;
@@ -33,13 +33,19 @@ export interface OrbitState {
   distance: number;
 }
 
+/** Options of `PerspectiveOrbitRig`. */
+export interface OrbitOptions {
+  /** The view to start at (`setState`). */
+  state?: Partial<OrbitState>;
+}
+
 export class PerspectiveOrbitRig implements View {
   readonly setup: OrbitSetup;
   target: Vec3 = [0, 0, 0];
   /** Rotation around the vertical axis in radians; 0 looks toward −z. */
-  yaw = 0;
+  yawRad = 0;
   /** Elevation of the view above the horizon in radians (positive looks down). */
-  pitch = 30 * DEG;
+  pitchRad = 30 * DEG;
   distance = 50;
   /** Canvas size in physical pixels and physical pixels per CSS pixel. */
   width = 1;
@@ -53,21 +59,21 @@ export class PerspectiveOrbitRig implements View {
   private readonly keyOf = new Float64Array(8).fill(NaN);
   private keyText = '';
 
-  constructor(setup: Partial<OrbitSetup> = {}, state?: Partial<OrbitState>) {
+  constructor(setup: Partial<OrbitSetup> = {}, options: OrbitOptions = {}) {
     this.setup = { ...DEFAULT_ORBIT, ...setup };
-    if (state) this.setState(state);
+    if (options.state) this.setState(options.state);
   }
 
   setState(s: Partial<OrbitState>): void {
     if (s.target) this.target = [...s.target];
-    if (s.yawDeg !== undefined) this.yaw = s.yawDeg * DEG;
-    if (s.pitchDeg !== undefined) this.pitch = clamp(s.pitchDeg, this.setup.minPitchDeg, this.setup.maxPitchDeg) * DEG;
-    if (s.distance !== undefined) this.distance = clamp(s.distance, this.setup.minDistance, this.setup.maxDistance);
+    if (s.yawDeg !== undefined) this.yawRad = s.yawDeg * DEG;
+    if (s.pitchDeg !== undefined) this.pitchRad = clamp(s.pitchDeg, this.setup.minPitchDeg, this.setup.maxPitchDeg) * DEG;
+    if (s.distance !== undefined) this.distance = clamp(s.distance, this.setup.minDistanceM, this.setup.maxDistanceM);
     this.keepAboveGround();
   }
 
   /**
-   * With `setup.groundAt`: raises the pitch (never above `maxPitchDeg`) until the eye stands at least `minEyeHeight`
+   * With `setup.groundAt`: raises the pitch (never above `maxPitchDeg`) until the eye stands at least `minEyeHeightM`
    * over the ground, the least raise that does it (to a hundredth of a degree). `setState`, `orbitPixels` and `zoomBy`
    * call it; call it yourself when the ground under the eye changed. Returns whether the pitch changed. Allocates
    * nothing; without `groundAt` it does nothing.
@@ -75,12 +81,12 @@ export class PerspectiveOrbitRig implements View {
   keepAboveGround(): boolean {
     const ground = this.setup.groundAt;
     if (!ground) return false;
-    const min = this.setup.minEyeHeight ?? 1;
+    const min = this.setup.minEyeHeightM ?? 1;
     const maxPitch = this.setup.maxPitchDeg * DEG;
-    const start = this.pitch;
+    const start = this.pitchRad;
     if (this.eyeClear(ground, min, start) >= 0 || start >= maxPitch) return false;
     if (this.eyeClear(ground, min, maxPitch) < 0) {
-      this.pitch = maxPitch;
+      this.pitchRad = maxPitch;
       return true;
     }
     // Bisection between a pitch that is too low and one that clears the ground.
@@ -91,7 +97,7 @@ export class PerspectiveOrbitRig implements View {
       if (this.eyeClear(ground, min, mid) >= 0) hi = mid;
       else lo = mid;
     }
-    this.pitch = hi;
+    this.pitchRad = hi;
     return true;
   }
 
@@ -100,18 +106,18 @@ export class PerspectiveOrbitRig implements View {
     const t = this.target;
     const d = this.distance;
     const h = Math.cos(p) * d;
-    const x = t[0] + Math.sin(this.yaw) * h;
+    const x = t[0] + Math.sin(this.yawRad) * h;
     const y = t[1] + Math.sin(p) * d;
-    const z = t[2] + Math.cos(this.yaw) * h;
+    const z = t[2] + Math.cos(this.yawRad) * h;
     return y - ground(x, z) - min;
   }
 
   state(): OrbitState {
-    return { target: [...this.target], yawDeg: this.yaw / DEG, pitchDeg: this.pitch / DEG, distance: this.distance };
+    return { target: [...this.target], yawDeg: this.yawRad / DEG, pitchDeg: this.pitchRad / DEG, distance: this.distance };
   }
 
   get heading(): number {
-    return this.yaw;
+    return this.yawRad;
   }
 
   private get tanHalfY(): number {
@@ -135,8 +141,8 @@ export class PerspectiveOrbitRig implements View {
 
   /** View: screen right, screen up and the view direction. With `out` its arrays are written and `out` is returned. */
   axes(out?: OrthoFrame): OrthoFrame {
-    const yaw = this.yaw;
-    const p = this.pitch;
+    const yaw = this.yawRad;
+    const p = this.pitchRad;
     const f = out ?? { right: [0, 0, 0], up: [0, 0, 0], forward: [0, 0, 0] };
     const right = f.right;
     const forward = f.forward;
@@ -256,16 +262,16 @@ export class PerspectiveOrbitRig implements View {
     const t = this.target;
     // The string is made again only when a number in it changed, so a still view allocates nothing.
     const k = this.keyOf;
-    if (k[0] === t[0] && k[1] === t[1] && k[2] === t[2] && k[3] === this.yaw && k[4] === this.pitch && k[5] === this.distance && k[6] === this.width && k[7] === this.height) return this.keyText;
+    if (k[0] === t[0] && k[1] === t[1] && k[2] === t[2] && k[3] === this.yawRad && k[4] === this.pitchRad && k[5] === this.distance && k[6] === this.width && k[7] === this.height) return this.keyText;
     k[0] = t[0];
     k[1] = t[1];
     k[2] = t[2];
-    k[3] = this.yaw;
-    k[4] = this.pitch;
+    k[3] = this.yawRad;
+    k[4] = this.pitchRad;
     k[5] = this.distance;
     k[6] = this.width;
     k[7] = this.height;
-    this.keyText = `orbit|${t[0].toFixed(3)},${t[1].toFixed(3)},${t[2].toFixed(3)}|${this.yaw.toFixed(5)}|${this.pitch.toFixed(5)}|${this.distance.toFixed(3)}|${this.width}x${this.height}`;
+    this.keyText = `orbit|${t[0].toFixed(3)},${t[1].toFixed(3)},${t[2].toFixed(3)}|${this.yawRad.toFixed(5)}|${this.pitchRad.toFixed(5)}|${this.distance.toFixed(3)}|${this.width}x${this.height}`;
     return this.keyText;
   }
 
@@ -288,14 +294,14 @@ export class PerspectiveOrbitRig implements View {
   /** Drag by physical pixels: horizontal turns around the target, vertical tilts. */
   orbitPixels(dx: number, dy: number): void {
     const k = this.setup.turnPerPx / this.dpr;
-    this.yaw -= dx * k;
-    this.pitch = clamp(this.pitch + dy * k, this.setup.minPitchDeg * DEG, this.setup.maxPitchDeg * DEG);
+    this.yawRad -= dx * k;
+    this.pitchRad = clamp(this.pitchRad + dy * k, this.setup.minPitchDeg * DEG, this.setup.maxPitchDeg * DEG);
     this.keepAboveGround();
   }
 
   /** Multiplies the distance to the target (below 1 comes closer). */
   zoomBy(factor: number): void {
-    this.distance = clamp(this.distance * factor, this.setup.minDistance, this.setup.maxDistance);
+    this.distance = clamp(this.distance * factor, this.setup.minDistanceM, this.setup.maxDistanceM);
     this.keepAboveGround();
   }
 }

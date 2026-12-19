@@ -160,13 +160,13 @@ export interface GroundFitOptions {
   /**
    * Turns every chain's end bone by the tilt of the ground under it, 0–1 (times `weight`). Default 0: the ends keep
    * their turn. The tilt is the rotation that takes +y to the ground's normal, which comes from `heightAt` at
-   * `alignStep` on either side of the end along x and z; the end turns about its own joint.
+   * `alignStepM` on either side of the end along x and z; the end turns about its own joint.
    */
   align?: number;
   /** Half the spacing of the heights the normal is taken from, metres. Default 0.1. */
-  alignStep?: number;
+  alignStepM?: number;
   /** Largest tilt given to an end, radians (a step or an edge under it reads as a wall). Default 0.6. */
-  maxAlign?: number;
+  maxAlignRad?: number;
 }
 
 const TARGET = new Float64Array(3);
@@ -186,8 +186,8 @@ export function fitToGround(skeleton: Skeleton, pose: Pose, root: ArrayLike<numb
   const w = o.weight ?? 1;
   if (w <= 0 || n === 0) return;
   const align = (o.align ?? 0) * w;
-  const step = o.alignStep ?? 0.1;
-  const maxAlign = o.maxAlign ?? 0.6;
+  const step = o.alignStepM ?? 0.1;
+  const maxAlignRad = o.maxAlignRad ?? 0.6;
   let deepest = 0;
   for (let i = 0; i < n; i++) {
     const u = chains[i]!.end * 12;
@@ -216,12 +216,12 @@ export function fitToGround(skeleton: Skeleton, pose: Pose, root: ArrayLike<numb
       pole = POLE;
     }
     reachTwoBone(skeleton, pose, root, world, chains[i]!, TARGET, w, pole);
-    if (align > 0) alignEnd(skeleton, pose, root, world, chains[i]!.end, o.heightAt, step, maxAlign, align);
+    if (align > 0) alignEnd(skeleton, pose, root, world, chains[i]!.end, o.heightAt, step, maxAlignRad, align);
   }
 }
 
-/** Turns the solved bone `end` about its joint by the ground's tilt under it, `weight` of it, at most `maxAngle`. */
-function alignEnd(skeleton: Skeleton, pose: Pose, root: ArrayLike<number>, world: Float32Array | Float64Array, end: number, heightAt: (x: number, z: number) => number, e: number, maxAngle: number, weight: number): void {
+/** Turns the solved bone `end` about its joint by the ground's tilt under it, `weight` of it, at most `maxAngleRad`. */
+function alignEnd(skeleton: Skeleton, pose: Pose, root: ArrayLike<number>, world: Float32Array | Float64Array, end: number, heightAt: (x: number, z: number) => number, e: number, maxAngleRad: number, weight: number): void {
   const u = end * 12;
   const x = world[u + 9]!, z = world[u + 11]!;
   const gx = (heightAt(x + e, z) - heightAt(x - e, z)) / (2 * e);
@@ -229,7 +229,7 @@ function alignEnd(skeleton: Skeleton, pose: Pose, root: ArrayLike<number>, world
   const s = Math.hypot(gx, gz);
   if (!(s > 1e-9)) return;
   // The normal is (−gx, 1, −gz); +y turns onto it about up × normal, by the slope's angle.
-  rotateLocal(pose.rot, end * 4, world, u, -gz / s, 0, gx / s, Math.min(maxAngle, Math.atan(s)) * weight);
+  rotateLocal(pose.rot, end * 4, world, u, -gz / s, 0, gx / s, Math.min(maxAngleRad, Math.atan(s)) * weight);
   solvePoseBelow(skeleton, pose, root, world, end);
 }
 

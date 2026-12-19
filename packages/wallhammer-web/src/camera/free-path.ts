@@ -359,7 +359,7 @@ function wrapDeg(d: number): number {
 
 /**
  * Writes a pose into a free rig: the position (the velocity is dropped and the rig's clearance applied, so keep
- * `minClearance` low for a path that goes close to the surface), the view direction, the roll and the field of view.
+ * `minClearanceM` low for a path that goes close to the surface), the view direction, the roll and the field of view.
  * The rig's own up source should agree with the path's up.
  */
 export function writeFreePose(rig: FreeRig, pose: FreePose): void {
@@ -371,6 +371,6 @@ export function writeFreePose(rig: FreeRig, pose: FreePose): void {
   rig.keepClear();
   const q = rig.position;
   rig.lookAt([q[0] + pose.forward[0], q[1] + pose.forward[1], q[2] + pose.forward[2]]);
-  rig.roll = pose.rollDeg * DEG;
+  rig.rollRad = pose.rollDeg * DEG;
   rig.setup.fovYDeg = pose.fovYDeg;
 }

@@ -22,7 +22,7 @@ function course(): Course {
 function standAt(x: number, z: number, yaw = 0): Walker {
   const c = course();
   const w = new Walker(c.world);
-  w.teleport(x, c.world.groundAt(x, z, 1e3, 0), z, yaw);
+  w.setDown(x, z, yaw);
   return w;
 }
 
@@ -216,7 +216,7 @@ const jumpPose: Scenario = {
         if (Number.isNaN(yawAir)) yawAir = w.yaw;
         yawMoved = Math.max(yawMoved, Math.abs(w.yaw - yawAir));
         if (!same()) swung++;
-        const u = w.velocity[1]! / w.setup.jumpSpeed;
+        const u = w.velocity[1]! / w.setup.jumpSpeedMps;
         if (u > 0.2 && u < 0.5) tuck = Math.min(tuck, lowest(a));
         if (u < -0.85) reach = Math.max(reach, lowest(a));
       } else if (wasAir && landedAt < 0) {

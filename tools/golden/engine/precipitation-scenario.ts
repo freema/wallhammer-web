@@ -41,8 +41,8 @@ export function precipitationScript(): unknown[] {
         const v = precipitationVelocity(fall, down, 0.6, 0.8, wind);
         const along = v[0] * down[0] + v[1] * down[1] + v[2] * down[2];
         const across = Math.hypot(v[0] - down[0] * along, v[1] - down[1] * along, v[2] - down[2] * along);
-        if (Math.abs(along - fall.fallMs) > 1e-9) throw new Error('precipitation: the fall along down is not the kind\'s speed');
-        if (across > fall.maxDriftMs + 1e-9) throw new Error('precipitation: the drift is past its limit');
+        if (Math.abs(along - fall.fallMps) > 1e-9) throw new Error('precipitation: the fall along down is not the kind\'s speed');
+        if (across > fall.maxDriftMps + 1e-9) throw new Error('precipitation: the drift is past its limit');
         out.push(...v.map(micro));
       }
     }

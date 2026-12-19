@@ -24,22 +24,25 @@ import type { DepthMode, Vec3 } from 'wallhammer-web/base';
 import { FreeRig } from 'wallhammer-web/camera';
 import { atmosphereFor, sphereSunDirection } from 'wallhammer-web/env';
 import type { Material } from 'wallhammer-web/render';
-import { bindFreeInput, workersAvailable } from 'wallhammer-web/platform';
+import { bindFreeInput, bindKeys, pageParams, workersAvailable } from 'wallhammer-web/platform';
 import { DEFAULT_STREAMING, GeneratorCellProvider, streamingProjectionScale } from 'wallhammer-web/world';
 import type { CellProvider, StreamingConfig } from 'wallhammer-web/world';
 import { StreamedWorld, WorkerCellProvider, createEngine, viewerTickets } from 'wallhammer-web/runtime';
+import { exposeScriptApi } from 'wallhammer-web/tools';
+import type { ScriptView } from 'wallhammer-web/tools';
 import { pillarMesh, treeMesh } from './shapes.ts';
 import { SPHERE_COVER_TERRAIN_MATERIAL, SPHERE_FADING_PROP_MATERIAL, SPHERE_PROP_MATERIAL, SPHERE_TERRAIN_MATERIAL } from './sphere-shaders.ts';
 import { COVER_LEVEL, HORIZON_RADIUS_M, LEAF_LEVEL, MIN_SPLIT_EDGES, RADIUS_M, ROOT_LEVEL, SELECTION, SHAPE, generateSphereCell, surfaceHeight } from './sphere-world.ts';
 
-const q = new URLSearchParams(location.hash.slice(1));
-const num = (k: string, d: number): number => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
+// The parameters of the URL hash, read once at the start (`q.text(name)`: the raw text or null, `q.given(name)`).
+const q = pageParams({});
+const num = (k: string, d: number): number => (q.given(k) && Number.isFinite(Number(q.text(k))) ? Number(q.text(k)) : d);
 const seed = Math.round(num('seed', 7));
 const DEG = Math.PI / 180;
 const FOV_DEG = 50;
 /** The two options of this page that are off unless asked for. */
-const atmOn = q.get('atm') === '1';
-const coverOn = q.get('cover') === '1';
+const atmOn = q.text('atm') === '1';
+const coverOn = q.text('cover') === '1';
 /** Thickness of the shell of air. The highest ground is about 5.5 km. */
 const airHeightM = Math.max(1000, num('air', 30_000));
 /** Day of the year the sun is computed for. */
@@ -69,30 +72,28 @@ function latLon(p: readonly [number, number, number]): [number, number] {
 // --- Engine ----------------------------------------------------------------------------------------------------------
 // The camera takes up from the shape and keeps itself above the surface; its speed follows its height.
 const rig = new FreeRig(
-  { fovYDeg: FOV_DEG, minClearance: 2, minSpeed: 5, maxSpeed: 40_000 },
-  { shape: SHAPE, heightAbove },
-  { position: place(num('lat', 35), num('lon', 20), num('alt', 180_000)), yawDeg: num('yaw', 0), pitchDeg: num('pitch', 89) },
+  { fovYDeg: FOV_DEG, minClearanceM: 2, minSpeedMps: 5, maxSpeedMps: 40_000 },
+  { shape: SHAPE, heightAbove, state: { position: place(num('lat', 35), num('lon', 20), num('alt', 180_000)), yawDeg: num('yaw', 0), pitchDeg: num('pitch', 89) } },
 );
-const depth: DepthMode = q.get('depth') === 'logarithmic' ? 'logarithmic' : 'reversed';
+const depth: DepthMode = q.text('depth') === 'logarithmic' ? 'logarithmic' : 'reversed';
 const engine = createEngine({
   canvas: document.querySelector<HTMLCanvasElement>('#view')!,
   view: rig,
   palette: definePalette({ sky: '#05070c' }),
   background: [0.02, 0.027, 0.047],
   // `radialUp`: up points away from the sphere's centre in every shader that asks for it.
-  renderer: { shadowSoftnessM: 1.2, shadowDistanceM: 4000, shadowMapSize: 4096, depth, radialUp: SHAPE.radial },
+  renderer: { shadows: { softnessM: 1.2, distanceM: 4000, mapSizePx: 4096 }, depth, radialUp: SHAPE.radial },
   // The light is one direction for the whole sphere; at hour 13 it stands high over the +y side.
-  environment: { mode: 'day', site: { latitudeDeg: 40, longitudeDeg: 0, dayOfYear: DAY_OF_YEAR, utcOffsetHours: 0 }, hour: num('hour', 13), hoursPerSecond: 0.5, weather: {}, wind: { fromDeg: 240, speedMs: 6 }, clouds: { sizeM: 2400 } },
+  environment: { mode: 'day', site: { latitudeDeg: 40, longitudeDeg: 0, dayOfYear: DAY_OF_YEAR, utcOffsetHours: 0 }, hour: num('hour', 13), hoursPerSecond: 0.5, weather: {}, wind: { fromDeg: 240, speedMps: 6 }, clouds: { sizeM: 2400 } },
   // The default air of the engine fitted to this small sphere; the ground sphere is the `radialUp` one.
   ...(atmOn ? { atmosphere: atmosphereFor(RADIUS_M, airHeightM) } : {}),
 });
 const { renderer, env } = engine;
-env.day.pause();
 // With radial up the fog layer is given as heights above the base sphere.
 env.fogLayer = { bottomY: 0, topY: 1500 };
 
 // --- Streaming -------------------------------------------------------------------------------------------------------
-const src = q.get('src') ?? (workersAvailable() ? 'workers' : 'main');
+const src = q.text('src') ?? (workersAvailable() ? 'workers' : 'main');
 const onMain = src === 'main' || !workersAvailable();
 // With the cover the cells come from the same generator with its third argument set (another vertex layout).
 const provider: CellProvider = coverOn
@@ -118,7 +119,7 @@ const config: StreamingConfig = {
 const [terrain, prop] = [coverOn ? SPHERE_COVER_TERRAIN_MATERIAL : SPHERE_TERRAIN_MATERIAL, SPHERE_PROP_MATERIAL].map((m) => renderer.material(m)) as [Material, Material];
 // The trees are what the cover stands for: with it they get the material that lets them leave one by one.
 const fading: Material | null = coverOn ? renderer.material(SPHERE_FADING_PROP_MATERIAL) : null;
-const horizonOn = q.get('horizon') !== '0';
+const horizonOn = q.text('horizon') !== '0';
 const world = new StreamedWorld({
   renderer,
   config,
@@ -132,8 +133,8 @@ const world = new StreamedWorld({
     // With the cover the fade alone decides where a tree ends: no cut by distance. Where level 10 reaches beyond
     // 2.6 km (a small tolerance `px`, a tall canvas) that cut would come first and remove the trees at once, before
     // the cover is in.
-    tree: { material: fading ? 'fading' : 'prop', lods: [{ mesh: treeMesh(true), maxDistance: 700 }, { mesh: treeMesh(false), maxDistance: fading ? Infinity : 2600 }] },
-    pillar: { material: 'prop', lods: [{ mesh: pillarMesh(true), maxDistance: 3500 }, { mesh: pillarMesh(false), maxDistance: 20000 }] },
+    tree: { material: fading ? 'fading' : 'prop', lods: [{ mesh: treeMesh(true), maxDistanceM: 700 }, { mesh: treeMesh(false), maxDistanceM: fading ? Infinity : 2600 }] },
+    pillar: { material: 'prop', lods: [{ mesh: pillarMesh(true), maxDistanceM: 3500 }, { mesh: pillarMesh(false), maxDistanceM: 20000 }] },
   },
   uploadMsPerFrame: 4,
   blockingMsPerFrame: 8,
@@ -150,22 +151,25 @@ let scripted = false;
 /** Pixels one radian covers, never less than what splits a cell at `MIN_SPLIT_EDGES` edges (the blend needs the room). */
 function ticketPixels(): number {
   const se = config.screenError!;
-  return streamingProjectionScale(engine.canvas.clientHeight || engine.canvas.height, FOV_DEG * DEG, MIN_SPLIT_EDGES, se.maxErrorPx, se.errorPerEdge);
+  return streamingProjectionScale({ viewportHeightPx: engine.canvas.clientHeight || engine.canvas.height, fovYRad: FOV_DEG * DEG, minSplitEdges: MIN_SPLIT_EDGES, maxErrorPx: se.maxErrorPx, errorPerEdge: se.errorPerEdge });
 }
 // Before the streaming step: move, then hand the camera to the world. The rig's position is in world metres and its
 // `origin` follows the render origin.
-renderer.beforeFrame.unshift(() => {
-  if (!scripted) input.step();
-  const p = rig.position;
-  const eye: [number, number, number] = [p[0], p[1], p[2]];
-  // With the atmosphere the sun stands where the hour puts it over the turning sphere, and what follows its height
-  // (light colours, exposure, the direction shadows are cast in) is computed for the place under the camera.
-  if (atmOn) env.observer = { up: SHAPE.directionOf(eye), sunDir: sphereSunDirection(DAY_OF_YEAR, env.day.time) };
-  world.setFocus(eye);
-  rig.origin = [world.origin[0], world.origin[1], world.origin[2]];
-  world.setEye(eye);
-  world.setTickets(viewerTickets({ eye, altitude: rig.clearance, forward: rig.axes().forward, velocity: rig.velocity, pixelsPerRadian: ticketPixels() }));
-});
+renderer.onBeforeFrame(
+  () => {
+    if (!scripted) input.step();
+    const p = rig.position;
+    const eye: [number, number, number] = [p[0], p[1], p[2]];
+    // With the atmosphere the sun stands where the hour puts it over the turning sphere, and what follows its height
+    // (light colours, exposure, the direction shadows are cast in) is computed for the place under the camera.
+    if (atmOn) env.observer = { up: SHAPE.directionOf(eye), sunDir: sphereSunDirection(DAY_OF_YEAR, env.day.time) };
+    world.setFocus(eye);
+    rig.origin = [world.origin[0], world.origin[1], world.origin[2]];
+    world.setEye(eye);
+    world.setTickets(viewerTickets({ eye, altitude: rig.clearance, forward: rig.axes().forward, velocity: rig.velocity, pixelsPerRadian: ticketPixels() }));
+  },
+  { early: true },
+);
 
 /** Jumps to `alt` metres above the surface under the camera, looking `pitchDeg` below the horizon. */
 function jump(alt: number, pitchDeg: number): void {
@@ -183,10 +187,7 @@ const KEYS: Record<string, () => void> = {
   KeyL: () => ((showLevels = !showLevels), applyLevels()),
   KeyH: () => overlay.classList.toggle('hidden'),
 };
-window.addEventListener('keydown', (e) => {
-  const k = KEYS[e.code];
-  if (k && !e.repeat) (k(), engine.invalidate());
-});
+bindKeys(window, KEYS, { afterKey: () => engine.invalidate() });
 
 const fmt = (v: number, d = 0): string => v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 const mb = (b: number): string => `${(b / 1048576).toFixed(1)} MB`;
@@ -210,7 +211,7 @@ setInterval(() => {
   if (!overlay.classList.contains('hidden')) overlay.textContent = overlayText();
   const [lat, lon] = latLon(rig.position);
   const v = rig.state();
-  const h = `seed=${seed}&lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}&alt=${rig.clearance.toFixed(1)}&yaw=${v.yawDeg.toFixed(1)}&pitch=${v.pitchDeg.toFixed(1)}&hour=${env.day.time.toFixed(2)}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${q.has('depth') ? `&depth=${depth}` : ''}${horizonOn ? '' : '&horizon=0'}${q.has('px') ? `&px=${q.get('px')}` : ''}${q.has('cells') ? `&cells=${q.get('cells')}` : ''}${atmOn ? '&atm=1' : ''}${q.has('air') ? `&air=${q.get('air')}` : ''}${coverOn ? '&cover=1' : ''}`;
+  const h = `seed=${seed}&lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}&alt=${rig.clearance.toFixed(1)}&yaw=${v.yawDeg.toFixed(1)}&pitch=${v.pitchDeg.toFixed(1)}&hour=${env.day.time.toFixed(2)}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${q.given('depth') ? `&depth=${depth}` : ''}${horizonOn ? '' : '&horizon=0'}${q.given('px') ? `&px=${q.text('px')}` : ''}${q.given('cells') ? `&cells=${q.text('cells')}` : ''}${atmOn ? '&atm=1' : ''}${q.given('air') ? `&air=${q.text('air')}` : ''}${coverOn ? '&cover=1' : ''}`;
   if (h !== lastHash && !scripted) {
     lastHash = h;
     history.replaceState(null, '', `#${h}`);
@@ -218,7 +219,8 @@ setInterval(() => {
 }, 250);
 
 // --- Script interface (tools/shot/shot.mjs) --------------------------------------------------------------------------
-interface ViewSpec {
+/** A view of the page's own as `__wh.setView` takes it: a place on the sphere and the free rig's angles. */
+interface ViewSpec extends ScriptView {
   name?: string;
   lat?: number;
   lon?: number;
@@ -230,50 +232,46 @@ interface ViewSpec {
   levels?: boolean;
   overlay?: boolean;
 }
-const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
-/** Renders frames until the streaming has settled (every wanted cell drawn, nothing in flight). */
-async function settle(limit = 6000): Promise<boolean> {
-  for (let i = 0; i < limit; i++) {
-    engine.renderNow();
-    if (world.settled && !world.busy) {
-      engine.renderNow();
-      return true;
-    }
-    await tick();
-  }
-  return false;
+/**
+ * Renders frames until the streaming has settled (every wanted cell drawn, nothing in flight), as the engine's `settle`: no program still compiling, one more frame after that (it draws
+ * the last uploads and makes the programs they need), and no longer than `timeoutMs` (false then).
+ */
+const settle = (timeoutMs = 120_000): Promise<boolean> => engine.settle({ until: () => world.settled && !world.busy, timeoutMs });
+/** Puts the camera where a view says (the page's `setView`). */
+function applyView(v: ViewSpec): void {
+  scripted = true;
+  const [lat, lon] = latLon(rig.position);
+  rig.setState({ position: place(v.lat ?? lat, v.lon ?? lon, v.height ?? rig.clearance), ...(v.yawDeg !== undefined ? { yawDeg: v.yawDeg } : {}), ...(v.pitchDeg !== undefined ? { pitchDeg: v.pitchDeg } : {}) });
+  if (v.hour !== undefined) engine.setTimeOfDay(v.hour);
+  showLevels = v.levels ?? false;
+  applyLevels();
+  overlay.classList.toggle('hidden', !v.overlay);
 }
-(window as unknown as { __wh: unknown }).__wh = {
-  kind: 'free',
-  ready: new Promise<void>((resolve) => requestAnimationFrame(() => (engine.renderNow(), resolve()))),
-  presets: (): ViewSpec[] => [
+// `window.__wh` (the engine's `exposeScriptApi`), made last so its members follow the finished setup. A view is a
+// place on the sphere (lat, lon, height above the surface); `settled` is the page's, so the overlay shows its numbers.
+exposeScriptApi(engine, {
+  presets: [
     { name: 'sphere-far', lat: 35, lon: 20, height: 180_000, yawDeg: 0, pitchDeg: 89 },
     { name: 'sphere-limb', lat: 35, lon: 20, height: 20_000, yawDeg: 40, pitchDeg: 12 },
     { name: 'sphere-surface', lat: 35, lon: 20, height: 3, yawDeg: 40, pitchDeg: 4 },
     { name: 'sphere-edge', lat: 0, lon: 45, height: 400, yawDeg: 0, pitchDeg: 20, levels: true },
     { name: 'sphere-south', lat: -88, lon: 0, height: 30, yawDeg: 120, pitchDeg: 8 },
   ],
-  setView: (v: ViewSpec): void => {
-    scripted = true;
-    const [lat, lon] = latLon(rig.position);
-    rig.setState({ position: place(v.lat ?? lat, v.lon ?? lon, v.height ?? rig.clearance), ...(v.yawDeg !== undefined ? { yawDeg: v.yawDeg } : {}), ...(v.pitchDeg !== undefined ? { pitchDeg: v.pitchDeg } : {}) });
-    if (v.hour !== undefined) (env.day.pause(), env.day.set(v.hour));
-    showLevels = v.levels ?? false;
-    applyLevels();
-    overlay.classList.toggle('hidden', !v.overlay);
-    engine.renderNow();
+  applyView: (v) => (applyView(v as ViewSpec), true),
+  viewFields: () => ({ height: rig.clearance }),
+  settled: () => world.settled && !world.busy,
+  stats: () => ({ seed, streaming: world.stats(), provider: provider.name }),
+  commands: {
+    settled: {
+      run: async (timeoutMs?: number): Promise<boolean> => {
+        const ok = await settle(timeoutMs);
+        overlay.textContent = overlayText();
+        return ok;
+      },
+      description: 'Renders until every wanted cell of the view is drawn, nothing is in flight and no program is compiling; resolves true when settled, false after timeoutMs.',
+      args: 'timeoutMs = 120000',
+    },
+    overlay: { run: overlayText, description: 'The text of the overlay (its numbers change from run to run).' },
   },
-  getView: () => ({ ...rig.state(), height: rig.clearance }),
-  settled: async (): Promise<boolean> => {
-    const ok = await settle();
-    overlay.textContent = overlayText();
-    return ok;
-  },
-  isSettled: (): boolean => world.settled && !world.busy,
-  setTimeOfDay: (h: number) => (env.day.pause(), env.day.set(h), engine.renderNow()),
-  setTime: (s: number) => (env.time.pause(), env.time.set(s), engine.renderNow()),
-  setTick: (): void => {},
-  stats: () => ({ ...renderer.lastStats, renderer: engine.device.name, seed, streaming: world.stats(), provider: provider.name }),
-  overlay: overlayText,
-};
+});
 engine.start();

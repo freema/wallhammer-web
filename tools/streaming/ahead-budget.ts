@@ -126,7 +126,7 @@ export async function aheadShared() {
   const options = {
     renderer, provider, materials: { rock: {} as Material }, now: () => 0,
     config: { ...FLAT_CONFIG, rootRange: 0.3, leafLevel: 1, splitLevel: 0.1, prefetch: 0.15, hysteresis: 0 },
-    archetypes: { pillar: { material: 'rock', lods: [{ mesh: tile, maxDistance: Infinity }] } },
+    archetypes: { pillar: { material: 'rock', lods: [{ mesh: tile, maxDistanceM: Infinity }] } },
     uploadAhead: true,
   };
   for (const bad of [-1, NaN, Infinity]) assert.throws(() => new StreamedWorld({ ...options, uploadAheadBudgetBytes: bad }), RangeError);

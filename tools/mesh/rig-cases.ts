@@ -28,7 +28,7 @@ const flyer = (parts: RigPart[], orient?: 'frame'): RigDesc => ({ name: 'flyer',
 function kinds(desc: RigDesc): number[] {
   const out: number[] = [];
   for (const p of desc.parts) {
-    const v = rigMesh({ ...desc, parts: [p] }).vertices;
+    const v = rigMesh({ ...desc, parts: [p] }).vertices as Float32Array;
     out.push(v[9]!);
   }
   return out;
@@ -41,7 +41,7 @@ export const RIG_CASES: [string, () => Result][] = [
     const prop: RigPart = { shape: { kind: 'roller', radius: 0.2, width: 0.05, sides: 6 }, at: [0, 1, 0.6], motion: 'spin', rate: 3 };
     const desc = flyer([wing(1, 2), wing(-1, 2), tail, prop]);
     const rates = rigClockRates(desc);
-    const v = rigMesh(desc).vertices;
+    const v = rigMesh(desc).vertices as Float32Array;
     const seen = new Set<number>();
     for (let i = 0; i < v.length; i += RIG_VERTEX_FLOATS) seen.add(v[i + 9]!);
     const want = [0, RIG_SWING_KIND.z + RIG_CLOCK_STEP, RIG_MOTION.bend + 0 + 2 * RIG_CLOCK_STEP, RIG_MOTION.spin + 3 * RIG_CLOCK_STEP];
@@ -54,8 +54,8 @@ export const RIG_CASES: [string, () => Result][] = [
     delete (arm as { axis?: string }).axis;
     const plain = flyer([arm]);
     const explicit = flyer([wing(1, undefined, 'x')]);
-    const a = rigMesh(plain).vertices;
-    const b = rigMesh(explicit).vertices;
+    const a = rigMesh(plain).vertices as Float32Array;
+    const b = rigMesh(explicit).vertices as Float32Array;
     let same = a.length === b.length;
     for (let i = 0; same && i < a.length; i++) if (a[i] !== b[i]) same = false;
     const k = kinds(plain);

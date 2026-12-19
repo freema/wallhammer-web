@@ -6,7 +6,9 @@
 // would plug in is marked "UP:" below: the vertical span of a solid, the height of the base and the vertical
 // distance in `clearance` would be measured along a local up instead of along y.
 
-import { detSinCos } from '../base/trig.ts';
+import type { Vec3 } from '../base/math.ts';
+import type { Vec3Out } from '../base/mat34.ts';
+import { detSinCos, detSinCosTurns } from '../base/trig.ts';
 import { pointInRings, ringSignedArea } from '../gen-core/geometry.ts';
 import type { Ring } from '../gen-core/geometry.ts';
 import { marchSurface, rayPrism } from './pick.ts';
@@ -33,7 +35,7 @@ export interface CollisionWorldOptions {
   baseExtent?: readonly [number, number, number, number];
   /**
    * Surface tag of the base surface at a point: a small integer the game gives meaning to (what the ground is made of,
-   * how it marks or dusts), reported by `groundTagAt` and in ray hits on the base. Default: −1 everywhere.
+   * how it marks or dusts), reported by `groundTagBelow` and in ray hits on the base. Default: −1 everywhere.
    */
   baseTagAt?(x: number, z: number): number;
 }
@@ -45,6 +47,21 @@ export interface SolidOptions {
   blocksSight?: boolean;
   /** Caller's number, returned in hits. */
   tag?: number;
+}
+
+/** An upright box turned about +y (`CollisionWorld.addBox`, `setBox`). */
+export interface BoxShape {
+  /** Centre of the box in x and z, metres. */
+  x: number;
+  z: number;
+  /** Half the extent along the box's own x and z axes, metres; positive. */
+  halfX: number;
+  halfZ: number;
+  /** Turn about +y, radians, as a view's yaw turns: the local +x axis points to (cos yaw, −sin yaw) in x, z. Default 0. */
+  yawRad?: number;
+  /** Bottom and top of the box, metres (world y). */
+  minY: number;
+  maxY: number;
 }
 
 /**
@@ -60,15 +77,27 @@ export interface SlideResult { x: number; z: number; hit: boolean; nx: number; n
 /** The body `CollisionWorld.standSpot` and `firstStandSpot` fit: an upright cylinder and its limits. */
 export interface StandSpotOptions {
   /** Radius of the body's cylinder, m. */
-  radius: number;
+  radiusM: number;
   /** Height of the cylinder from its feet, m. */
-  height: number;
+  heightM: number;
   /** The step the body climbs: solids lower than this over the feet do not block the way. */
-  maxStepUp: number;
-  /** Most the ground at the spot may lie above or below the given level, m. Default `maxStepUp`. */
-  maxRise?: number;
+  maxStepUpM: number;
+  /** Most the ground at the spot may lie above or below the given level, m. Default `maxStepUpM`. */
+  maxRiseM?: number;
   /** Farthest the cylinder may end from the spot after sliding there, m. Default 0.02. */
-  tolerance?: number;
+  toleranceM?: number;
+}
+
+/** Where `CollisionWorld.nearestStandSpot` searches, and what counts as standing there. */
+export interface NearestStandSpotOptions {
+  /** The step the body climbs: solids lower than this over the ground do not block it. Default 0.35 (the walker's). */
+  maxStepUpM?: number;
+  /** Most the ground at a spot may lie above or below the given level, m. Default `maxStepUpM`. */
+  maxRiseM?: number;
+  /** Distance between two rings of candidates, and at most between two candidates of a ring, m. Default 0.5. */
+  ringM?: number;
+  /** Farthest a spot may lie from the given point, m. Default 12. */
+  reachM?: number;
 }
 
 export interface SolidInfo {
@@ -137,6 +166,8 @@ const START_PASSES = 32;
 const CONTACT_EPS = 1e-7;
 /** Overlap still accepted after the passes (rounding), metres. */
 const RESOLVE_TOLERANCE = 1e-5;
+/** Most rings `nearestStandSpot` searches (reach over ring spacing). */
+const MAX_STAND_RINGS = 1000;
 /** Half the spacing of the finite differences for the normal of the base surface, metres. */
 const BASE_NORMAL_EPS = 0.05;
 /** Longest ray parameter `raycast` searches. */
@@ -198,9 +229,11 @@ export class CollisionWorld {
   private pz = 0;
   private readonly normal = new Float64Array(3);
   private readonly rayScratch: RayHit = newRayHit();
-  /** The solid whose top the last `groundAt` returned, −1 the base. */
+  /** The solid whose top the last `groundBelow` returned, −1 the base. */
   private groundSolid = -1;
   private readonly standSlide: SlideResult = newSlideResult();
+  /** Sine and cosine of a candidate's turn on a ring (`nearestStandSpot`). */
+  private readonly ringTurn: [number, number] = [0, 0];
 
   constructor(options: CollisionWorldOptions) {
     this.heightAt = options.heightAt;
@@ -263,12 +296,10 @@ export class CollisionWorld {
     return id;
   }
 
-  /**
-   * Oriented box; a convenience over addPrism. `yawRad` turns it about +y the way a view's yaw does: the local +x
-   * axis points to (cos yaw, −sin yaw) in x, z.
-   */
-  addBox(x: number, z: number, halfX: number, halfZ: number, yawRad: number, minY: number, maxY: number, options?: SolidOptions): number {
-    const sc = detSinCos(yawRad);
+  /** Turned upright box (a prism of four corners): its shape and the solid's options in one object. Returns the solid's id. */
+  addBox(box: BoxShape & SolidOptions): number {
+    const { x, z, halfX, halfZ, minY, maxY } = box;
+    const sc = detSinCos(box.yawRad ?? 0);
     const s = sc[0];
     const c = sc[1];
     // Local corners (±halfX, ±halfZ), counter-clockwise in x, z.
@@ -276,7 +307,7 @@ export class CollisionWorld {
     const az = -halfX * s;
     const bx = halfZ * s;
     const bz = halfZ * c;
-    return this.addPrism([x - ax - bx, z - az - bz, x + ax - bx, z + az - bz, x + ax + bx, z + az + bz, x - ax + bx, z - az + bz], minY, maxY, options);
+    return this.addPrism([x - ax - bx, z - az - bz, x + ax - bx, z + az - bz, x + ax + bx, z + az + bz, x - ax + bx, z - az + bz], minY, maxY, box);
   }
 
   /** Removes a solid. Other ids stay valid; a removed or unknown id is ignored. */
@@ -298,10 +329,12 @@ export class CollisionWorld {
 
   /**
    * Moves and turns a box in place, keeping its id, tag and options: the solid must be a prism of four corners (one
-   * made by `addBox`). The arguments are those of `addBox`. For a solid that moves every step (the hull of a moving
-   * body as an obstacle for walkers); the grid lists are updated as by a removal and an addition, the id stays.
+   * made by `addBox`). The solid options of `box` are not read. For a solid that moves every step (the hull of a moving
+   * body as an obstacle for walkers; reuse one `box` object); the grid lists are updated as by a removal and an
+   * addition, the id stays.
    */
-  setBox(id: number, x: number, z: number, halfX: number, halfZ: number, yawRad: number, minY: number, maxY: number): void {
+  setBox(id: number, box: BoxShape): void {
+    const { x, z, halfX, halfZ, minY, maxY } = box;
     if (!(id >= 0 && id < this.kind.length) || this.kind[id] !== KIND_PRISM || this.rings[id]![0]!.length !== 8) {
       throw new Error('CollisionWorld.setBox: not a box (a prism of four corners)');
     }
@@ -315,7 +348,7 @@ export class CollisionWorld {
       if (at >= 0) list.splice(at, 1);
       if (list.length === 0) this.cells.delete(key);
     }
-    const sc = detSinCos(yawRad);
+    const sc = detSinCos(box.yawRad ?? 0);
     const s = sc[0];
     const c = sc[1];
     const ax = halfX * c;
@@ -514,10 +547,10 @@ export class CollisionWorld {
   }
 
   /**
-   * Highest surface (base or a standable top) that is not above `y + maxStepUp`. The base counts always, even above
-   * that limit. With `radius` a top counts when it reaches within `radius` of the point (a disc stands on an edge).
+   * Highest surface at (x, z) (base or a standable top) that is not above `y + maxStepUp`. The base counts always, even
+   * above that limit. With `radius` a top counts when it reaches within `radius` of the point (a disc stands on an edge).
    */
-  groundAt(x: number, z: number, y: number, maxStepUp: number, radius = 0): number {
+  groundBelow(x: number, y: number, z: number, maxStepUp: number, radius = 0): number {
     // UP: the base height and the tops would be measured along the local up.
     let best = this.heightAt(x, z);
     const limit = y + maxStepUp;
@@ -538,12 +571,20 @@ export class CollisionWorld {
   }
 
   /**
-   * Surface tag of the ground `groundAt` finds with the same arguments: the tag of the standable solid whose top it is,
-   * or the base surface's (`baseTagAt` of the options, −1 without it). For a ground contact (a foot put down, a wheel
-   * rolling) the game reads what the ground is made of here.
+   * Highest surface at (x, z) whatever its height: the base or the highest standable top (with `radius` as for
+   * `groundBelow`). Where a body is set down from above (`Walker.setDown`), or the top of a column is wanted.
    */
-  groundTagAt(x: number, z: number, y: number, maxStepUp: number, radius = 0): number {
-    this.groundAt(x, z, y, maxStepUp, radius);
+  topAt(x: number, z: number, radius = 0): number {
+    return this.groundBelow(x, Infinity, z, 0, radius);
+  }
+
+  /**
+   * Surface tag of the ground `groundBelow` finds with the same arguments: the tag of the standable solid whose top it
+   * is, or the base surface's (`baseTagAt` of the options, −1 without it). For a ground contact (a foot put down, a
+   * wheel rolling) the game reads what the ground is made of here.
+   */
+  groundTagBelow(x: number, y: number, z: number, maxStepUp: number, radius = 0): number {
+    this.groundBelow(x, y, z, maxStepUp, radius);
     const id = this.groundSolid;
     return id >= 0 ? this.tagOf[id]! : this.baseTag ? this.baseTag(x, z) : -1;
   }
@@ -554,10 +595,10 @@ export class CollisionWorld {
   }
 
   /**
-   * Lowest underside at or above `y` at the point (for the head when jumping); Infinity when open. Every solid counts,
+   * Lowest underside at or above `y` at (x, z) (for the head when jumping); Infinity when open. Every solid counts,
    * whatever its options. With `radius` an underside counts when the solid reaches within `radius` of the point.
    */
-  ceilingAt(x: number, z: number, y: number, radius = 0): number {
+  ceilingAbove(x: number, y: number, z: number, radius = 0): number {
     let best = Infinity;
     const n = this.gather(x - radius, z - radius, x + radius, z + radius);
     for (let k = 0; k < n; k++) {
@@ -570,19 +611,19 @@ export class CollisionWorld {
   }
 
   /**
-   * Whether a standing body fits at the spot (tx, tz): its cylinder (`radius`, from `y + maxStepUp` to `y + height`)
-   * moved there from (sx, sz) is not stopped by a solid and ends within `tolerance` of the spot, and the ground there
-   * lies within `maxRise` of `y`. Returns that ground's height, or NaN when the body does not fit. A start inside a
+   * Whether a standing body fits at the spot (tx, tz): its cylinder (`radiusM`, from `y + maxStepUpM` to `y + heightM`)
+   * moved there from (sx, sz) is not stopped by a solid and ends within `toleranceM` of the spot, and the ground there
+   * lies within `maxRiseM` of `y`. Returns that ground's height, or NaN when the body does not fit. A start inside a
    * solid is pushed out first, so start just outside the body it leaves (a wall beyond then shows). `y` is the level
    * the body stands at now (or the ground of what it leaves). Nothing allocates.
    */
   standSpot(sx: number, sz: number, tx: number, tz: number, y: number, o: StandSpotOptions): number {
-    const out = this.slide(sx, sz, o.radius, y + o.maxStepUp, y + o.height, tx - sx, tz - sz, this.standSlide);
+    const out = this.slide(sx, sz, o.radiusM, y + o.maxStepUpM, y + o.heightM, tx - sx, tz - sz, this.standSlide);
     const ex = out.x - tx, ez = out.z - tz;
-    const tol = o.tolerance ?? 0.02;
+    const tol = o.toleranceM ?? 0.02;
     if (out.hit || ex * ex + ez * ez > tol * tol) return NaN;
-    const rise = o.maxRise ?? o.maxStepUp;
-    const g = this.groundAt(tx, tz, y, rise);
+    const rise = o.maxRiseM ?? o.maxStepUpM;
+    const g = this.groundBelow(tx, y, tz, rise);
     const d = g - y;
     return d <= rise && d >= -rise ? g : NaN;
   }
@@ -606,6 +647,51 @@ export class CollisionWorld {
       return i;
     }
     return -1;
+  }
+
+  /**
+   * The nearest place round (x, z) where an upright body of `radius` and `height` fits and stands: the ground there,
+   * `groundBelow(x', y, z', maxRiseM)`, lies within `maxRiseM` of `y`, and the body's cylinder from `maxStepUpM` to `height`
+   * over that ground overlaps no solid (touching does not count). Searched in rings `ringM` apart out to `reachM`: the
+   * point itself, then every ring from the nearest out, each at evenly spaced turns (no farther apart than `ringM`)
+   * starting along +x toward +z; the first that fits is the answer, so equally near places are chosen in that fixed
+   * order. Writes the place and its ground (x, y, z) into `out` (or a new array) and returns it; null when nothing fits
+   * within the reach. Whether the place can be walked to from (x, z) is not asked (for that, `standSpot`). Typical use:
+   * after a teleport, or where a body that `slide` could not push out of a tight corner is put. Nothing allocates with
+   * `out`.
+   */
+  nearestStandSpot<O extends Vec3Out = Vec3>(x: number, y: number, z: number, radius: number, height: number, options: NearestStandSpotOptions = {}, out?: O): O | null {
+    const stepUp = options.maxStepUpM ?? 0.35;
+    const rise = options.maxRiseM ?? stepUp;
+    const ringM = options.ringM ?? 0.5;
+    const reachM = options.reachM ?? 12;
+    if (!(ringM > 0) || !(reachM >= 0)) throw new Error('nearestStandSpot: ringM must be positive and reachM not negative');
+    const rings = Math.floor(reachM / ringM + 1e-9);
+    if (rings > MAX_STAND_RINGS) throw new Error(`nearestStandSpot: ${rings} rings (reachM / ringM) is over ${MAX_STAND_RINGS}`);
+    const sc = this.ringTurn;
+    for (let k = 0; k <= rings; k++) {
+      const r = k * ringM;
+      // Candidates no farther apart along the ring than the rings are apart.
+      const n = k === 0 ? 1 : Math.ceil(2 * Math.PI * k);
+      for (let j = 0; j < n; j++) {
+        let px = x;
+        let pz = z;
+        if (k > 0) {
+          detSinCosTurns(j / n, sc);
+          px = x + r * sc[1];
+          pz = z + r * sc[0];
+        }
+        const g = this.groundBelow(px, y, pz, rise);
+        if (g - y > rise || y - g > rise) continue;
+        if (this.slide(px, pz, radius, g + stepUp, g + height, 0, 0, this.standSlide).hit) continue;
+        const o = out ?? ([0, 0, 0] as unknown as O);
+        o[0] = px;
+        o[1] = g;
+        o[2] = pz;
+        return o;
+      }
+    }
+    return null;
   }
 
   /**
@@ -778,6 +864,14 @@ export class CollisionWorld {
       free = at;
       if (at >= limit) return limit;
     }
+  }
+
+  /**
+   * `clearance` with a sphere of `radiusM` as a camera boom's clearance: pass it to `FollowRig` (`{ clearance:
+   * world.boomClearance(0.25) }`). Make it once; it allocates nothing when called.
+   */
+  boomClearance(radiusM: number): (ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxDist: number) => number {
+    return (ox, oy, oz, dx, dy, dz, maxDist) => this.clearance(ox, oy, oz, dx, dy, dz, maxDist, radiusM);
   }
 
   // --- internals ------------------------------------------------------------------------------------------------------

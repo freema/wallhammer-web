@@ -1,171 +1,157 @@
 # Flying body
 
-`FlyingBody` (in `wallhammer-web/world`) is a body that crawls on the ground and flies through the air over the same
-`CollisionWorld` the walker uses. On the ground it moves along its heading at its own crawl and leaves the ground with
-a leap; in the air it is a glider whose height and speed are traded by forces only (lift, drag, gravity, the push of
-beats, a flare), banks into turns and touches down when it comes to the ground. A hull of spheres keeps it out of the
-ground and every solid, however thin. It runs in fixed steps, deterministically, without allocating, in plain Node.
-The same body with other numbers is a glider, a hang-glider, a flying animal, a paper plane or a drone that only
-glides; the movement example flies a large animal with the build of a ray on it (`examples/movement`, key `E` behind
-its left wing).
+`FlyingBody` (in `wallhammer-web/world`) crawls on the ground, leaps, and glides over a `CollisionWorld`: lift, drag, gravity, beats and a flare trade height and speed, and no speed is ever set. A hull of spheres collides with the ground and solids. It runs in fixed steps, also in plain Node. `examples/movement` flies one.
 
 ## Frames and units
 
-- `position` is the point under the middle of the body (on the ground while it is grounded). The body's frame has its
-  origin there, +x to the right, +y up and **−z forward**; yaw 0 faces −z, as for a view, the walker and `FollowRig`.
-- `pitch` turns the nose up (+), `bank` rolls the right side down (+, a right turn). Both are drawn: the body is a
-  point mass with a heading; the attitude turns the hull and the picture, not the physics.
+- `position` is the point under the middle of the body, the origin of its frame: +x right, +y up, **−z forward**. Yaw 0 faces −z.
+- `pitch` turns the nose up (+); `bank` rolls the right side down (+, a right turn).
+- The body is a point mass. The bank turns the lift; pitch and bank turn the hull. A contact changes the velocity, never the attitude.
 - Metres, seconds, radians. Gravity is along −y.
 
-## Setup and the frame loop
+## Create and fly
 
 <!-- check: wrap -->
 ```ts
 import { CollisionWorld, FlyingBody, newFlyingIntent } from 'wallhammer-web/world';
 import { mat34Identity } from 'wallhammer-web/base';
 
-const world = new CollisionWorld({ heightAt: (x, z) => 0.3 * Math.sin(x * 0.05) + 0.2 * Math.sin(z * 0.07) });
-world.addBox(0, -60, 8, 0.3, 0, 0, 12); // a wall across the way
-
-// Any field left out takes DEFAULT_FLYING_BODY's value (a reference set; a game passes its own body's numbers).
-const body = new FlyingBody(world, {
-  hull: [0, 0.6, 0, 0.45, -1.6, 0.8, 0, 0.35, 1.6, 0.8, 0, 0.35], // a trunk and two wings
-  groundHull: [0, 0.6, 0, 0.45], // folded on the ground
-  groundSpeed: 2.3,
-  trimSpeed: 11,
-  glideRatio: 9,
-  stallSpeed: 7.5,
-});
-body.teleport(0, world.groundAt(0, 0, 1e4, 0), 0, 0);
+const world = new CollisionWorld({ heightAt: () => 0 });
+const body = new FlyingBody(world, { hull: [0, 0.6, 0, 0.45, -1.6, 0.8, 0, 0.35, 1.6, 0.8, 0, 0.35], trimSpeedMps: 11 });
+body.setDown(0, 0, 0);
 
 const intent = newFlyingIntent();
-const m = mat34Identity();
-function frame(dt: number, keys: { up: boolean; down: boolean; left: boolean; right: boolean; space: boolean; shift: boolean }, leap: boolean): void {
-  const air = !body.grounded;
-  intent.forward = air ? 0 : (keys.up ? 1 : 0) - (keys.down ? 1 : 0); // the crawl
-  intent.pitch = air ? (keys.down ? 1 : 0) - (keys.up ? 1 : 0) : 0; // nose up and down
-  intent.turn = (keys.right ? 1 : 0) - (keys.left ? 1 : 0); // a turn on the ground, a bank in the air
-  intent.beat = keys.space ? 1 : 0; // beats push along the path and up
-  intent.brake = air && keys.shift ? 1 : 0; // a flare
-  intent.takeOff ||= leap && !air; // a leap off the ground, used once
-  body.advance(dt, intent); // fixed steps (60 Hz); the leftover carries over
-  intent.takeOff = false;
-  body.renderMatrix(m, body.alpha); // the drawn frame between the last two steps
+const pose = mat34Identity();
+function frame(dt: number, leap: boolean): void {
+  intent.forward = body.grounded ? 1 : 0;
+  intent.beat = body.grounded ? 0 : 1;
+  intent.takeOff = leap && body.grounded;
+  body.advance(dt, intent);
+  intent.takeOff = false; // the body never clears it
+  body.renderMatrix(pose);
 }
-frame(1 / 60, { up: true, down: false, left: false, right: false, space: false, shift: false }, false);
+frame(1 / 60, true);
 ```
 
-`renderPosition`, `renderYaw`, `renderPitch`, `renderBank` and `renderBeatPhase` give the drawn state one part at a
-time (a skeleton posed from the beat and the bank, say). `grounded`, `perched`, `speed`, `forwardSpeed`, `altitude`
-(above the ground under it), `liftCoefficient`, `load` (the lift in weights), `stalled`, `beatEffort`, `flare`,
-`takeOffs`, `touchDowns`, `touchDownSpeed`, `contacts` and `impactSpeed` are read after a step.
+Fields left out take `DEFAULT_FLYING_BODY`. The constructor throws unless `stepHz`, `trimSpeedMps` and `glideRatio` are positive and each hull is spheres of four numbers with a positive radius.
 
-## On the ground
+Intent fields: `forward` −1…1 (the crawl); `turn` −1…1, + right (the heading on the ground, the bank in the air); `pitch` −1…1, + nose up (lift coefficient from `minLift` to `maxLift`, 1 at 0); `beat` 0…1; `brake` 0…1 (a flare in the air, a stop on the ground); `takeOff` (a leap).
 
-The crawl speeds up and brakes along the heading (`groundSpeed`, `groundBackSpeed`, `groundAcceleration`,
-`groundDeceleration`), turns at `groundTurnSpeed`, follows the ground under the position (up steps to `maxStepUp`; a
-drop deeper than `maxStepDown` ends the ground) and is held back sideways by solids (the hull, or `groundHull` when the
-body folds itself to crawl). `takeOff` leaps: `leapSpeed` up and `leapForwardSpeed` forward, added to the crawl. A body
-that touches down keeps its speed along the heading and brakes it at `landingDeceleration`.
+| Member | Meaning |
+| --- | --- |
+| `advance(dt, intent, hooks?)`, `step(intent)` | The fixed steps due (returns their number; past `maxStepsPerAdvance` the rest is dropped), or exactly one. `hooks`: see [Wheeled body](wheeled.md#create-and-step). |
+| `setDown(x, z, yaw?)` | At rest on the highest ground at (x, z). |
+| `teleport(x, y, z, yaw?)` | At rest at a point; it snaps onto ground at most `maxStepUpM` below, else it is airborne. |
+| `renderMatrix(out, alpha?)`, `renderPosition`, `renderYaw`, `renderPitch`, `renderBank`, `renderBeatPhase` | The drawn state between the last two steps. |
 
-## In the air
+Read after a step: `grounded`, `perched`, `speed`, `forwardSpeed`, `altitude` (above the ground under it), `groundY`, `liftCoefficient`, `load` (lift in weights), `stalled`, `beatPhase` (cycles, 0–1), `beatEffort`, `flare`, `takeOffs`, `touchDowns`, `touchDownSpeed`, `contacts`, `impactSpeed`.
 
-A polar of one parameter, the lift coefficient `cl` (1 at trim):
+**`takeOff` is an edge.** The first step of an `advance` call uses it, even in the air; a call too short for a step keeps it (it is saved with the state). Clear the flag after every frame: a held flag asks again on every call.
 
-- lift = g · (V / `trimSpeed`)² · cl, along the path's up turned by the bank: a level glide at `trimSpeed` is held;
-- drag = g / `glideRatio` · (V / `trimSpeed`)² · (1 + cl²) / 2, so lift over drag is `glideRatio` at cl 1 (the best
-  glide) and a steeper or flatter attitude costs height;
-- the pitch input moves cl between `minLift` and `maxLift`; a bank asks extra lift to hold the turn level
-  (`turnLift`), the most is `maxLoad` weights; the horizontal share of the lift turns the path (r = V² / (g tan φ) in a
-  level turn) and the heading follows the path;
-- below `stallSpeed` (over `stallBand`) the lift falls to `stallLift` of itself and the drag stays: a stall, out of
-  which the body dives to speed again;
-- beats push along the path (`beatThrust`) and up (`beatLift`), eased in and out over `beatEase`, in a cycle of
-  `beatRate` a second (`beatPhase`); `beatPulse` puts the push into the down stroke;
-- a flare (`brake`) adds `flareDrag` and `flareLift`, for a landing;
-- `pathDamping` damps the slow swing between climbing and diving of a free glider;
-- over `ceilingY` the lift fades out over `ceilingBand`: the body cannot climb past it.
+## Setup
 
-No speed is ever set: a climb bleeds speed, a dive gains it.
+Units follow the name's suffix (`Mps` m/s, `Mps2` m/s², `Rad`, `RadPerS`, `PerS` 1/s, `S` s, `M` m, `Hz`); other units are noted. `retune(tuning)` changes, from the next step on, every field except `hull`, `groundHull`, `gravity`, `stepHz`, `maxStepsPerAdvance`, `maxStepUpM`, `maxStepDownM`, `floorNormalY`, `landGapM` and `perchSpeedMps`.
 
-`softBeatRate` (when set) makes light beats slower: the cycle runs from `softBeatRate` at the lightest effort to
-`beatRate` at full. `fastDrag` adds drag growing with (q − 1)² above the trim speed (q = (V / `trimSpeed`)²), so beats
-reach a top speed instead of pushing on. Both are off by default.
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `hull` | one sphere `[0, 0.5, 0, 0.5]` | m. Spheres `x, y, z, radius` in the body's frame. |
+| `groundHull` | `null` | m. The hull on the ground; `null`: `hull`. |
+| `gravity`, `stepHz`, `maxStepsPerAdvance` | 9.81, 60, 15 | m/s², Hz, –. |
+| `groundSpeedMps`, `groundBackSpeedMps` | 1.5, 0.6 |  |
+| `groundAccelerationMps2`, `groundDecelerationMps2` | 3, 5 |  |
+| `landingDecelerationMps2` | 6 | Braking of a speed above the crawl's after a touch-down. |
+| `groundTurnSpeedRadPerS` | 1.5 |  |
+| `maxStepUpM`, `maxStepDownM` | 0.3, 0.4 | Highest step crawled up; a deeper drop ends the ground. |
+| `leapSpeedMps`, `leapForwardSpeedMps` | 4, 2 | Up and forward, added to the crawl. |
+| `trimSpeedMps`, `glideRatio` | 10, 8 | m/s, –. Speed at which lift equals weight at lift coefficient 1; lift over drag there. |
+| `minLift`, `maxLift`, `maxLoad` | 0.3, 1.8, 3 | –, –, weights. Lift coefficient at full pitch down and up; most lift. |
+| `turnLift` | 1 | share. Extra lift a bank asks by itself: 1 a level turn, 0 it sinks. |
+| `stallSpeedMps`, `stallBandMps`, `stallLift` | 6, 1, 0.3 | m/s, m/s, share. Lift falls to `stallLift` across `stallSpeedMps` ± half the band. `stalled` is true below `stallSpeedMps`. |
+| `pathDamping` | 1 | Damps the swing between climb and dive; 0: none. |
+| `maxBankRad`, `bankRadPerS` | 0.8, 1.5 |  |
+| `noseAngleRad`, `attitudePerS` | 0.25, 4 | Drawn nose pitch per unit of lift coefficient above 1; rate the drawn pitch follows the path. |
+| `beatHz`, `softBeatHz` | 2, `NaN` | Beat cycles per second. With `softBeatHz` set, the rate runs from it at the lightest effort to `beatHz` at full. |
+| `beatThrustMps2`, `beatLiftMps2` | 5, 4 | Push along the path and up at full `beat`. |
+| `beatPulse`, `beatEaseS` | 0, 0.25 | share, s. Share of the push in the down stroke; easing of beat and flare. |
+| `flareDrag`, `flareLift` | 3, 0.6 | × drag, –. Added at full `brake`. |
+| `fastDrag` | 0 | Drag growing above the trim speed (a soft top speed); 0: none. |
+| `ceilingM`, `ceilingBandM` | `Infinity`, 10 | Lift and beats fade from full at `ceilingM − ceilingBandM` to none at `ceilingM` (world y). |
+| `restitution`, `scrapeFriction` | 0, 0.3 | Of the hull's contacts. |
+| `skipTag` | `NaN` | Tag of solids the hull does not touch; `NaN`: none. |
+| `floorNormalY` | 0.7 | A contact is a floor when its normal's y is above this. |
+| `landGapM` | 0.03 | See touch-down. |
+| `perchSpeedMps` | 1 | See perching. |
+
+## Ground and air
+
+- **Lift.** Stall, ceiling, `pathDamping` and `maxLoad` change the lift of the table: with the default damping, a level glide at trim starts with 0.875 g of lift.
+- **Heading.** In the air the heading follows the horizontal velocity while it is above 0.5 m/s and points forward.
+- **Ceiling.** The position is not clamped: momentum can carry the body above `ceilingM`.
+- **Touch-down.** A body within `landGapM` of the ground that rises no faster than 0.5 m/s lands. It keeps its speed along the heading; `landingDecelerationMps2` brakes it while that is above the crawl's.
+- **Perching.** An airborne body slower than `perchSpeedMps` and held from below by a contact is put down there (`perched`, `grounded`), stopped. It can stand above `groundY`.
 
 ## Flight assist
 
-`FlightAssist` (in `wallhammer-web/world`) flies a `FlyingBody` from what a player means: a wanted speed (moved by a
-throttle and kept when it is let go), a climb or descent (−1..1) and a turn (−1..1). It writes the body's
-`FlyingIntent` before every fixed step; the body stays the same glider with the same forces and bits.
+`FlightAssist` flies a `FlyingBody` from a throttle, a climb and a turn, each −1…1. It writes `pitch`, `beat`, `brake` and `turn` of the intent before every fixed step. It sets targets; the speed and height reached depend on the body's forces.
 
 <!-- check: wrap -->
 ```ts
-import { CollisionWorld, FlightAssist, FlyingBody, newFlightAssistInput, newFlyingIntent } from 'wallhammer-web/world';
+import { FlightAssist, newFlightAssistInput } from 'wallhammer-web/world';
+import type { FlyingBody, FlyingIntent } from 'wallhammer-web/world';
+declare const body: FlyingBody;
+declare const intent: FlyingIntent;
 
-const world = new CollisionWorld({ heightAt: () => 0 });
-const body = new FlyingBody(world, { trimSpeed: 11, stallSpeed: 7.5 });
-body.teleport(0, 0, 0, 0);
-// Any field left out takes DEFAULT_FLIGHT_ASSIST's value (a reference set for DEFAULT_FLYING_BODY).
-const assist = new FlightAssist(body, { minSpeed: 8.7, cruiseSpeed: 13, maxSpeed: 20, climbRate: 3.5 });
-
-const intent = newFlyingIntent();
+const assist = new FlightAssist(body, { minSpeedMps: 8.7, cruiseSpeedMps: 13, maxSpeedMps: 20 });
 const input = newFlightAssistInput();
-function frame(dt: number, keys: { w: boolean; s: boolean; a: boolean; d: boolean; space: boolean; shift: boolean }, leap: boolean): void {
-  const air = !body.grounded;
-  intent.forward = air ? 0 : (keys.w ? 1 : 0) - (keys.s ? 1 : 0); // the crawl stays the caller's
-  intent.takeOff ||= leap && !air; // and the leap
-  input.throttle = air ? (keys.w ? 1 : 0) - (keys.s ? 1 : 0) : 0; // faster, slower
-  input.climb = air ? (keys.space ? 1 : 0) - (keys.shift ? 1 : 0) : 0; // up, down (and a landing)
-  input.turn = (keys.d ? 1 : 0) - (keys.a ? 1 : 0);
-  assist.advance(dt, input, intent); // in place of body.advance: pitch, beat, brake and turn written every step
+function frame(dt: number, faster: number, up: number, right: number): void {
+  input.throttle = faster;
+  input.climb = up;
+  input.turn = right;
+  assist.advance(dt, input, intent); // in place of body.advance
   intent.takeOff = false;
 }
-frame(1 / 60, { w: true, s: false, a: false, d: false, space: false, shift: false }, false);
-const shown = `${assist.wantedSpeed.toFixed(1)} m/s wanted, ${body.speed.toFixed(1)} m/s flown`;
 ```
 
-- **Speed.** The throttle moves `wantedSpeed` at `speedChange` m/s a second between `minSpeed` and `maxSpeed` (never
-  under `safeSpeed`); the speed follows over `speedTime`, with beats to speed up and a flare (up to `maxBrake`, at most
-  `maxDeceleration`) to slow down. Hands off it keeps its speed and height, beating as much as that needs.
-- **Height.** With no climb asked the height of the moment is held (`holdGain`); a climb or a descent is held at
-  `climbRate` or `descentRate` over `climbTime`, capped at `maxVerticalAcceleration`, the speed held meanwhile. Under
-  the ceiling (`ceilingY − ceilingBand`) it does not climb.
-- **Turn.** The bank asked, held level with the speed kept, but no steeper than the lift at `maxLift` holds at the
-  speed with `turnReserve` of its margin kept back.
-- **Stall.** `safeSpeed` is the highest of `minSpeed`, `stallSpeed + stallMargin` and the speed at which 80 % of the
-  lift at `maxLift` holds the weight. More than `stallMargin / 2` under it, no climb and a dive (`stallDive`) back to
-  speed.
-- **Ground.** On the ground it writes the turn only (pitch, beat and brake 0); the crawl and the leap stay the
-  caller's. After a take-off the held height is at least `departHeight` over the ground. Under `landingHeight` a descent
-  eases to `landingSink` and the wings level out, so coming down slowly lands.
-- **Solids.** Touching something (`contacts`) while the speed stays under `blockShare` of the wanted one for
-  `blockTime`, it is `blocked`: no beats and no flare and the held height let go, so the body slides off the solid or
-  settles down and lands instead of pushing against it. It is cleared after `blockTime` with no contact.
+On the ground the assist writes the turn only (pitch, beat and brake 0); `forward` and `takeOff` stay yours. The constructor throws when `maxSpeedMps` is below `minSpeedMps` or `speedTimeS` or `climbTimeS` is not positive.
 
-`step(input, intent)` is one fixed step for a script; `steer(input, intent)` only writes the intent (the body's
-`advance(dt, intent, prepare)` calls a `prepare(intent)` before every fixed step, where a game can call it with its own
-changes on top). `reset(speed?)` puts the wanted speed back to `cruiseSpeed` and the held height to where the body is.
-`wantedSpeed` and `holdY` are plain numbers to save beside the body's state. Deterministic, no allocation per step
-(`pnpm check:walk`, the `flying-assist-*` scenarios).
+Defaults (`DEFAULT_FLIGHT_ASSIST`):
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `minSpeedMps`, `maxSpeedMps`, `cruiseSpeedMps` | 8, 16, 10 | Range of `wantedSpeed`; its start. |
+| `speedChangeMps2` | 5 | How fast a full throttle moves `wantedSpeed`. |
+| `speedTimeS` | 0.6 | Time constant of the speed's approach. |
+| `maxDecelerationMps2`, `maxBrake` | 4, 0.7 | m/s², 0–1. Most deceleration asked; most flare used. |
+| `climbRateMps`, `descentRateMps` | 3, 3 | Vertical speed at full `climb`. |
+| `climbTimeS`, `maxVerticalAccelerationMps2` | 0.5, 4 |  |
+| `holdGainPerS` | 1 | Vertical speed asked per metre off the held height. |
+| `stallMarginMps`, `stallDiveRatio` | 1, 1.5 | See stall guard. |
+| `turnReserve` | 0.25 | 0–1. Share of the lift margin at `maxLift` kept back from a turn. |
+| `departHeightM` | 3 | See below. |
+| `landingHeightM`, `landingSinkMps` | 4, 0.8 | Below this height a descent eases to this sink and the turn eases out. |
+| `blockShare`, `blockTimeS` | 0.5, 0.4 | 0–1, s. See blocked. |
+
+- **Speed.** `wantedSpeed` stays within `minSpeedMps`…`maxSpeedMps`; the assist aims for the larger of it and `safeSpeed`. `safeSpeed` is the highest of `minSpeedMps`, the body's `stallSpeedMps` + `stallMarginMps`, and the speed at which 80 % of the lift at `maxLift` holds the weight.
+- **Height.** With `climb` 0 the assist holds `holdY` (world y). Near `ceilingM − ceilingBandM` it asks for less climb.
+- **Stall guard.** More than `stallMarginMps / 2` under `safeSpeed`, it asks no climb and dives back to speed (`guarding`).
+- **Take-off.** On the first airborne step the held height is at least `departHeightM` over the ground; a climb input or a guard can replace it at once.
+- **Blocked.** After `blockTimeS` of contact (added up) with the speed under `blockShare` of the wanted one, `blocked` is set: no beats, no flare, no held height. Landing, or `blockTimeS` without contact, clears it.
+- **Outputs.** `askedClimb` (m/s) and `askedAcceleration` (m/s²) are the last step's requests.
+- **Calls.** `step(input, intent)` is one fixed step. `steer(input, out)` writes the intent without stepping the body, for your own `beforeStep` hook. `reset(speed = cruiseSpeedMps)` sets the speed and `holdY` and clears the assist's history.
+- **Saving.** `wantedSpeed` and `holdY` can be saved; the rest of the assist's history cannot. For an exact replay, record the intents it wrote or rerun it from a known start.
 
 ## Contacts
 
-Every step moves in sub-steps no longer than half the smallest sphere's radius and pushes the hull's spheres out of the
-ground and every solid (`CollisionWorld.sphereContacts`; solids tagged `skipTag` are left out). The speed into a contact
-is taken away (`restitution` gives a share back, `scrapeFriction` slows the slide along it). A body that comes to rest in
-the air held up by its hull (on top of a solid that is not ground, or on the ground at a slant) is put down there:
-`perched`, standing on that hold until it crawls off it. Levelling out there, it sinks with the levelling so the hull
-stays on the hold (or comes down on the ground under it) instead of hopping off it.
+A step moves in sub-steps of half the smallest sphere's radius, at most 24; beyond that a thin solid can be missed. Each hull sphere reads up to 6 contacts.
+
+`skipTag` filters hull contacts only: ground queries still find a tagged standable solid.
 
 ## Saving and restoring
 
-`saveState(out?, offset?)` writes the whole moving state (`FLYING_BODY_STATE_BYTES`, 320 bytes) and `loadState(bytes,
-offset?)` restores it into a body with the same setup; `simState(name)` makes the body a part of a simulation's state.
-Two runs with the same intents are bit-equal (`pnpm check:walk`, the `flying-*` scenarios).
+`saveState(out?, offset?)` writes the moving state (`FLYING_BODY_STATE_BYTES`, 320 bytes); `loadState(bytes, offset?)` restores it into a body with the same setup and throws on too few bytes or another version. `sim.addState(body.simState(name, sim))` registers it and throws unless `sim.hz` equals `stepHz`. The state holds neither the setup nor the assist.
 
 ## Limits
 
-- A flat world with +y up: no chart form for a sphere yet (the places are marked `UP:` in the source).
-- A point mass: the attitude is drawn, not simulated; there is no wind, no lift of the ground, no rotation of the hull
-  by a contact.
-- One body: two flying bodies pass through each other unless the game keeps them apart.
+- Flat worlds only; there is no chart form for a sphere.
+- No wind and no ground effect.
+- Two flying bodies pass through each other.

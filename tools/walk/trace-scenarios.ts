@@ -150,16 +150,16 @@ const surfaceTags: Scenario = {
   run() {
     const loose = (x: number): number => (x > 10 ? 201 : 200);
     const w = new CollisionWorld({ heightAt: () => 0, baseMinY: 0, baseMaxY: 0, baseTagAt: (x) => loose(x) });
-    w.addBox(0, 0, 1, 1, 0, 0, 0.5, { tag: 7 });
-    const onBox = w.groundTagAt(0, 0, 1, 0.6);
-    const grass = w.groundTagAt(5, 0, 0.1, 0.6);
-    const sand = w.groundTagAt(15, 0, 0.1, 0.6);
+    w.addBox({ x: 0, z: 0, halfX: 1, halfZ: 1, minY: 0, maxY: 0.5, tag: 7 });
+    const onBox = w.groundTagBelow(0, 1, 0, 0.6);
+    const grass = w.groundTagBelow(5, 0.1, 0, 0.6);
+    const sand = w.groundTagBelow(15, 0.1, 0, 0.6);
     const under = w.baseTagAt(0, 0);
     const hit = newRayHit();
     w.raycast(15, 5, 0, 0, -1, 0, 10, hit);
     const rayTag = hit.tag;
     const plain = new CollisionWorld({ heightAt: () => 0, baseMinY: 0, baseMaxY: 0 });
-    const none = plain.groundTagAt(0, 0, 0.1, 0.6);
+    const none = plain.groundTagBelow(0, 0.1, 0, 0.6);
     plain.raycast(0, 5, 0, 0, -1, 0, 10, hit);
     const noneRay = hit.tag;
     // A wheeled body on the loose half: its wheels report the tag; the same body on grass reports grass.

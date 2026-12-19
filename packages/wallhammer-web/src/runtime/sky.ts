@@ -8,10 +8,12 @@
 // samples nothing has covered yet instead of for the whole screen before the scene overdraws most of it. Every
 // covered sample keeps its colour and every uncovered one gets the colour it got before, so the image is the same as
 // long as the layers drawn before the sky are opaque (they write depth where they draw). Move the layer behind them
-// with `Engine.moveSkyBefore`.
+// with `engine.add(engine.sky, { before: layer })`, which sets `behindScene`.
 
+import type { Disposer } from '../base/dispose.ts';
 import type { Vec3 } from '../base/math.ts';
 import { newCornerRays, newOrthoFrame } from '../base/view.ts';
+import type { View } from '../base/view.ts';
 import type { EnvSlot } from '../base/env-slot.ts';
 import type { Program } from '../gpu/index.ts';
 import type { DrawContext, Layer, Renderer } from '../render/index.ts';
@@ -57,6 +59,8 @@ export class SkyLayer implements Layer {
   private readonly rays = newCornerRays();
   private readonly eye: Vec3 = [0, 0, 0];
   private readonly clouds: boolean;
+  private disposed = false;
+  private readonly stopEye: Disposer;
 
   /**
    * The slot must be part of the renderer's Frame block (and its `EnvironmentLink`), so `<sky>` is the real one.
@@ -68,18 +72,32 @@ export class SkyLayer implements Layer {
     this.clouds = o.clouds ?? true;
     this.program = renderer.device.program('sky', SKY_VS, this.source('main'));
     // Before the environment is packed, so the eye of this frame's view goes into this frame's block.
-    renderer.beforeFrame.unshift((view) => {
-      if (view.pixelGrowth <= 0) {
-        slot.params.eye = null;
-        return;
-      }
-      const o = view.cornerRays(this.rays)[0]!.origin;
-      const e = this.eye;
-      e[0] = o[0];
-      e[1] = o[1];
-      e[2] = o[2];
-      slot.params.eye = e;
-    });
+    this.stopEye = renderer.onBeforeFrame(this.handEye, { early: true });
+  }
+
+  /** Hands the view's eye to the slot (null for an orthographic view). */
+  private readonly handEye = (view: View): void => {
+    if (view.pixelGrowth <= 0) {
+      this.slot.params.eye = null;
+      return;
+    }
+    const o = view.cornerRays(this.rays)[0]!.origin;
+    const e = this.eye;
+    e[0] = o[0];
+    e[1] = o[1];
+    e[2] = o[2];
+    this.slot.params.eye = e;
+  };
+
+  /**
+   * Stops drawing for good and takes the layer's hook out of the renderer's frame (the slot's eye is no longer
+   * handed over). The layer holds no texture, target or mesh of its own; its programs stay with the device, which
+   * keeps every program it made. Calling it again does nothing.
+   */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.stopEye();
   }
 
   /** The fragment shader, without the cloud deck when `clouds` is off. */
@@ -107,7 +125,7 @@ export class SkyLayer implements Layer {
 
   draw(ctx: DrawContext): void {
     const view = ctx.view;
-    if (ctx.pass !== 'color' || view.pixelGrowth <= 0) return;
+    if (this.disposed || ctx.pass !== 'color' || view.pixelGrowth <= 0) return;
     const f = view.axes(this.axes).forward;
     // Corner rays: left-bottom, left-top, right-bottom, right-top. Scaled to depth 1 they interpolate linearly across the screen.
     const rays = view.cornerRays(this.rays);

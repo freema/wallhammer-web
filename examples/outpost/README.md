@@ -48,7 +48,7 @@ docker compose exec -T dev sh -c 'cd /app/examples/outpost && pnpm inspect'
 | N | dev server only: the mark mode on / off (below) |
 
 The pitch is limited to 4–86°. The orbit rig keeps the eye at least 1.5 m over the ground (its `groundAt` and
-`minEyeHeight`), so the camera never goes under the terrain.
+`minEyeHeightM`), so the camera never goes under the terrain.
 
 The address keeps the view: `#seed=1&yaw=0&pitch=18&dist=33&tx=3.5&ty=2&tz=0&p=0`.
 
@@ -74,12 +74,14 @@ are recorded. `marks=1` turns the marks on in a page driven by a script, `marks=
 | --- | --- |
 | `kind` | `'orbit'`. |
 | `ready` | A promise that resolves once the loading screen is gone. |
+| `help()` | Every member with its arguments (the engine's `exposeScriptApi`; the ones below that are not the engine's are the page's commands). |
 | `presets()` | Named views: `default`, `dome`, `maintenance`, `roof`, `pad`, `low`, `high`, `crew` (the astronauts) and `rover`. |
 | `setView(v)`, `getView()`, `hash()`, `resetCamera()` | Set, read and reset the view. |
 | `setPaused(on)` | Pause or resume the motion. |
 | `setTick(n)`, `setTime(s)` | Pause and show the state at simulation tick `n` (30 per second) or at `s` seconds. The world is set up again from tick 0 and stepped, so the same tick always gives the same image. |
 | `tick()` | The current simulation tick. |
 | `settled()` | Resolves when the frame shows the current state. |
+| `hud()` | The text of the panel. |
 | `stats()` | Renderer statistics, the seed, the build time and the scene's triangles per module. |
 | `inspect(filter)` | Triangles, vertices and size of every static mesh and part mesh. |
 | `profile(frames)`, `profileText(frames)` | Per-layer GPU and CPU times. |

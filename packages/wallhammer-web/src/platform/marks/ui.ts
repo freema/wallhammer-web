@@ -98,6 +98,11 @@ export interface MarkingApi {
   reload(): Promise<number>;
   /** Renders a frame and returns the canvas as a PNG, as a mark's picture is taken (no circle); for after-pictures. */
   snapshot(): Promise<CanvasCapture>;
+  /**
+   * Takes the marks out of the page: the panel, the pins, their styles, the key and the frame hook (`MarkHost.onFrame`),
+   * and stops polling the store. The saved marks stay in the store. Calling it again does nothing.
+   */
+  dispose(): void;
 }
 
 const fmtM = (m: number): string => (m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${m.toFixed(1)} m`);
@@ -577,33 +582,31 @@ export function installMarking(host: MarkHost, options: MarkingOptions): Marking
 
   // The mode's key and Escape are taken before the page's own listeners (capture on the window). Escape closes the
   // comparison first, then the mode.
-  window.addEventListener(
-    'keydown',
-    (e) => {
-      if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.code === options.key) {
-        if (!host.allowed()) return;
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        if (!e.repeat) setMode(!on);
-      } else if (e.code === 'Escape' && comparing) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        closeCompare();
-      } else if (on && e.code === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setMode(false);
-      }
-    },
-    true,
-  );
+  const onKey = (e: KeyboardEvent): void => {
+    if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code === options.key) {
+      if (!host.allowed()) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) setMode(!on);
+    } else if (e.code === 'Escape' && comparing) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeCompare();
+    } else if (on && e.code === 'Escape') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setMode(false);
+    }
+  };
+  window.addEventListener('keydown', onKey, true);
 
-  host.onFrame(() => {
+  const stopFrames = host.onFrame(() => {
     const ok = host.allowed();
     if (!ok && on) setMode(false);
     pins.frame(ok && options.pins, on);
   });
+  let disposed = false;
 
   async function load(): Promise<number> {
     try {
@@ -664,6 +667,17 @@ export function installMarking(host: MarkHost, options: MarkingOptions): Marking
     },
     reload: load,
     snapshot: () => captureCanvas(host.canvas, () => host.renderNow()),
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      if (poll !== null) clearInterval(poll);
+      poll = null;
+      stopFrames();
+      window.removeEventListener('keydown', onKey, true);
+      pins.dispose();
+      for (const el of [layer, panel, box, cmp, style]) el.remove();
+      host.invalidate();
+    },
   };
   return api;
 }

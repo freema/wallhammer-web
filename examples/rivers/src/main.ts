@@ -19,10 +19,11 @@
 import { PerspectiveOrbitRig, definePalette } from 'wallhammer-web';
 import { Progress, type ProgressReport, type Vec3 } from 'wallhammer-web/base';
 import { FreeRig } from 'wallhammer-web/camera';
-import { bindFreeInput, type FreeInput } from 'wallhammer-web/platform';
+import { bindFreeInput, pageParams, type FreeInput, type MarkingApi } from 'wallhammer-web/platform';
 import { ParticleLayer, PieceLayer } from 'wallhammer-web/render';
 import type { Material } from 'wallhammer-web/render';
 import { createEngine, heightPick, installEngineMarking } from 'wallhammer-web/runtime';
+import { exposeScriptApi } from 'wallhammer-web/tools';
 import { BROOK_BED_MATERIAL, BROOK_WATER_MATERIAL } from './brook-material.ts';
 import { BED_LIFT_M, WATER_LIFT_M, brookPieces } from './brook-mesh.ts';
 import { brookStones } from './brook-stones.ts';
@@ -45,13 +46,14 @@ import { walkerPlace, walkerStates, walkersOf, type Walkers } from './walkers.ts
 import { WATER_MATERIAL } from './water-material.ts';
 import { openSeaPiece, waterPieces } from './water-mesh.ts';
 
-const q = new URLSearchParams(location.hash.slice(1));
-const seedText = Number(q.get('seed') ?? 1);
+// The parameters of the URL hash, read once at the start (`q.text(name)`: the raw text or null, `q.given(name)`).
+const q = pageParams({});
+const seedText = Number(q.text('seed') ?? 1);
 const seed = Number.isFinite(seedText) ? Math.round(seedText) : 1;
-const freeAtStart = (q.has('free') && q.get('free') !== '0') || q.get('mode') === 'free';
+const freeAtStart = (q.given('free') && q.text('free') !== '0') || q.text('mode') === 'free';
 /** The basin brooks start from, in nodes of the plan's grid; 0 without brooks. */
 const brookFlow = ((): number => {
-  const v = q.get('brooks');
+  const v = q.text('brooks');
   if (v === null || v === '' || v === 'on' || v === '1') return DEFAULT_BROOK_FLOW;
   if (v === 'off' || v === '0') return 0;
   const k = Math.round(Number(v));
@@ -92,29 +94,27 @@ function surfaceAt(x: number, z: number): number {
 }
 
 // --- Engine ----------------------------------------------------------------------------------------------------------
-const view = new PerspectiveOrbitRig({ fovYDeg: 50, minPitchDeg: -15, maxPitchDeg: 88, minDistance: 4, maxDistance: 8000 }, { target: [-100, 0, -100], yawDeg: 34, pitchDeg: 20, distance: 3000 });
+const view = new PerspectiveOrbitRig({ fovYDeg: 50, minPitchDeg: -15, maxPitchDeg: 88, minDistanceM: 4, maxDistanceM: 8000 }, { state: { target: [-100, 0, -100], yawDeg: 34, pitchDeg: 20, distance: 3000 } });
 /** Metres the free camera keeps above the ground and above any water (`surfaceAt`). */
 const FREE_CLEARANCE_M = 1.5;
 // The free camera is made up front and swapped in with `engine.setView`; its pitch limit matches the orbit's, so a view
 // handed from one rig to the other keeps its direction.
 const free = new FreeRig(
-  { fovYDeg: 50, maxPitchDeg: 88, minClearance: FREE_CLEARANCE_M, minSpeed: 4, maxSpeed: 1500 },
+  { fovYDeg: 50, maxPitchDeg: 88, minClearanceM: FREE_CLEARANCE_M, minSpeedMps: 4, maxSpeedMps: 1500 },
   { heightAbove: (p) => p[1] - surfaceAt(p[0], p[2]) },
 );
 const engine = createEngine<PerspectiveOrbitRig | FreeRig>({
   canvas,
   view,
   palette: definePalette({ sky: '#9cb8cf' }),
-  background: [0x9c / 255, 0xb8 / 255, 0xcf / 255],
   // One view holds a bank a few metres away and the island kilometres away: reversed depth.
-  renderer: { depth: 'reversed', depthNearM: 0.3, shadowSoftnessM: 0.8, shadowDistanceM: 1500 },
-  environment: { mode: 'day', site: { latitudeDeg: 47, longitudeDeg: 0, dayOfYear: 200, utcOffsetHours: 0 }, hour: 15.5, hoursPerSecond: 0.5, wind: { fromDeg: 230, speedMs: 4 } },
+  renderer: { shadows: { softnessM: 0.8, distanceM: 1500 }, depth: 'reversed', depthNearM: 0.3 },
+  environment: { mode: 'day', site: { latitudeDeg: 47, longitudeDeg: 0, dayOfYear: 200, utcOffsetHours: 0 }, hour: 15.5, hoursPerSecond: 0.5, wind: { fromDeg: 230, speedMps: 4 } },
   // The orbit controls act only while the orbit rig is the engine's view; the free controls are bound in free mode.
   orbitControls: true,
   sky: { hazeDistanceM: 9000, cloudHeightM: 1500 },
 });
 const { renderer, env } = engine;
-env.day.pause();
 
 // --- Presets ---------------------------------------------------------------------------------------------------------
 interface Preset {
@@ -193,11 +193,11 @@ function freeFromOrbit(): void {
 function orbitFromFree(): void {
   const eye = free.position;
   const fwd = free.axes().forward;
-  const reach = view.setup.maxDistance;
+  const reach = view.setup.maxDistanceM;
   const hit = surfaceHit(eye, fwd, reach);
   let target: Vec3;
   if (hit !== null) {
-    const t = Math.max(hit, view.setup.minDistance);
+    const t = Math.max(hit, view.setup.minDistanceM);
     target = [eye[0] + fwd[0] * t, eye[1] + fwd[1] * t, eye[2] + fwd[2] * t];
   } else {
     const h = free.headingDir();
@@ -257,9 +257,7 @@ function setMode(m: Mode): void {
 }
 
 // Held keys move the free camera by the real time since the last frame; the render origin stays at the world's.
-renderer.beforeFrame.unshift(() => {
-  if (freeInput) freeInput.step();
-});
+renderer.onBeforeFrame(() => freeInput?.step(), { early: true });
 
 // --- Building --------------------------------------------------------------------------------------------------------
 let buildMs = 0;
@@ -425,12 +423,12 @@ async function build(): Promise<void> {
   const R = HALF_M + SEA_REACH_M;
   renderer.bounds = { min: [-R, SEA_FLOOR_M - 1, -R], max: [R, top + 20, R] };
   view.setup.groundAt = groundAt;
-  view.setup.minEyeHeight = 1;
+  view.setup.minEyeHeightM = 1;
   presets = [...viewsOf(plan, laid), ...(brookPlanned ? brookViews(brookPlanned, groundAt) : [])].map(presetOf);
   const firstWalker = walkerPreset(0);
   if (firstWalker) presets.push(firstWalker);
   if (freeAtStart) setMode('free');
-  const first = presets.find((p) => p.name === q.get('view')) ?? presets[0];
+  const first = presets.find((p) => p.name === q.text('view')) ?? presets[0];
   if (first) setView(first);
   buildMs = performance.now() - t0;
 
@@ -512,58 +510,6 @@ let resolveReady: () => void = () => {};
 const ready = new Promise<void>((resolve) => (resolveReady = resolve));
 const now = (f: () => void): void => (f(), engine.renderNow());
 
-(window as unknown as { __wh: unknown }).__wh = {
-  kind: 'rivers',
-  ready,
-  presets: () => presets,
-  setView: (v: Partial<Preset>) => now(() => setView(v)),
-  /** The orbit state of the view; in free mode that of the orbit `F` would return to (the eye exactly, the direction unless it is out of the orbit's pitch range). */
-  getView: () => {
-    if (mode === 'free') orbitFromFree();
-    return { ...view.state(), fov: view.setup.fovYDeg };
-  },
-  /** `orbit` or `free`. */
-  mode: (): Mode => mode,
-  /** Switches the mode as F does. */
-  setMode: (m: Mode) => now(() => setMode(m === 'free' ? 'free' : 'orbit')),
-  /** The free camera's state (position in world metres, yaw and pitch in degrees) and its height over the ground or water. */
-  freeState: () => ({ ...free.state(), clearance: free.clearance }),
-  /** The loading report (`ProgressReport` of the engine's `Progress`). */
-  progress: (): ProgressReport => progress.report,
-  /** Resolves when the frame shows the current state (shaders compiled, shadow map drawn). */
-  settled: async (): Promise<boolean> => {
-    await ready;
-    for (let i = 0; i < 3; i++) {
-      engine.renderNow();
-      await nextFrame();
-    }
-    return true;
-  },
-  setTimeOfDay: (h: number) => now(() => (env.day.pause(), env.day.set(h))),
-  setTime: (s: number) => now(() => (env.time.pause(), env.time.set(s))),
-  stats: () => ({ ...renderer.lastStats, renderer: engine.device.name, seed, buildMs: Math.round(buildMs), loadMs: Math.round(loadMs), pieces: { ...counts }, fieldPoints: field ? field.n * field.n : 0 }),
-  checks: () => (plan ? checksOf(plan) : null),
-  /** The brooks' numbers (`brookStats` and `brookCrowding` of brooks.ts), or null without brooks. */
-  brooks: () => (brooks ? { threshold: brooks.threshold, ...brookStats(brooks), ...brookCrowding(brooks) } : null),
-  /** Per path: the places it joins, its length, its steepest grade and its fords. */
-  paths: () => (paths ? pathStats(paths) : null),
-  /** Per walker at the current animation time: its place on the ground, heading (degrees, 0 toward −z, 90 toward +x), look, path and loop. */
-  walkers: () => {
-    const w = walkers;
-    if (!w) return null;
-    return w.walkers.map((k, i) => {
-      const at = walkerPlace(w, i, env.time.time);
-      const l = w.loops[k.loop]!;
-      return { position: at.position, headingDeg: (Math.atan2(at.forward[0], -at.forward[2]) * 180) / Math.PI, variant: k.variant, motion: k.motion, path: l.path, stations: [l.from, l.to], loopM: l.lengthM, alongM: at.alongM, leader: k.leader };
-    });
-  },
-  /** The walker the orbit follows (0-based), or −1; `follow(i)` follows walker i from behind (−1 stops). */
-  following: () => following,
-  follow: (i: number) => now(() => (i >= 0 ? ((following = i), setView({ name: 'walker' })) : (following = -1), showPanel())),
-  /** Milliseconds one frame of the current view costs, its GPU work finished: the mean of `frames` synchronous renders. */
-  measureFrame: (frames = 30) => renderer.benchmark(mode === 'free' ? free : view, frames),
-};
-
 /**
  * Marks (key N, in the orbit and in free flight): notes pinned to points of the ground or the water, picked against
  * `surfaceAt` (trees, props, walkers and the mist are not in it). A mark's hash is the seed, the mode and the field of
@@ -571,12 +517,58 @@ const now = (f: () => void): void => (f(), engine.renderNow());
  * set its first view, so a mark's view opened from its hash is the last word. Only in the dev server (the live demos
  * have none); `__wh.marks` is the script interface.
  */
-function installMarks(): void {
-  const marks = installEngineMarking(engine, {
+function installMarks(): MarkingApi | null {
+  return installEngineMarking(engine, {
     pick: heightPick(surfaceAt, { maxDistanceM: 20_000, surface: 'ground or water' }),
     hash: () => `seed=${seed}${mode === 'free' ? '&free=1' : ''}&fov=${(mode === 'free' ? free : view).setup.fovYDeg}`,
   });
-  Object.assign((window as unknown as { __wh: object }).__wh, { marks });
+}
+
+/**
+ * `window.__wh` (the engine's `exposeScriptApi`), made last, once the build has set its first view and the marks are
+ * there. A view is an orbit state with a field of view (`Preset`) in both modes: in free flight the free camera takes
+ * the orbit's eye and direction. `getView` adds that orbit state (in free flight the orbit `F` would return to: the eye
+ * exactly, the direction unless it is out of the orbit's pitch range) to the fields of the rig drawn through.
+ */
+function exposeScript(marks: MarkingApi | null): void {
+  exposeScriptApi(engine, {
+    ready,
+    presets: () => presets.map((p) => ({ ...p })),
+    applyView: (v) => (setView(v as Partial<Preset>), true),
+    viewFields: () => {
+      if (mode === 'free') orbitFromFree();
+      return { ...view.state(), fov: view.setup.fovYDeg };
+    },
+    stats: () => ({ seed, buildMs: Math.round(buildMs), loadMs: Math.round(loadMs), pieces: { ...counts }, fieldPoints: field ? field.n * field.n : 0 }),
+    marks,
+    commands: {
+      mode: { run: (): Mode => mode, description: "'orbit' or 'free' (free flight)." },
+      setMode: { run: (m: Mode) => now(() => setMode(m === 'free' ? 'free' : 'orbit')), description: "Switches to 'orbit' or 'free' as the key F does, and draws.", args: "'orbit' | 'free'" },
+      freeState: { run: () => ({ ...free.state(), clearance: free.clearance }), description: "The free camera's state (position in world metres, yaw and pitch in degrees) and its height over the ground or water." },
+      progress: { run: (): ProgressReport => progress.report, description: "The loading report (ProgressReport of the engine's Progress)." },
+      checks: { run: () => (plan ? checksOf(plan) : null), description: "The water plan's numbers: lines, lakes, falls and the stretches where a level rises; null before the plan." },
+      brooks: { run: () => (brooks ? { threshold: brooks.threshold, ...brookStats(brooks), ...brookCrowding(brooks) } : null), description: "The brooks' numbers (brookStats and brookCrowding of brooks.ts), or null without brooks." },
+      paths: { run: () => (paths ? pathStats(paths) : null), description: 'Per path: the places it joins, its length, its steepest grade and its fords.' },
+      walkers: {
+        run: () => {
+          const w = walkers;
+          if (!w) return null;
+          return w.walkers.map((k, i) => {
+            const at = walkerPlace(w, i, env.time.time);
+            const l = w.loops[k.loop]!;
+            return { position: at.position, headingDeg: (Math.atan2(at.forward[0], -at.forward[2]) * 180) / Math.PI, variant: k.variant, motion: k.motion, path: l.path, stations: [l.from, l.to], loopM: l.lengthM, alongM: at.alongM, leader: k.leader };
+          });
+        },
+        description: 'Per walker at the current animation time: its place on the ground, heading (degrees, 0 toward −z, 90 toward +x), look, path and loop.',
+      },
+      following: { run: () => following, description: 'The walker the orbit follows (0-based), or −1.' },
+      follow: {
+        run: (i: number) => now(() => (i >= 0 ? ((following = i), setView({ name: 'walker' })) : (following = -1), showPanel())),
+        description: 'Follows walker i from behind (−1 stops) and draws.',
+        args: 'i',
+      },
+    },
+  });
 }
 
 async function begin(): Promise<void> {
@@ -584,9 +576,9 @@ async function begin(): Promise<void> {
   try {
     await build();
     // `fov=` after the build's first view: the field of view a mark's view was seen through.
-    const fov = Number(q.get('fov'));
+    const fov = Number(q.text('fov'));
     if (fov > 0 && fov < 180) view.setup.fovYDeg = free.setup.fovYDeg = fov;
-    if (import.meta.env.DEV) installMarks();
+    exposeScript(import.meta.env.DEV ? installMarks() : null);
     engine.start();
     // The bar says what is coming before the first frame holds the main thread (shadow map, first draws).
     await nextFrame();

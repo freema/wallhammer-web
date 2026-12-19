@@ -2,14 +2,14 @@
 // (the following view of walk.ts), for the dev server only.
 // main.ts loads this file only when `import.meta.env.DEV` holds, so the static build of the live demos has none of it;
 // a page driven by a script (navigator.webdriver: the shot tools, the benchmarks) has none of it unless `#marks=1`.
-// `#marks=0` hides the pins. `window.__wh.marks` is the script interface (`MarkingApi`).
+// `#marks=0` hides the pins. The `MarkingApi` it returns is the script interface's `window.__wh.marks`.
 //
 // The pick is a ray marched on the CPU (`marchRay` of wallhammer-web/world) against the same height functions the
 // terrain is built from: the top of land or water (`groundAt`, the sea at level 0), and from under the sea its floor
 // and its level seen from below. It does not see the plants and rocks, the waves, the clouds or the strips' own
 // meshes, and the drawn mesh of a coarser level may stand off the height function by its screen error.
 
-import type { MarkView, PickHit, Ray, Vec3 } from 'wallhammer-web/base';
+import type { Disposer, MarkView, PickHit, Ray, Vec3 } from 'wallhammer-web/base';
 import type { ChartFollowView, FreeRig } from 'wallhammer-web/camera';
 import { installMarking } from 'wallhammer-web/platform';
 import type { MarkHost, MarkingApi } from 'wallhammer-web/platform';
@@ -23,7 +23,7 @@ export interface PlanetMarkPage {
   /** The following view while the page walks (walk.ts), null in the free camera: the marks then use its eye and rays. */
   walkView(): ChartFollowView | null;
   seed: number;
-  params: URLSearchParams;
+  params: Pick<URLSearchParams, 'get' | 'has'>;
   /** The store's URL path. */
   endpoint: string;
   /** Height of the top of land or water, and of the ground itself (negative under the sea), at a point of the base sphere. */
@@ -40,7 +40,7 @@ export interface PlanetMarkPage {
   gotoHash(hash: string): void;
   renderNow(): void;
   invalidate(): void;
-  onFrame(f: () => void): void;
+  onFrame(f: () => void): Disposer;
 }
 
 /** Above the highest ground of the planet with room to spare: a ray above it that climbs meets nothing. */
@@ -57,9 +57,7 @@ const r2 = (v: number): number => Math.round(v * 100) / 100;
 export function installMarks(page: PlanetMarkPage): MarkingApi | null {
   const q = page.params;
   if (navigator.webdriver && q.get('marks') !== '1') return null;
-  const api = installMarking(planetMarkHost(page), { endpoint: page.endpoint, key: 'KeyN', pins: q.get('marks') !== '0' });
-  Object.assign((window as unknown as { __wh: object }).__wh, { marks: api });
-  return api;
+  return installMarking(planetMarkHost(page), { endpoint: page.endpoint, key: 'KeyN', pins: q.get('marks') !== '0' });
 }
 
 export function planetMarkHost(page: PlanetMarkPage): MarkHost {

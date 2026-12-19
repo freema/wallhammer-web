@@ -63,34 +63,34 @@ export const GLIDER_BODY: Partial<FlyingBodySetup> = {
     2.2, 1.2, 0.6, 0.45, -2.2, 1.2, 0.6, 0.45, 4.2, 1.2, 0.9, 0.4, -4.2, 1.2, 0.9, 0.4, 6.4, 1.2, 1.1, 0.3, -6.4, 1.2, 1.1, 0.3,
   ],
   groundHull: GLIDER_TRUNK,
-  groundSpeed: 2.3,
-  groundBackSpeed: 0.8,
-  groundAcceleration: 2,
-  groundDeceleration: 3,
-  landingDeceleration: 6,
-  groundTurnSpeed: 1.1,
-  maxStepUp: 0.5,
-  maxStepDown: 0.7,
-  leapSpeed: 6.5,
-  leapForwardSpeed: 4,
-  trimSpeed: 11,
+  groundSpeedMps: 2.3,
+  groundBackSpeedMps: 0.8,
+  groundAccelerationMps2: 2,
+  groundDecelerationMps2: 3,
+  landingDecelerationMps2: 6,
+  groundTurnSpeedRadPerS: 1.1,
+  maxStepUpM: 0.5,
+  maxStepDownM: 0.7,
+  leapSpeedMps: 6.5,
+  leapForwardSpeedMps: 4,
+  trimSpeedMps: 11,
   glideRatio: 9,
   minLift: 0.15,
   maxLift: 2.3,
   maxLoad: 2.6,
-  stallSpeed: 7.5,
-  stallBand: 1.5,
+  stallSpeedMps: 7.5,
+  stallBandMps: 1.5,
   stallLift: 0.35,
   pathDamping: 0.4,
-  maxBank: 0.95,
-  bankRate: 1.5,
-  noseAngle: 0.22,
-  beatRate: 1.5,
-  softBeatRate: 0.8,
-  beatThrust: 7,
-  beatLift: 3,
+  maxBankRad: 0.95,
+  bankRadPerS: 1.5,
+  noseAngleRad: 0.22,
+  beatHz: 1.5,
+  softBeatHz: 0.8,
+  beatThrustMps2: 7,
+  beatLiftMps2: 3,
   beatPulse: 0.7,
-  beatEase: 0.35,
+  beatEaseS: 0.35,
   flareDrag: 4,
   flareLift: 0.8,
   fastDrag: 0.5,
@@ -104,23 +104,23 @@ export const GLIDER_BODY: Partial<FlyingBodySetup> = {
  * a descent near the ground easing to 0.8 m/s with the wings levelling, so coming down slowly lands.
  */
 export const GLIDER_ASSIST: Partial<FlightAssistSetup> = {
-  minSpeed: 8.7,
-  maxSpeed: 20,
-  cruiseSpeed: 13,
-  speedChange: 8,
-  speedTime: 0.6,
-  maxDeceleration: 8,
+  minSpeedMps: 8.7,
+  maxSpeedMps: 20,
+  cruiseSpeedMps: 13,
+  speedChangeMps2: 8,
+  speedTimeS: 0.6,
+  maxDecelerationMps2: 8,
   maxBrake: 1,
-  climbRate: 3.5,
-  descentRate: 3.5,
-  climbTime: 0.5,
-  maxVerticalAcceleration: 4,
-  holdGain: 1,
-  stallMargin: 1.2,
-  stallDive: 1.5,
-  departHeight: 4,
-  landingHeight: 5,
-  landingSink: 0.8,
+  climbRateMps: 3.5,
+  descentRateMps: 3.5,
+  climbTimeS: 0.5,
+  maxVerticalAccelerationMps2: 4,
+  holdGainPerS: 1,
+  stallMarginMps: 1.2,
+  stallDiveRatio: 1.5,
+  departHeightM: 4,
+  landingHeightM: 5,
+  landingSinkMps: 0.8,
 };
 
 /**
@@ -240,18 +240,18 @@ export class Glide {
   private clock = 0;
   private stepped = false;
 
-  /** `ceilingY`: the height at which its lift has faded out (world y; the flying body's `ceilingY`). */
+  /** `ceilingY`: the world height at which its lift has faded out (world y; the flying body's `ceilingM`). */
   constructor(world: CollisionWorld, rider: PathfinderBody, riderWalker: Walker, x: number, z: number, yaw: number, ceilingY = Infinity, kind: GliderKind = GLIDERS.glider()) {
     this.world = world;
     this.kind = kind;
-    this.body = new FlyingBody(world, { ...GLIDER_BODY, ceilingY });
+    this.body = new FlyingBody(world, { ...GLIDER_BODY, ceilingM: ceilingY });
     this.assist = new FlightAssist(this.body, GLIDER_ASSIST);
-    const heightAt = (hx: number, hz: number): number => this.world.groundAt(hx, hz, this.body.position[1]! + 0.6, 0);
+    const heightAt = (hx: number, hz: number): number => this.world.groundBelow(hx, this.body.position[1]! + 0.6, hz, 0);
     this.gait = new GliderGait(kind, heightAt);
     this.rider = rider;
     this.riderWalker = riderWalker;
     const rs = riderWalker.setup;
-    this.stand = { radius: rs.radius, height: rs.height, maxStepUp: rs.maxStepUp };
+    this.stand = { radiusM: rs.radiusM, heightM: rs.heightM, maxStepUpM: rs.maxStepUpM };
     const rk = rider.kind;
     this.acts = new FigureActs(rk);
     for (const a of [this.acts.left!, this.acts.right!]) (a.useEndRotation = true), (a.soft = 0.995);
@@ -299,8 +299,7 @@ export class Glide {
 
   /** Puts the glider standing at (x, z) with the heading `yaw`; a rider stays on. */
   put(x: number, z: number, yaw: number): void {
-    const y = this.world.groundAt(x, z, 1e4, 0);
-    this.body.teleport(x, y, z, yaw);
+    this.body.setDown(x, z, yaw);
     this.forget();
     this.assist.reset();
     this.read(1);
@@ -421,7 +420,7 @@ export class Glide {
     // Left (−cos, sin), back (sin, cos).
     const x = p[0]! - c * s * SIDE_M + sn * BACK_M, z = p[2]! + sn * s * SIDE_M + c * BACK_M;
     out[0] = x;
-    out[1] = this.world.groundAt(x, z, p[1]! + 0.4, 0.4);
+    out[1] = this.world.groundBelow(x, p[1]! + 0.4, z, 0.4);
     out[2] = z;
     out[3] = yaw;
   }
@@ -474,6 +473,9 @@ export class Glide {
     return s;
   }
 
+  /** The tag the body skips (`FlyingBody.retune`), one object for every step. */
+  private readonly fence = { skipTag: Number.NaN };
+
   /**
    * Before every fixed step: with an assist input (and `assisted`), the assist writes the step's pitch, beats, flare
    * and turn (on the ground the turn only; the crawl and the leap stay the rider's); the launch's full beats stay.
@@ -482,7 +484,8 @@ export class Glide {
     const b = this.body, area = this.area;
     const flown = this.assistIn !== null && this.assisted && this.mode === 'on';
     // In the air, flown through the assist, the home's fence does not stop it.
-    b.setup.skipTag = area && flown && !b.grounded ? area.fenceTag : Number.NaN;
+    this.fence.skipTag = area && flown && !b.grounded ? area.fenceTag : Number.NaN;
+    b.retune(this.fence);
     this.keptIn = false;
     if (!flown) return;
     const input = area && !b.grounded ? this.keepInArea(this.assistIn!, area) : this.assistIn!;
@@ -491,6 +494,9 @@ export class Glide {
     it.forward = forward;
     if (!this.body.grounded && this.sinceLift < LAUNCH_S) it.beat = 1;
   };
+
+  /** `prepareStep` as the body's hook in `advance`. */
+  private readonly stepHooks = { beforeStep: this.prepareStep };
 
   /**
    * The assist's input in the flight range: beyond `soft` the turn blends toward the way home (all of it `band`
@@ -553,7 +559,7 @@ export class Glide {
   advance(dt: number, intent: FlyingIntent | null, input: FlightAssistInput | null = null): void {
     const it = this.intentOf(intent, dt);
     this.assistIn = intent ? input : null;
-    this.body.advance(dt, it, this.prepareStep);
+    this.body.advance(dt, it, this.stepHooks);
     this.assistIn = null;
     if (intent) intent.takeOff = false;
     this.noteLanding();
@@ -654,7 +660,7 @@ export class Glide {
     const r = this.gait.root;
     out[0] = r[9]! + r[0]! * SIDE_M - r[6]! * BACK_M;
     out[2] = r[11]! + r[2]! * SIDE_M - r[8]! * BACK_M;
-    out[1] = this.world.groundAt(out[0], out[2], r[10]! + 0.4, 0.4);
+    out[1] = this.world.groundBelow(out[0], r[10]! + 0.4, out[2], 0.4);
     out[3] = this.drawn.yaw;
   }
 

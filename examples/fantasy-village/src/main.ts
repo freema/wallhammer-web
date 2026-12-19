@@ -25,7 +25,8 @@
 import { PerspectiveOrbitRig, definePalette } from 'wallhammer-web';
 import type { FollowRig } from 'wallhammer-web/camera';
 import { createEngine, heightPick, installEngineMarking } from 'wallhammer-web/runtime';
-import { formatProfile, profileFrame } from 'wallhammer-web/tools';
+import { pageParams } from 'wallhammer-web/platform';
+import { exposeScriptApi, formatProfile, profileFrame } from 'wallhammer-web/tools';
 import type { FrameProfile } from 'wallhammer-web/tools';
 import { Simulation } from 'wallhammer-web/sim';
 import { SIM_HZ, createBuildContext } from './context.ts';
@@ -41,32 +42,33 @@ import { heightField } from './terrain/height.ts';
 import { WalkMode } from './walk/mode.ts';
 import type { VillageLayout } from './layout.ts';
 
-const q = new URLSearchParams(location.hash.slice(1));
-const num = (k: string, d: number): number => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
+// The parameters of the URL hash, read once at the start (`q.text(name)`: the raw text or null, `q.given(name)`).
+const q = pageParams({});
+const num = (k: string, d: number): number => (q.given(k) && Number.isFinite(Number(q.text(k))) ? Number(q.text(k)) : d);
 const seed = Math.round(num('seed', 7));
 /** Cap of the canvas pixel ratio; 0 or less: the device's own ratio. */
 const pixelRatioCap = num('pr', 1.5);
 /** Shadow redraws per second of animation time caused by moving parts; 0 = in every frame they move. */
 const shadowHz = Math.max(0, num('sh', 0));
-const skyFirst = q.get('sky') === 'first';
-const aaParam = q.get('aa');
+const skyFirst = q.text('sky') === 'first';
+const aaParam = q.text('aa');
 const samples = aaParam === '0' ? 0 : aaParam === '2' ? 2 : aaParam === '4' ? 4 : undefined;
 /** Start in movie mode once the village is built. */
-const movieAtStart = q.get('movie') === '1';
+const movieAtStart = q.text('movie') === '1';
 /** Start in walk mode once the village is built. */
-const walkAtStart = q.get('walk') === '1';
+const walkAtStart = q.text('walk') === '1';
 /** The cloud shadows from the engine's texture (on unless cs=0, which computes them per fragment as before). */
-const cloudShadowTexture = q.get('cs') !== '0';
+const cloudShadowTexture = q.text('cs') !== '0';
 /** The measuring parameters as given in the address, written back unchanged by `hash()`. */
-const bloomOn = q.get('bloom') === '1';
-const bloomNum = (k: string): number | undefined => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : undefined);
+const bloomOn = q.text('bloom') === '1';
+const bloomNum = (k: string): number | undefined => (q.given(k) && Number.isFinite(Number(q.text(k))) ? Number(q.text(k)) : undefined);
 const bloomAsked = Object.fromEntries(
   ([['strength', 'bs'], ['threshold', 'bt'], ['knee', 'bk'], ['radius', 'br'], ['resolution', 'bq']] as const).flatMap(([name, k]) => {
     const v = bloomNum(k);
     return v === undefined ? [] : [[name, v]];
   }),
 );
-const extraHash = ['pr', 'sh', 'sky', 'aa', 'cs', 'marks', 'bloom', 'be', 'bs', 'bt', 'bk', 'br', 'bq', 'bm'].filter((k) => q.has(k)).map((k) => `&${k}=${q.get(k)}`).join('');
+const extraHash = ['pr', 'sh', 'sky', 'aa', 'cs', 'marks', 'bloom', 'be', 'bs', 'bt', 'bk', 'br', 'bq', 'bm'].filter((k) => q.given(k)).map((k) => `&${k}=${q.text(k)}`).join('');
 
 interface ViewPreset {
   name: string;
@@ -94,10 +96,10 @@ const PRESETS: ViewPreset[] = [
 // --- Engine ------------------------------------------------------------------------------------------------------------
 const sim = new Simulation({ seed: `village-${seed}`, hz: SIM_HZ });
 const glow = villageGlowSlot();
-const mood = new MoodSwitch(q.get('e') === '1' ? HOUR_EVENING : HOUR_AFTERNOON);
+const mood = new MoodSwitch(q.text('e') === '1' ? HOUR_EVENING : HOUR_AFTERNOON);
 const view = new PerspectiveOrbitRig(
-  { fovYDeg: 38, minDistance: 3, maxDistance: 420 },
-  { target: [num('tx', OVERVIEW.target[0]), num('ty', OVERVIEW.target[1]), num('tz', OVERVIEW.target[2])], yawDeg: num('yaw', OVERVIEW.yawDeg), pitchDeg: num('pitch', OVERVIEW.pitchDeg), distance: num('dist', OVERVIEW.distance) },
+  { fovYDeg: 38, minDistanceM: 3, maxDistanceM: 420 },
+  { state: { target: [num('tx', OVERVIEW.target[0]), num('ty', OVERVIEW.target[1]), num('tz', OVERVIEW.target[2])], yawDeg: num('yaw', OVERVIEW.yawDeg), pitchDeg: num('pitch', OVERVIEW.pitchDeg), distance: num('dist', OVERVIEW.distance) } },
 );
 const engine = createEngine<PerspectiveOrbitRig | FollowRig>({
   canvas: document.querySelector<HTMLCanvasElement>('#view')!,
@@ -105,16 +107,16 @@ const engine = createEngine<PerspectiveOrbitRig | FollowRig>({
   palette: definePalette({ sky: '#c9a8b8' }),
   background: [0.79, 0.66, 0.72],
   slots: [glow],
-  renderer: { shadowSoftnessM: 0.22, shadowDistanceM: 230, ...(samples !== undefined ? { samples } : {}), ...(bloomOn ? { bloom: bloomAsked } : {}) },
+  renderer: { shadows: { softnessM: 0.22, distanceM: 230 }, ...(samples !== undefined ? { samples } : {}), ...(bloomOn ? { bloom: bloomAsked } : {}) },
   ...(pixelRatioCap > 0 ? { maxPixelRatio: pixelRatioCap } : {}),
   sim,
   environment: {
     mode: 'day',
     site: SITE,
     hour: mood.hour,
-    day: DAY_LIGHT,
+    dayLight: DAY_LIGHT,
     weather: { cloudCover: 0.12 },
-    wind: { fromDeg: 250, speedMs: 3 },
+    wind: { fromDeg: 250, speedMps: 3 },
     clouds: { darkness: 0.25, sizeM: 420 },
   },
   orbitControls: true,
@@ -123,13 +125,12 @@ const engine = createEngine<PerspectiveOrbitRig | FollowRig>({
   ...(cloudShadowTexture ? { cloudShadows: true } : {}),
 });
 const { renderer, env } = engine;
-if (renderer.bloom && q.get('bm') === '1') renderer.bloom.measure = true;
-env.day.pause();
+if (renderer.bloom && q.text('bm') === '1') renderer.bloom.measure = true;
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
 
 // --- State ---------------------------------------------------------------------------------------------------------------
-let paused = q.get('p') === '1';
-let villagersOn = q.get('v') !== '0';
+let paused = q.text('p') === '1';
+let villagersOn = q.text('v') !== '0';
 let scene: VillageScene | null = null;
 let source: { layout: VillageLayout; heightAt: (x: number, z: number) => number; contributions: { name: string; c: Contribution }[] } | null = null;
 let reports: MeshReport[] = [];
@@ -361,10 +362,10 @@ function build(): void {
         glow: () => engine.link.value(glow),
       },
       contributions,
-      { shadowHz, ...(bloomOn && q.get('be') !== '0' ? { emission: true } : {}) },
+      { shadowHz, ...(bloomOn && q.text('be') !== '0' ? { emission: true } : {}) },
     );
     // The sky behind the opaque layers (statics, parts): shaded only where they left the screen empty, same image.
-    if (!skyFirst) engine.moveSkyBefore(sc.firstBlendedLayer);
+    if (!skyFirst && engine.sky) engine.add(engine.sky, { before: sc.firstBlendedLayer });
     sc.setGroupVisible('villagers', villagersOn);
     return sc;
   });
@@ -493,89 +494,75 @@ function profile(frames = 20): FrameProfile {
   engine.renderNow();
   return p;
 }
-const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 let resolveReady: () => void = () => {};
 const ready = new Promise<void>((resolve) => (resolveReady = resolve));
-
-(window as unknown as { __wh: unknown }).__wh = {
-  kind: 'orbit',
-  ready,
-  presets: () => PRESETS,
-  setView: (v: Partial<ViewPreset>) => (walk.stop(), setView(v), engine.renderNow()),
-  getView: () => view.state(),
-  hash,
-  hud: () => hud().replace(/<\/?b>/g, ''),
-  /** Resolves when the frame shows the current state: shaders compiled, shadows drawn, mood switch finished. */
-  settled: async (): Promise<boolean> => {
-    for (let i = 0; i < 120 && mood.moving; i++) await nextFrame();
-    for (let i = 0; i < 3; i++) {
-      engine.renderNow();
-      await nextFrame();
-    }
-    return !mood.moving;
-  },
-  setEvening: (on: boolean) => (mood.set(on ? HOUR_EVENING : HOUR_AFTERNOON), env.day.set(mood.hour), engine.renderNow()),
-  setTimeOfDay: (h: number) => (mood.set(h), env.day.set(h), engine.renderNow()),
-  setTime: (s: number) => ((paused = true), applyPause(), env.time.set(s), engine.renderNow()),
-  /** Changes the bloom settings (bloom=1 in the hash) and draws the frame. */
-  setBloom: (o: Record<string, number>) => (engine.setBloom(o), engine.renderNow()),
-  stats: () => ({ ...renderer.lastStats, ...(renderer.bloom ? { bloom: renderer.bloom.stats() } : {}), renderer: engine.device.name, seed, buildMs: Math.round(buildMs), evening: frame.evening, sunElevationDeg: env.sun().elevationDeg, frameTimes: frameTimes(), scene: scene?.stats() }),
-  /** Per-mesh numbers (size, triangles, flipped faces, volume) of every module's statics and part meshes. */
-  inspect: (filter = ''): string[] => reports.filter((r) => r.name.includes(filter)).map(formatReport),
-  /** Frame profile of the current view: frame times and the cost of every layer (see `profileFrame`). */
-  profile,
-  /** The same as a text table. */
-  profileText: (frames = 20): string => formatProfile(profile(frames)),
-  /**
-   * Movie mode: `start()` the tour (blending in from the current view), `stop()`, `active()`, `seek(t)` (show the tour
-   * at `t` seconds, camera and mood at once; the tour runs on from there while active).
-   */
-  movie: {
-    start: () => startMovie(),
-    stop: () => movie.stop(),
-    active: () => movie.active,
-    seek: (t: number) => (movie.seek(t), engine.renderNow()),
-  },
-  /**
-   * Walk mode: `start()` (the figure on the square, the follow view), `stop()` (the orbit view above the figure),
-   * `active()`, `state()` (position, speed, grounded, first person, solids), `walkTo(x, z, seconds, { run })` (fixed
-   * walker steps toward a point, synchronously, the same path as `pnpm collisions`), `teleport(x, y, z, yawDeg?)` (y
-   * NaN or omitted: on the ground), `firstPerson()` (toggles it), `solids()` (solids per label).
-   */
-  walk: {
-    start: () => (movie.stop(), walk.start(), engine.renderNow()),
-    stop: () => (walk.stop(), engine.renderNow()),
-    active: () => walk.active,
-    state: () => walk.state(),
-    walkTo: (x: number, z: number, seconds: number, o: { run?: boolean; within?: number } = {}) => {
-      movie.stop();
-      const s = walk.walkTo(x, z, seconds, o);
-      engine.renderNow();
-      return s;
-    },
-    teleport: (x: number, y: number | undefined, z: number, yawDeg?: number) => {
-      movie.stop();
-      const s = walk.teleport(x, y, z, yawDeg);
-      engine.renderNow();
-      return s;
-    },
-    firstPerson: () => (walk.toggleFirstPerson(), engine.renderNow(), walk.firstPerson),
-    solids: () => walk.world?.counts ?? null,
-  },
-};
 
 // Marks (key N in the orbit view; not while walking or during the movie): notes pinned to points of the ground,
 // picked against the terrain's height function (buildings, trees, props, villagers and the water's surface are not in
 // it). A mark's hash is the page's own (`hash()`) with the exact view. Only in the dev server (the live demos have
 // none); `__wh.marks` is the script interface.
-if (import.meta.env.DEV) {
-  const marks = installEngineMarking(engine, {
-    pick: heightPick((x, z) => (source ? source.heightAt(x, z) : 0), { maxDistanceM: 2000, surface: 'terrain' }),
-    hash,
-    allowed: () => !walk.active && !movie.active && scene !== null,
-  });
-  Object.assign((window as unknown as { __wh: object }).__wh, { marks });
-}
+const marks = import.meta.env.DEV
+  ? installEngineMarking(engine, {
+      pick: heightPick((x, z) => (source ? source.heightAt(x, z) : 0), { maxDistanceM: 2000, surface: 'terrain' }),
+      hash,
+      allowed: () => !walk.active && !movie.active && scene !== null,
+    })
+  : null;
+
+// `window.__wh` (the engine's `exposeScriptApi`), made last so its members follow the finished setup: the orbit's views
+// (a view leaves the walk mode first), the numbers and the shader check, ready once the village is built, settled
+// once a mood switch has finished. The hour goes through the mood switch and the time pauses the village, so
+// `setTimeOfDay` and `setTime` are the page's; the profile's running frame steps the village.
+exposeScriptApi(engine, {
+  ready,
+  presets: PRESETS.map((p) => ({ ...p })),
+  applyView: (v) => (walk.stop(), setView(v as Partial<ViewPreset>), true),
+  settled: () => !mood.moving,
+  hash,
+  stats: () => ({ ...(renderer.bloom ? { bloom: renderer.bloom.stats() } : {}), seed, buildMs: Math.round(buildMs), evening: frame.evening, sunElevationDeg: env.sun().elevationDeg, frameTimes: frameTimes(), scene: scene?.stats() }),
+  marks,
+  commands: {
+    setTimeOfDay: { run: (h: number) => (mood.set(h), env.day.set(h), engine.renderNow()), description: 'Sets the hour of the day through the mood switch (no blend) and draws.', args: 'hour' },
+    setTime: { run: (s: number) => ((paused = true), applyPause(), env.time.set(s), engine.renderNow()), description: 'Pauses the village and sets the animation time to s seconds; draws.', args: 'seconds' },
+    setEvening: { run: (on: boolean) => (mood.set(on ? HOUR_EVENING : HOUR_AFTERNOON), env.day.set(mood.hour), engine.renderNow()), description: 'The evening (true) or the afternoon (false) at once, as the key E without the blend; draws.', args: 'on' },
+    setBloom: { run: (o: Record<string, number>) => (engine.setBloom(o), engine.renderNow()), description: 'Changes the bloom settings (bloom=1 in the hash: strength, threshold, knee, radius, resolution) and draws.', args: 'options' },
+    hud: { run: () => hud().replace(/<\/?b>/g, ''), description: 'The text of the panel.' },
+    inspect: { run: (filter = ''): string[] => reports.filter((r) => r.name.includes(filter)).map(formatReport), description: "Per-mesh numbers (size, triangles, flipped faces, volume) of every module's statics and part meshes (name filter optional).", args: "filter = ''" },
+    profile: { run: profile, description: 'The cost of the frame and of every layer (profileFrame); the running frame steps the village by 1/60 s, the animation time is set back after. Blocks.', args: 'frames = 20' },
+    profileText: { run: (frames = 20): string => formatProfile(profile(frames)), description: 'profile() as a table of text.', args: 'frames = 20' },
+    movieStart: { run: () => startMovie(), description: 'Starts the tour of the movie mode (key M), blending in from the current view.' },
+    movieStop: { run: () => movie.stop(), description: 'Stops the tour.' },
+    movieActive: { run: () => movie.active, description: 'Whether the tour runs.' },
+    movieSeek: { run: (t: number) => (movie.seek(t), engine.renderNow()), description: 'Shows the tour at t seconds, camera and mood at once (it runs on from there while active); draws.', args: 't' },
+    walkStart: { run: () => (movie.stop(), walk.start(), engine.renderNow()), description: 'The walk mode (key G): the figure on the square, the follow view; draws.' },
+    walkStop: { run: () => (walk.stop(), engine.renderNow()), description: 'Leaves the walk mode for the orbit view above the figure; draws.' },
+    walkActive: { run: () => walk.active, description: 'Whether the walk mode is on.' },
+    walkState: { run: () => walk.state(), description: 'The walker: position, speed, grounded, first person, solids.' },
+    walkTo: {
+      run: (x: number, z: number, seconds: number, o: { run?: boolean; within?: number } = {}) => {
+        movie.stop();
+        const st = walk.walkTo(x, z, seconds, o);
+        engine.renderNow();
+        return st;
+      },
+      description: 'Fixed walker steps toward (x, z) for seconds, synchronously (the same path as pnpm collisions), then draws; returns the state.',
+      args: 'x, z, seconds, { run?, within? }',
+    },
+    walkTeleport: {
+      run: (x: number, y: number | undefined, z: number, yawDeg?: number) => {
+        movie.stop();
+        const st = walk.teleport(x, y, z, yawDeg);
+        engine.renderNow();
+        return st;
+      },
+      description: 'Puts the walker at (x, y, z) (y NaN or undefined: on the ground) facing yawDeg; draws and returns the state.',
+      args: 'x, y, z, yawDeg?',
+    },
+    walkFirstPerson: { run: () => (walk.toggleFirstPerson(), engine.renderNow(), walk.firstPerson), description: 'Toggles the first person view (key F); returns whether it is on.' },
+    walkSolids: { run: () => walk.world?.counts ?? null, description: 'The solids of the walk per label, or null before the walk mode was on.' },
+  },
+});
+
 // Build once the loading screen has painted and its animations have started, then start. A hidden tab gets no
 // animation frames, so there the build starts from the task queue.
 function begin(): void {

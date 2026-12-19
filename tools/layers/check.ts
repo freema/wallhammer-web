@@ -38,7 +38,7 @@
 //   [sim-nondeterministic]  `sim` uses Math.random, the clock (Date, performance.now) or a transcendental Math
 //                      function, which IEEE 754 does not define exactly (determinism tier A)
 //   [node-only]        a Node built-in (`node:*`) is imported outside the Node-only engine modules (NODE_ONLY_MODULES:
-//                      marks-store), or a Node-only module is imported by another engine module, the root entry, or an
+//                      marks-store, vite), or a Node-only module is imported by another engine module, the root entry, or an
 //                      example file other than its vite.config.ts
 
 import fs from 'node:fs';
@@ -69,6 +69,7 @@ export const LAYERS: Readonly<Record<string, number>> = {
   runtime: 6,
   tools: 7,
   'marks-store': 8,
+  vite: 8,
 };
 
 const ENGINE = 'wallhammer-web';
@@ -98,7 +99,7 @@ export const SUBFOLDER_ORDER: Readonly<Record<string, readonly string[]>> = { 'g
  * Engine modules that run only in Node (a dev server, a command-line tool), never in a page: the only ones that may
  * import Node's built-ins. Nothing else in the engine imports them; an example imports them only in its vite.config.ts.
  */
-export const NODE_ONLY_MODULES: ReadonlySet<string> = new Set(['marks-store']);
+export const NODE_ONLY_MODULES: ReadonlySet<string> = new Set(['marks-store', 'vite']);
 /** Node's built-in modules by their bare names (the `node:` prefix is caught on its own). */
 const NODE_BUILTINS: ReadonlySet<string> = new Set([
   'assert', 'buffer', 'child_process', 'cluster', 'crypto', 'dgram', 'dns', 'events', 'fs', 'fs/promises', 'http', 'http2',

@@ -98,14 +98,14 @@ function shouldJump(w: Walker, world: CollisionWorld, ux: number, uz: number): b
   const v = w.velocity;
   const speed = Math.sqrt(v[0]! * v[0]! + v[2]! * v[2]!);
   // Edge: the ground just in front of the body is lower than a step down.
-  const ex = p[0]! + ux * (s.radius + 0.05);
-  const ez = p[2]! + uz * (s.radius + 0.05);
-  if (world.groundAt(ex, ez, feet, s.maxStepUp) < feet - s.maxStepUp - 0.05) return true;
+  const ex = p[0]! + ux * (s.radiusM + 0.05);
+  const ez = p[2]! + uz * (s.radiusM + 0.05);
+  if (world.groundBelow(ex, feet, ez, s.maxStepUpM) < feet - s.maxStepUpM - 0.05) return true;
   // Ledge: a top above a step but below the top of a jump, ahead by the distance covered while rising a little.
-  const reach = (s.jumpSpeed * s.jumpSpeed) / (2 * s.gravity);
-  const ahead = s.radius + 0.1 + speed * 0.15;
+  const reach = (s.jumpSpeedMps * s.jumpSpeedMps) / (2 * s.gravity);
+  const ahead = s.radiusM + 0.1 + speed * 0.15;
   const lx = p[0]! + ux * ahead;
   const lz = p[2]! + uz * ahead;
-  const top = world.groundAt(lx, lz, feet, reach - 0.05);
-  return top > feet + s.maxStepUp + 0.01;
+  const top = world.groundBelow(lx, feet, lz, reach - 0.05);
+  return top > feet + s.maxStepUpM + 0.01;
 }

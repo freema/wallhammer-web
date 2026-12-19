@@ -2,6 +2,14 @@
 // game's time step. The post steps of the module (reach, aim, socket blends) take their weight from one; a game can
 // use it for any weight of its own. Pure state: the same calls give the same values.
 
+import { putState, takeState } from './state-bytes.ts';
+
+/** Bytes of a `WeightFade`'s saved state (`saveState`, `stateBytes`). */
+export const WEIGHT_FADE_STATE_BYTES = 6 * 8;
+const STATE_VERSION = 1;
+const STATE = new Float64Array(WEIGHT_FADE_STATE_BYTES / 8);
+const STATE_VIEW = new Uint8Array(STATE.buffer);
+
 /** A weight 0–1 (or any number) eased toward a goal over a set number of seconds. */
 export class WeightFade {
   /** The weight now. */
@@ -60,5 +68,32 @@ export class WeightFade {
       this.value = this.t >= 1 ? this.target : this.from + (this.target - this.from) * s;
     }
     return this.value;
+  }
+
+  /** Bytes `saveState` writes (`WEIGHT_FADE_STATE_BYTES`). */
+  get stateBytes(): number {
+    return WEIGHT_FADE_STATE_BYTES;
+  }
+
+  /** The whole state (value, start, goal, time and progress) into `out` at `offset` (default a new array); returns it. */
+  saveState(out?: Uint8Array, offset = 0): Uint8Array {
+    STATE[0] = STATE_VERSION;
+    STATE[1] = this.value;
+    STATE[2] = this.from;
+    STATE[3] = this.target;
+    STATE[4] = this.seconds;
+    STATE[5] = this.t;
+    return putState('WeightFade', STATE_VIEW, out, offset);
+  }
+
+  /** Brings back a state written by `saveState`. */
+  loadState(bytes: Uint8Array, offset = 0): void {
+    takeState('WeightFade', STATE_VIEW, bytes, offset);
+    if (STATE[0] !== STATE_VERSION) throw new Error('WeightFade.loadState: not a weight fade state');
+    this.value = STATE[1]!;
+    this.from = STATE[2]!;
+    this.target = STATE[3]!;
+    this.seconds = STATE[4]!;
+    this.t = STATE[5]!;
   }
 }

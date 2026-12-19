@@ -162,7 +162,7 @@ export class Traces {
         const gallop = speed > ride.speeds.trot + 1;
         const b = this.burst;
         b.position[0] = x;
-        b.position[1] = this.world.groundAt(x, z, y + 0.3, 0.3) + 0.05;
+        b.position[1] = this.world.groundBelow(x, y + 0.3, z, 0.3) + 0.05;
         b.position[2] = z;
         b.time = now;
         b.count = gallop ? 14 : 8;
@@ -217,7 +217,7 @@ export class Traces {
         const b = this.burst;
         const out = i === 0 ? 1 : -1;
         b.position[0] = x;
-        b.position[1] = this.world.groundAt(x, z, y + 0.3, 0.3) + 0.05;
+        b.position[1] = this.world.groundBelow(x, y + 0.3, z, 0.3) + 0.05;
         b.position[2] = z;
         b.time = now;
         b.count = 6 + Math.round(4 * Math.min(1, speed / 2.3));
@@ -243,11 +243,11 @@ export class Traces {
     this.touchDowns = b0.touchDowns;
     if (!up && !down) return;
     const p = b0.position;
-    const tag = this.world.groundTagAt(p[0]!, p[2]!, p[1]! + 0.3, 2);
+    const tag = this.world.groundTagBelow(p[0]!, p[1]! + 0.3, p[2]!, 2);
     const loose = tag === SURFACE.loose;
     const b = this.burst;
     b.position[0] = p[0]!;
-    b.position[1] = this.world.groundAt(p[0]!, p[2]!, p[1]! + 0.3, 2) + 0.1;
+    b.position[1] = this.world.groundBelow(p[0]!, p[1]! + 0.3, p[2]!, 2) + 0.1;
     b.position[2] = p[2]!;
     b.time = now;
     b.count = loose ? 36 : 14;
@@ -315,11 +315,11 @@ export class Traces {
 
   /** A print on the base surface under (x, z): faint on grass, deep on loose ground; none on a solid. Returns whether the ground is loose. */
   private print(x: number, y: number, z: number, yaw: number, size: readonly [number, number], grassKind: number, looseKind: number, now: number): boolean {
-    const tag = this.world.groundTagAt(x, z, y + 0.3, 0.4);
+    const tag = this.world.groundTagBelow(x, y + 0.3, z, 0.4);
     if (tag !== SURFACE.grass && tag !== SURFACE.loose) return false;
     const loose = tag === SURFACE.loose;
     const kind = loose ? looseKind : grassKind;
-    const gy = this.world.groundAt(x, z, y + 0.3, 0.4);
+    const gy = this.world.groundBelow(x, y + 0.3, z, 0.4);
     // The base surface's normal from its slope.
     const e = 0.1;
     const gx = (this.world.baseHeightAt(x + e, z) - this.world.baseHeightAt(x - e, z)) / (2 * e);

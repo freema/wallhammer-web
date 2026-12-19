@@ -25,9 +25,10 @@
 import type { Mat34 } from '../base/mat34.ts';
 import { detAtan2, detSinCos } from '../base/trig.ts';
 import { FixedSteps } from '../core/fixed-steps.ts';
+import { bodySimState } from './body.ts';
+import type { BodySimState, StepHooks } from './body.ts';
 import { newRayHit, newSphereContacts } from './collide.ts';
-import type { CollisionWorld } from './collide.ts';
-import type { WalkerSimState } from './walker.ts';
+import type { BoxShape, CollisionWorld } from './collide.ts';
 
 /** One wheel: a ray from a mount point down the body's down axis, a spring and damper, and a tyre at the contact. */
 export interface WheelSpec {
@@ -36,11 +37,11 @@ export interface WheelSpec {
   y: number;
   z: number;
   /** Radius of the wheel, metres. */
-  radius: number;
+  radiusM: number;
   /** Spring length with no load: the wheel's centre this far below the mount at full droop, metres. */
-  restLength: number;
-  /** How far the spring compresses from `restLength` before the bump stop, metres. */
-  travel: number;
+  restLengthM: number;
+  /** How far the spring compresses from `restLengthM` before the bump stop, metres. */
+  travelM: number;
   /** Spring stiffness, N/m. */
   stiffness: number;
   /** Damping of the spring, N·s/m. */
@@ -59,13 +60,13 @@ export interface WheeledBodySetup {
   /** Mass, kg. */
   mass: number;
   /** Half the width, height and length of the hull box, metres (the box also gives the inertia). */
-  halfWidth: number;
-  halfHeight: number;
-  halfLength: number;
+  halfWidthM: number;
+  halfHeightM: number;
+  halfLengthM: number;
   /** Height of the hull box's centre above the centre of mass, metres. */
   hullY: number;
-  /** Radius of the hull's spheres, metres; 0 (default): 0.75 × the smaller of `halfWidth` and `halfHeight`. */
-  hullRadius: number;
+  /** Radius of the hull's spheres, metres; 0 (default): 0.75 × the smaller of `halfWidthM` and `halfHeightM`. */
+  hullRadiusM: number;
   /** Factor on the box inertia (above 1: slower to turn and to roll). */
   inertiaScale: number;
   /** The wheels; `fourWheels(options)` makes a usual set. */
@@ -76,14 +77,14 @@ export interface WheeledBodySetup {
   stepHz: number;
   /** Most fixed steps one `advance` takes; the rest of a longer pause is dropped. */
   maxStepsPerAdvance: number;
-  /** Drive force at a standstill, N, split among the driven wheels; it falls as 1 − (speed / topSpeed)². */
+  /** Drive force at a standstill, N, split among the driven wheels; it falls as 1 − (speed / topSpeedMps)². */
   driveForce: number;
   /** Speed at which the drive force has fallen to 0, m/s (drag and rolling keep the real top speed a little lower). */
-  topSpeed: number;
+  topSpeedMps: number;
   /** Drive force backward at a standstill, N. */
   reverseForce: number;
   /** Speed backward at which the reverse force has fallen to 0, m/s. */
-  reverseSpeed: number;
+  reverseSpeedMps: number;
   /** Brake force of all wheels together at `brake` 1, N (each wheel's share is limited by its grip). */
   brakeForce: number;
   /** Force of the engine against rolling while there is no throttle, N, on the driven wheels. */
@@ -95,28 +96,28 @@ export interface WheeledBodySetup {
   /** Friction coefficient of the tyres at the peak of their curve. */
   grip: number;
   /** Slip angle at which the lateral grip peaks, radians. */
-  peakSlip: number;
-  /** Share of the peak grip left when sliding (at 3 × `peakSlip` and beyond); below 1, a slide holds less than the peak. */
+  peakSlipRad: number;
+  /** Share of the peak grip left when sliding (at 3 × `peakSlipRad` and beyond); below 1, a slide holds less than the peak. */
   slideGrip: number;
   /** Share of the grip a wheel locked by the handbrake keeps sideways (it keeps the whole grip along its rolling). */
   handbrakeGrip: number;
   /** How much the grip falls per extra share of load: μ × (1 − this × (load / static load − 1)). */
   loadSensitivity: number;
   /** Below this speed at a wheel, m/s, its lateral grip blends into a full static hold (no creeping, no slip-angle noise). */
-  lowSpeed: number;
+  lowSpeedMps: number;
   /** Steer angle at full steer at a standstill, radians. */
-  maxSteer: number;
+  maxSteerRad: number;
   /** Fastest change of the steer angle, radians per second. */
-  steerRate: number;
-  /** Speed at which the steer angle at full steer is halved, m/s (it is maxSteer / (1 + (speed / this)²)); 0: never reduced. */
-  steerFallSpeed: number;
-  /** Restitution of the hull against solids and the ground (0–1), for impacts faster than `bounceSpeed`. */
+  steerRadPerS: number;
+  /** Speed at which the steer angle at full steer is halved, m/s (it is maxSteerRad / (1 + (speed / this)²)); 0: never reduced. */
+  steerFallSpeedMps: number;
+  /** Restitution of the hull against solids and the ground (0–1), for impacts faster than `bounceSpeedMps`. */
   restitution: number;
   /** Impacts of the hull slower than this do not bounce, m/s (between two bodies the larger of their two). Default 1. */
-  bounceSpeed: number;
+  bounceSpeedMps: number;
   /** Friction coefficient of the hull against solids and the ground. */
   hullFriction: number;
-  /** Stiffness of the bump stop past a spring's `travel`, as a multiple of the spring's stiffness. Default 10. */
+  /** Stiffness of the bump stop past a spring's `travelM`, as a multiple of the spring's stiffness. Default 10. */
   bumpStopFactor: number;
   /** Radius of the hull sphere at each wheel's bump stop, as a share of the wheel's radius. Default 0.8. */
   wheelSphereShare: number;
@@ -124,12 +125,12 @@ export interface WheeledBodySetup {
    * Forward speed below which a throttle against the motion reverses (or drives forward again) rather than brakes,
    * m/s. Default 1.
    */
-  reverseEngageSpeed: number;
+  reverseEngageSpeedMps: number;
   /** Height above the centre of mass that `setUpright` looks down for the ground from, metres. Default 1. */
-  uprightProbeHeight: number;
-  /** Below this speed (m/s and rad/s) for `sleepSeconds` without throttle, the body sleeps. */
+  uprightProbeHeightM: number;
+  /** Below this speed (m/s and rad/s) for `sleepS` without throttle, the body sleeps. */
   sleepSpeed: number;
-  sleepSeconds: number;
+  sleepS: number;
   /**
    * Tag of the solids this body's hull does not touch: its own obstacle box (`syncObstacle`) and those of other
    * wheeled bodies with the same tag (they meet through `collideWheeledBodies` or a `WheeledGroup` instead).
@@ -138,25 +139,25 @@ export interface WheeledBodySetup {
 }
 
 /** The numbers of a setup that may change while a body lives (`WheeledBody.retune`). */
-export type WheeledTuning = Pick<WheeledBodySetup, 'driveForce' | 'topSpeed' | 'reverseForce' | 'reverseSpeed' | 'brakeForce' | 'engineBrake' | 'rollingResistance' | 'drag' | 'grip' | 'peakSlip' | 'slideGrip' | 'handbrakeGrip' | 'loadSensitivity' | 'lowSpeed' | 'maxSteer' | 'steerRate' | 'steerFallSpeed' | 'restitution' | 'hullFriction'>;
+export type WheeledTuning = Pick<WheeledBodySetup, 'driveForce' | 'topSpeedMps' | 'reverseForce' | 'reverseSpeedMps' | 'brakeForce' | 'engineBrake' | 'rollingResistance' | 'drag' | 'grip' | 'peakSlipRad' | 'slideGrip' | 'handbrakeGrip' | 'loadSensitivity' | 'lowSpeedMps' | 'maxSteerRad' | 'steerRadPerS' | 'steerFallSpeedMps' | 'restitution' | 'hullFriction'>;
 
 /** The fields of `WheeledTuning`. */
-export const WHEELED_TUNING_KEYS: readonly (keyof WheeledTuning)[] = ['driveForce', 'topSpeed', 'reverseForce', 'reverseSpeed', 'brakeForce', 'engineBrake', 'rollingResistance', 'drag', 'grip', 'peakSlip', 'slideGrip', 'handbrakeGrip', 'loadSensitivity', 'lowSpeed', 'maxSteer', 'steerRate', 'steerFallSpeed', 'restitution', 'hullFriction'];
+export const WHEELED_TUNING_KEYS: readonly (keyof WheeledTuning)[] = ['driveForce', 'topSpeedMps', 'reverseForce', 'reverseSpeedMps', 'brakeForce', 'engineBrake', 'rollingResistance', 'drag', 'grip', 'peakSlipRad', 'slideGrip', 'handbrakeGrip', 'loadSensitivity', 'lowSpeedMps', 'maxSteerRad', 'steerRadPerS', 'steerFallSpeedMps', 'restitution', 'hullFriction'];
 
 /** Default `obstacleTag`: the tag of the obstacle boxes of wheeled bodies. */
 export const WHEELED_OBSTACLE_TAG = -7;
 
 export interface FourWheelsOptions {
   /** Half the distance between the left and the right wheel, metres. */
-  halfTrack: number;
+  halfTrackM: number;
   /** Mount z of the front and the rear axle in the body's frame (front negative), metres. */
   frontZ: number;
   rearZ: number;
   /** Mount height in the body's frame, metres. */
   mountY: number;
-  radius: number;
-  restLength: number;
-  travel: number;
+  radiusM: number;
+  restLengthM: number;
+  travelM: number;
   stiffness: number;
   damping: number;
   /** Grip factors of the front and the rear wheels. */
@@ -164,16 +165,29 @@ export interface FourWheelsOptions {
   rearGrip: number;
   /** Which axle is driven. */
   drive: 'front' | 'rear' | 'all';
+  /**
+   * The body the wheels carry (its `mass`, kg). Given, the springs and dampers left out are scaled from the defaults
+   * (sized for 1,200 kg) by mass / 1,200, so a lighter or heavier body sits and settles the same way: the same
+   * frequency and damping ratio of the suspension. Left out: the defaults as they are.
+   */
+  body?: { readonly mass: number };
 }
 
-const DEFAULT_FOUR: Readonly<FourWheelsOptions> = Object.freeze({
-  halfTrack: 0.78,
+/** The mass the springs and dampers of `DEFAULT_FOUR_WHEELS` are sized for, kg. */
+const FOUR_WHEELS_MASS_KG = 1200;
+
+/**
+ * The options of `fourWheels` left out: a body 1.56 m across the wheels, axles 1.3 m before and behind the middle,
+ * wheels of 0.33 m on springs of 30,000 N/m and dampers of 2,200 N·s/m (for 1,200 kg), rear drive.
+ */
+export const DEFAULT_FOUR_WHEELS: Readonly<FourWheelsOptions> = Object.freeze({
+  halfTrackM: 0.78,
   frontZ: -1.3,
   rearZ: 1.3,
   mountY: 0.03,
-  radius: 0.33,
-  restLength: 0.35,
-  travel: 0.22,
+  radiusM: 0.33,
+  restLengthM: 0.35,
+  travelM: 0.22,
   stiffness: 30000,
   damping: 2200,
   frontGrip: 1,
@@ -183,21 +197,28 @@ const DEFAULT_FOUR: Readonly<FourWheelsOptions> = Object.freeze({
 
 /**
  * Four wheels on two axles: front left, front right, rear left, rear right. The front wheels steer, the rear ones
- * hold the handbrake; `drive` picks the driven axle. Options left out take the defaults of `DEFAULT_WHEELED_BODY`.
+ * hold the handbrake; `drive` picks the driven axle. Options left out take `DEFAULT_FOUR_WHEELS` (with `body`, the
+ * springs and dampers scaled to its mass).
  */
 export function fourWheels(options: Partial<FourWheelsOptions> = {}): WheelSpec[] {
-  const o = { ...DEFAULT_FOUR, ...options };
+  const o = { ...DEFAULT_FOUR_WHEELS, ...options };
+  if (options.body) {
+    const k = options.body.mass / FOUR_WHEELS_MASS_KG;
+    if (!(k > 0)) throw new Error('fourWheels: body.mass must be positive');
+    if (options.stiffness === undefined) o.stiffness = DEFAULT_FOUR_WHEELS.stiffness * k;
+    if (options.damping === undefined) o.damping = DEFAULT_FOUR_WHEELS.damping * k;
+  }
   const out: WheelSpec[] = [];
   for (let k = 0; k < 4; k++) {
     const front = k < 2;
     const left = k % 2 === 0;
     out.push({
-      x: left ? -o.halfTrack : o.halfTrack,
+      x: left ? -o.halfTrackM : o.halfTrackM,
       y: o.mountY,
       z: front ? o.frontZ : o.rearZ,
-      radius: o.radius,
-      restLength: o.restLength,
-      travel: o.travel,
+      radiusM: o.radiusM,
+      restLengthM: o.restLengthM,
+      travelM: o.travelM,
       stiffness: o.stiffness,
       damping: o.damping,
       steers: front,
@@ -211,55 +232,55 @@ export function fourWheels(options: Partial<FourWheelsOptions> = {}): WheelSpec[
 
 export const DEFAULT_WHEELED_BODY: Readonly<WheeledBodySetup> = Object.freeze({
   mass: 1200,
-  halfWidth: 0.9,
-  halfHeight: 0.6,
-  halfLength: 2.1,
+  halfWidthM: 0.9,
+  halfHeightM: 0.6,
+  halfLengthM: 2.1,
   hullY: 0.3,
-  hullRadius: 0,
+  hullRadiusM: 0,
   inertiaScale: 1,
   wheels: Object.freeze(fourWheels().map((w) => Object.freeze(w))),
   gravity: 9.81,
   stepHz: 60,
   maxStepsPerAdvance: 15,
   driveForce: 4600,
-  topSpeed: 52,
+  topSpeedMps: 52,
   reverseForce: 3000,
-  reverseSpeed: 9,
+  reverseSpeedMps: 9,
   brakeForce: 11000,
   engineBrake: 500,
   rollingResistance: 0.015,
   drag: 0.42,
   grip: 1,
-  peakSlip: 0.15,
+  peakSlipRad: 0.15,
   slideGrip: 0.8,
   handbrakeGrip: 0.4,
   loadSensitivity: 0.1,
-  lowSpeed: 2,
-  maxSteer: 0.45,
-  steerRate: 2.5,
-  steerFallSpeed: 14,
+  lowSpeedMps: 2,
+  maxSteerRad: 0.45,
+  steerRadPerS: 2.5,
+  steerFallSpeedMps: 14,
   restitution: 0.2,
-  bounceSpeed: 1,
+  bounceSpeedMps: 1,
   hullFriction: 0.4,
   bumpStopFactor: 10,
   wheelSphereShare: 0.8,
-  reverseEngageSpeed: 1,
-  uprightProbeHeight: 1,
+  reverseEngageSpeedMps: 1,
+  uprightProbeHeightM: 1,
   sleepSpeed: 0.03,
-  sleepSeconds: 0.5,
+  sleepS: 0.5,
   obstacleTag: WHEELED_OBSTACLE_TAG,
 });
 
 /** What the driver asks for in a step. */
 export interface WheeledIntent {
   /**
-   * −1..1. Forward: drives forward; while rolling backward faster than 1 m/s it brakes instead. Backward: brakes while
-   * rolling forward faster than 1 m/s, otherwise drives backward.
+   * −1..1. Forward: drives forward; while rolling backward faster than `reverseEngageSpeedMps` it brakes instead.
+   * Backward: brakes while rolling forward faster than `reverseEngageSpeedMps`, otherwise drives backward.
    */
   throttle: number;
   /** 0..1, the share of `brakeForce`. */
   brake: number;
-  /** −1..1, positive turns right. The angle eases at `steerRate` and is reduced with speed. */
+  /** −1..1, positive turns right. The angle eases at `steerRadPerS` and is reduced with speed. */
   steer: number;
   /** Locks the wheels marked `handbrake`. */
   handbrake: boolean;
@@ -275,7 +296,7 @@ export class WheelState {
   readonly spec: WheelSpec;
   /** The ray found ground within the spring's reach. */
   grounded = false;
-  /** How far the spring is compressed from `restLength`, metres (above `travel`: on the bump stop). */
+  /** How far the spring is compressed from `restLengthM`, metres (above `travelM`: on the bump stop). */
   compression = 0;
   /** Distance from the mount down to the wheel's centre, metres. */
   length: number;
@@ -297,7 +318,7 @@ export class WheelState {
 
   constructor(spec: WheelSpec) {
     this.spec = spec;
-    this.length = spec.restLength;
+    this.length = spec.restLengthM;
   }
 }
 
@@ -343,7 +364,7 @@ export const WHEELED_LOAD_SLOTS = 8;
  * and draw at `renderMatrix` / `wheelMatrix`.
  */
 export class WheeledBody {
-  readonly setup: WheeledBodySetup;
+  readonly setup: Readonly<WheeledBodySetup>;
   readonly world: CollisionWorld;
   /** Centre of mass, metres. */
   readonly position = new Float64Array(3);
@@ -357,7 +378,7 @@ export class WheeledBody {
   readonly wheels: readonly WheelState[];
   /**
    * The hull as spheres in the body's frame, four numbers each (x, y, z, radius): a grid along the box with
-   * `hullRadius`, then one per wheel at the wheel's highest place (the bump stop) with 0.8 of its radius, which the
+   * `hullRadiusM`, then one per wheel at the wheel's highest place (the bump stop) with 0.8 of its radius, which the
    * ground meets only when a spring is through its travel or the body lies on its side.
    */
   readonly hullSpheres: Float64Array;
@@ -404,9 +425,12 @@ export class WheeledBody {
   private readonly prevP = new Float64Array(3);
   private readonly prevQ = new Float64Array([0, 0, 0, 1]);
   private readonly fixed: FixedSteps;
-  /** The intent of the steps `advance` runs. */
+  /** The intent and hooks of the steps `advance` runs, and the number of the next step of that call. */
   private dueIntent: WheeledIntent | null = null;
-  private dueAfter: (() => void) | null = null;
+  private dueHooks: StepHooks<WheeledIntent> | null = null;
+  private dueIndex = 0;
+  /** The obstacle's box, reused by `syncObstacle`. */
+  private readonly obstacleBox: BoxShape = { x: 0, z: 0, halfX: 1, halfZ: 1, yawRad: 0, minY: 0, maxY: 1 };
   private sleepCount = 0;
   private heldAsleep = false;
   private obstacle = -1;
@@ -440,10 +464,10 @@ export class WheeledBody {
     const s = this.setup;
     if (!(s.stepHz > 0)) throw new Error('WheeledBody: stepHz must be positive');
     if (!(s.mass > 0)) throw new Error('WheeledBody: mass must be positive');
-    if (!(s.halfWidth > 0) || !(s.halfHeight > 0) || !(s.halfLength > 0)) throw new Error('WheeledBody: the hull needs positive half extents');
+    if (!(s.halfWidthM > 0) || !(s.halfHeightM > 0) || !(s.halfLengthM > 0)) throw new Error('WheeledBody: the hull needs positive half extents');
     if (s.wheels.length === 0 || s.wheels.length > MAX_WHEELS) throw new Error(`WheeledBody: 1 to ${MAX_WHEELS} wheels`);
     for (const w of s.wheels) {
-      if (!(w.radius > 0) || !(w.restLength > 0) || !(w.travel >= 0) || !(w.stiffness > 0) || !(w.damping >= 0)) {
+      if (!(w.radiusM > 0) || !(w.restLengthM > 0) || !(w.travelM >= 0) || !(w.stiffness > 0) || !(w.damping >= 0)) {
         throw new Error('WheeledBody: a wheel needs a positive radius, rest length and stiffness');
       }
     }
@@ -451,9 +475,9 @@ export class WheeledBody {
     this.fixed = new FixedSteps(this.dt, s.maxStepsPerAdvance);
     this.invMass = 1 / s.mass;
     // Box inertia from the hull's full sizes.
-    const w2 = 4 * s.halfWidth * s.halfWidth;
-    const h2 = 4 * s.halfHeight * s.halfHeight;
-    const l2 = 4 * s.halfLength * s.halfLength;
+    const w2 = 4 * s.halfWidthM * s.halfWidthM;
+    const h2 = 4 * s.halfHeightM * s.halfHeightM;
+    const l2 = 4 * s.halfLengthM * s.halfLengthM;
     const k = (s.mass / 12) * (s.inertiaScale > 0 ? s.inertiaScale : 1);
     this.ownI[0] = k * (h2 + l2);
     this.ownI[1] = k * (w2 + l2);
@@ -469,17 +493,17 @@ export class WheeledBody {
     this.spinRate = new Float64Array(n);
     this.sleepComp = new Float64Array(n);
     this.tw = new Float64Array(n * 16);
-    for (let i = 0; i < n; i++) this.prevLen[i] = s.wheels[i]!.restLength;
+    for (let i = 0; i < n; i++) this.prevLen[i] = s.wheels[i]!.restLengthM;
     let nd = 0;
     for (const w of s.wheels) if (w.driven) nd++;
     this.nDriven = nd;
-    this.sleepSteps = Math.max(1, Math.round(s.sleepSeconds * s.stepHz));
+    this.sleepSteps = Math.max(1, Math.round(s.sleepS * s.stepHz));
     // Hull spheres: a grid of columns, rows and a line along the length, no farther apart than 1.5 radii.
-    const r = s.hullRadius > 0 ? s.hullRadius : 0.75 * Math.min(s.halfWidth, s.halfHeight);
+    const r = s.hullRadiusM > 0 ? s.hullRadiusM : 0.75 * Math.min(s.halfWidthM, s.halfHeightM);
     this.hullRadius = r;
-    const ex = s.halfWidth - r;
-    const ey = s.halfHeight - r;
-    const ez = s.halfLength - r;
+    const ex = s.halfWidthM - r;
+    const ey = s.halfHeightM - r;
+    const ez = s.halfLengthM - r;
     const nx = ex > 1e-6 ? 2 : 1;
     const ny = ey > 1e-6 ? 2 : 1;
     const nz = ez > 1e-6 ? Math.max(2, Math.ceil((2 * ez) / (1.5 * r)) + 1) : 1;
@@ -503,8 +527,8 @@ export class WheeledBody {
       }
     }
     for (const w of s.wheels) {
-      const y = w.y - (w.restLength - w.travel);
-      const wr = s.wheelSphereShare * w.radius;
+      const y = w.y - (w.restLengthM - w.travelM);
+      const wr = s.wheelSphereShare * w.radiusM;
       spheres[at++] = w.x;
       spheres[at++] = y;
       spheres[at++] = w.z;
@@ -596,8 +620,8 @@ export class WheeledBody {
     let sum = 0;
     for (const w of s.wheels) {
       let c = load / w.stiffness;
-      if (c > w.travel) c = w.travel;
-      sum += w.radius + w.restLength - c - w.y;
+      if (c > w.travelM) c = w.travelM;
+      sum += w.radiusM + w.restLengthM - c - w.y;
     }
     return sum / s.wheels.length;
   }
@@ -619,7 +643,7 @@ export class WheeledBody {
   /**
    * Puts the centre of mass at a point, upright and turned to `yaw` (view convention; left out, the heading it has),
    * with no velocity; the wheels hang at full droop and the body settles on them in the next steps. `y` = ground +
-   * `restHeight` sets it down at rest. As `Walker.teleport`.
+   * `restHeight` sets it down at rest (`setDown`). As `Walker.teleport`.
    */
   teleport(x: number, y: number, z: number, yaw?: number): void {
     if (yaw === undefined) yaw = this.yaw;
@@ -651,7 +675,7 @@ export class WheeledBody {
       const w = this.wheels[i]!;
       w.grounded = false;
       w.compression = 0;
-      w.length = w.spec.restLength;
+      w.length = w.spec.restLengthM;
       w.load = 0;
       w.slip = 0;
       w.steer = 0;
@@ -666,12 +690,20 @@ export class WheeledBody {
   }
 
   /**
+   * Puts the body upright at rest on the ground at the column (x, z), as `teleport` does: its centre of mass
+   * `restHeight` over the highest surface there (`topAt`), turned to `yaw` (left out: the heading it has).
+   */
+  setDown(x: number, z: number, yaw?: number): void {
+    this.teleport(x, this.world.topAt(x, z) + this.restHeight, z, yaw);
+  }
+
+  /**
    * Sets the body upright on its wheels where it is, keeping its heading (after a roll onto the side or upside down): the
-   * ground under the centre of mass (`groundAt` from `uprightProbeHeight` above it) plus `restHeight`.
+   * ground under the centre of mass (`groundBelow` from `uprightProbeHeightM` above it) plus `restHeight`.
    */
   setUpright(): void {
     const p = this.position;
-    const g = this.world.groundAt(p[0]!, p[2]!, p[1]! + this.setup.uprightProbeHeight, 0);
+    const g = this.world.groundBelow(p[0]!, p[1]! + this.setup.uprightProbeHeightM, p[2]!, 0);
     this.teleport(p[0]!, g + this.restHeight, p[2]!);
   }
 
@@ -696,7 +728,7 @@ export class WheeledBody {
 
   /**
    * Adds a force (N, world) at a world point to the body's next step, and only to that one: call it before every step
-   * the force lasts (from `afterStep` of `advance`, which runs before the next step). Forces of several calls add up.
+   * the force lasts (from the `afterStep` hook of `advance`, which runs before the next step). Forces of several calls add up.
    * Wakes the body, so a force that never ends keeps it awake; a weight carried along is a load (`setLoad`) instead.
    */
   applyForce(px: number, py: number, pz: number, fx: number, fy: number, fz: number): void {
@@ -758,25 +790,30 @@ export class WheeledBody {
 
   /**
    * Advances by real seconds in fixed steps; returns the number of steps taken. Leftover time carries to the next call,
-   * so one call of 1/30 s and two of 1/60 s end in the same place. `afterStep`, when given, is called after every
-   * step: the place for what has to follow each step (a force for the next one, an obstacle in the collision world, a
-   * timeline). It may change `intent` for the next step.
+   * so one call of 1/30 s and two of 1/60 s end in the same place. `hooks.beforeStep` may change `intent` before every
+   * step; `hooks.afterStep` follows every step: the place for what has to follow each step (a force for the next one,
+   * an obstacle in the collision world, a timeline).
    */
-  advance(dt: number, intent: WheeledIntent, afterStep?: () => void): number {
+  advance(dt: number, intent: WheeledIntent, hooks?: StepHooks<WheeledIntent>): number {
     if (GROUP_OF.has(this)) throw new Error('WheeledBody.advance: the body is in a WheeledGroup; advance the group');
     if (!(dt > 0)) return 0;
     this.dueIntent = intent;
-    this.dueAfter = afterStep ?? null;
+    this.dueHooks = hooks ?? null;
+    this.dueIndex = 0;
     const n = this.fixed.advance(dt, this.stepDue, this.setup.maxStepsPerAdvance);
     this.dueIntent = null;
-    this.dueAfter = null;
+    this.dueHooks = null;
     return n;
   }
 
-  /** One step due in `advance`, then its hook. */
+  /** One step due in `advance`, between its hooks. */
   private readonly stepDue = (): void => {
-    this.step(this.dueIntent!);
-    if (this.dueAfter) this.dueAfter();
+    const it = this.dueIntent!;
+    const hooks = this.dueHooks;
+    const i = this.dueIndex++;
+    if (hooks?.beforeStep) hooks.beforeStep(it, i);
+    this.step(it);
+    if (hooks?.afterStep) hooks.afterStep(i);
   };
 
   /** One fixed step (for scripts, tests and `WheeledGroup`). */
@@ -807,9 +844,9 @@ export class WheeledBody {
     this.updateRotation();
     const fwdSpeed = this.forwardSpeed;
     const absFwd = fwdSpeed < 0 ? -fwdSpeed : fwdSpeed;
-    const fall = s.steerFallSpeed > 0 ? absFwd / s.steerFallSpeed : 0;
-    const want = (steer * s.maxSteer) / (1 + fall * fall);
-    const lim = s.steerRate * h;
+    const fall = s.steerFallSpeedMps > 0 ? absFwd / s.steerFallSpeedMps : 0;
+    const want = (steer * s.maxSteerRad) / (1 + fall * fall);
+    const lim = s.steerRadPerS * h;
     const ds = want - this.steerAngle;
     this.steerAngle += ds > lim ? lim : ds < -lim ? -lim : ds;
     for (const ws of this.wheels) ws.steer = ws.spec.steers ? this.steerAngle : 0;
@@ -840,11 +877,11 @@ export class WheeledBody {
     let drive = 0;
     let brakeIn = brake;
     if (throttle > 0) {
-      if (fwdSpeed < -s.reverseEngageSpeed) brakeIn = brakeIn > throttle ? brakeIn : throttle;
-      else drive = throttle * driveCurve(fwdSpeed > 0 ? fwdSpeed : 0, s.driveForce, s.topSpeed);
+      if (fwdSpeed < -s.reverseEngageSpeedMps) brakeIn = brakeIn > throttle ? brakeIn : throttle;
+      else drive = throttle * driveCurve(fwdSpeed > 0 ? fwdSpeed : 0, s.driveForce, s.topSpeedMps);
     } else if (throttle < 0) {
-      if (fwdSpeed > s.reverseEngageSpeed) brakeIn = brakeIn > -throttle ? brakeIn : -throttle;
-      else drive = throttle * driveCurve(fwdSpeed < 0 ? -fwdSpeed : 0, s.reverseForce, s.reverseSpeed);
+      if (fwdSpeed > s.reverseEngageSpeedMps) brakeIn = brakeIn > -throttle ? brakeIn : -throttle;
+      else drive = throttle * driveCurve(fwdSpeed < 0 ? -fwdSpeed : 0, s.reverseForce, s.reverseSpeedMps);
     }
 
     // Phase A: gravity, drag, the springs and a force asked for this step, as forces over the step.
@@ -892,8 +929,8 @@ export class WheeledBody {
       const dn = -(R[3]! * n[0]! + R[4]! * n[1]! + R[5]! * n[2]!);
       const rate = dn < -0.1 ? (vmx * n[0]! + vmy * n[1]! + vmz * n[2]!) / dn : 0;
       const c = ws.compression;
-      let force = sp.stiffness * (c < sp.travel ? c : sp.travel) + sp.damping * rate;
-      if (c > sp.travel) force += s.bumpStopFactor * sp.stiffness * (c - sp.travel);
+      let force = sp.stiffness * (c < sp.travelM ? c : sp.travelM) + sp.damping * rate;
+      if (c > sp.travelM) force += s.bumpStopFactor * sp.stiffness * (c - sp.travelM);
       if (force < 0) force = 0;
       ws.load = force;
       const rx = ws.contact[0]! - p[0]!;
@@ -1083,14 +1120,22 @@ export class WheeledBody {
     // Horizontal axes of the box: right (cos, −sin) and back (sin, cos) in x, z.
     const rx = sc[1], rz = -sc[0];
     const bx = sc[0], bz = sc[1];
-    const hw = s.halfWidth, hh = s.halfHeight, hl = s.halfLength;
+    const hw = s.halfWidthM, hh = s.halfHeightM, hl = s.halfLengthM;
     const halfX = abs(R[0]! * rx + R[2]! * rz) * hw + abs(R[3]! * rx + R[5]! * rz) * hh + abs(R[6]! * rx + R[8]! * rz) * hl;
     const halfZ = abs(R[0]! * bx + R[2]! * bz) * hw + abs(R[3]! * bx + R[5]! * bz) * hh + abs(R[6]! * bx + R[8]! * bz) * hl;
     const halfY = abs(R[1]!) * hw + abs(R[4]!) * hh + abs(R[7]!) * hl;
+    const box = this.obstacleBox;
+    box.x = cx;
+    box.z = cz;
+    box.halfX = halfX;
+    box.halfZ = halfZ;
+    box.yawRad = yaw;
+    box.minY = cy - halfY;
+    box.maxY = cy + halfY;
     if (this.obstacle >= 0 && this.world.has(this.obstacle)) {
-      this.world.setBox(this.obstacle, cx, cz, halfX, halfZ, yaw, cy - halfY, cy + halfY);
+      this.world.setBox(this.obstacle, box);
     } else {
-      this.obstacle = this.world.addBox(cx, cz, halfX, halfZ, yaw, cy - halfY, cy + halfY, { standable: false, blocksSight: false, tag: s.obstacleTag });
+      this.obstacle = this.world.addBox({ ...box, standable: false, blocksSight: false, tag: s.obstacleTag });
     }
     return this.obstacle;
   }
@@ -1214,24 +1259,16 @@ export class WheeledBody {
     this.updateRotation();
   }
 
-  /** This body as a part of a simulation's state (`Simulation.addState`), like `Walker.simState`. */
-  simState(name: string): WalkerSimState {
-    const buf = new Uint8Array(this.stateBytes);
-    return {
-      name,
-      save: (w) => w.bytes(this.saveState(buf)),
-      load: (r) => {
-        r.into(buf);
-        this.loadState(buf);
-      },
-    };
+  /** This body as a part of a simulation's state (`Simulation.addState`), like `Walker.simState`: throws unless `sim.hz` equals `stepHz`. */
+  simState(name: string, sim: { readonly hz: number }): BodySimState {
+    return bodySimState('WheeledBody', name, sim, this.setup.stepHz, this.stateBytes, (out) => this.saveState(out), (b) => this.loadState(b));
   }
 
   /**
    * Pushes this body and `other` apart where their hulls' spheres overlap: equal and opposite impulses with the
    * restitution and the hull friction (the smaller of the two bodies' values), and the overlap taken out of their
-   * positions in the ratio of their masses. Call it after both took the same step (`collideWheeledBodies`,
-   * `WheeledGroup`). Returns whether they touched; wakes both when they did.
+   * positions in the ratio of their inverse masses (the lighter body moves farther). Call it after both took the same
+   * step (`collideWheeledBodies`, `WheeledGroup`). Returns whether they touched; wakes both when they did.
    */
   collide(other: WheeledBody): boolean {
     if (other === this) return false;
@@ -1319,7 +1356,7 @@ export class WheeledBody {
     }
     const e = this.setup.restitution < other.setup.restitution ? this.setup.restitution : other.setup.restitution;
     const mu = this.setup.hullFriction < other.setup.hullFriction ? this.setup.hullFriction : other.setup.hullFriction;
-    const bounceMin = this.setup.bounceSpeed > other.setup.bounceSpeed ? this.setup.bounceSpeed : other.setup.bounceSpeed;
+    const bounceMin = this.setup.bounceSpeedMps > other.setup.bounceSpeedMps ? this.setup.bounceSpeedMps : other.setup.bounceSpeedMps;
     for (let k = 0; k < n; k++) {
       const b = k * 12;
       c[b + 10] = this.relNormal(other, c, b);
@@ -1587,7 +1624,7 @@ export class WheeledBody {
       const mx = p[0]! + this.ox;
       const my = p[1]! + this.oy;
       const mz = p[2]! + this.oz;
-      const reach = sp.restLength + sp.radius;
+      const reach = sp.restLengthM + sp.radiusM;
       if (world.raycast(mx, my, mz, dx, dy, dz, reach, hit)) {
         let nx = hit.nx;
         let ny = hit.ny;
@@ -1597,10 +1634,10 @@ export class WheeledBody {
           ny = -dy;
           nz = -dz;
         }
-        const len = hit.t - sp.radius;
+        const len = hit.t - sp.radiusM;
         ws.grounded = true;
-        ws.compression = sp.restLength - len;
-        const minLen = sp.restLength - sp.travel;
+        ws.compression = sp.restLengthM - len;
+        const minLen = sp.restLengthM - sp.travelM;
         ws.length = len > minLen ? len : minLen;
         ws.contact[0] = hit.x;
         ws.contact[1] = hit.y;
@@ -1613,7 +1650,7 @@ export class WheeledBody {
       } else {
         ws.grounded = false;
         const len = this.prevLen[i]! + DROOP_SPEED * h;
-        ws.length = len < sp.restLength ? len : sp.restLength;
+        ws.length = len < sp.restLengthM ? len : sp.restLengthM;
         ws.compression = 0;
         ws.surface = -2;
         ws.surfaceTag = -1;
@@ -1625,7 +1662,7 @@ export class WheeledBody {
    * The tyres' impulses over the step, solved a few times round the wheels: each wheel's impulse in its contact plane
    * is accumulated and clamped, so a wheel holds the body still where its grip allows and slides where it does not.
    * Along the rolling: the drive, plus a friction against rolling bounded by the brake, the rolling resistance and the
-   * engine braking. Sideways: a hold bounded by the slip curve × grip (a full static hold below `lowSpeed`). Both
+   * engine braking. Sideways: a hold bounded by the slip curve × grip (a full static hold below `lowSpeedMps`). Both
    * inside the circle of grip × load. A wheel locked by the handbrake holds along its rolling with its whole grip and
    * sideways with `handbrakeGrip` of it (an ellipse).
    */
@@ -1679,10 +1716,10 @@ export class WheeledBody {
       // Sideways bound from the slip angle, blended into a full hold at low speed.
       const absL = vl < 0 ? -vl : vl;
       const absS = vs < 0 ? -vs : vs;
-      const alpha = detAtan2(absS, absL > s.lowSpeed ? absL : s.lowSpeed);
-      const x = s.peakSlip > 0 ? alpha / s.peakSlip : 1;
+      const alpha = detAtan2(absS, absL > s.lowSpeedMps ? absL : s.lowSpeedMps);
+      const x = s.peakSlipRad > 0 ? alpha / s.peakSlipRad : 1;
       let curve = x < 1 ? x * (2 - x) : 1 - (1 - s.slideGrip) * (x - 1 < 2 ? (x - 1) / 2 : 1);
-      if (absL < s.lowSpeed && s.lowSpeed > 0) curve += (1 - curve) * (1 - absL / s.lowSpeed);
+      if (absL < s.lowSpeedMps && s.lowSpeedMps > 0) curve += (1 - curve) * (1 - absL / s.lowSpeedMps);
       const b = i * 16;
       t[b] = fx;
       t[b + 1] = fy;
@@ -1772,7 +1809,7 @@ export class WheeledBody {
       const vs = ux * t[b + 3]! + uy * t[b + 4]! + uz * t[b + 5]!;
       const locked = this.tyreLocked[i] === 1;
       ws.slip = locked ? Math.sqrt(vl * vl + vs * vs) : vs < 0 ? -vs : vs;
-      this.spinRate[i] = locked ? 0 : vl / ws.spec.radius;
+      this.spinRate[i] = locked ? 0 : vl / ws.spec.radiusM;
     }
   }
 
@@ -1860,7 +1897,7 @@ export class WheeledBody {
       // Target normal speed: a fast impact that touches within the sub-step bounces (across a gap of at most the
       // sub-step's travel); otherwise across a gap, at most closing it; in touch, none.
       const depth = c[b + 6]!;
-      const bounce = v0 < -s.bounceSpeed && (depth >= 0 || v0 * hs < depth);
+      const bounce = v0 < -s.bounceSpeedMps && (depth >= 0 || v0 * hs < depth);
       c[b + 9] = bounce ? -s.restitution * v0 : depth < 0 ? depth / hs : 0;
       c[b + 10] = 0; // friction impulse x, y, z
       c[b + 11] = 0;
@@ -2018,7 +2055,10 @@ export class WheeledGroup {
   private readonly head = new Float64Array(GROUP_HEADER);
   private readonly headView = new Uint8Array(this.head.buffer);
   private dueIntents: readonly (WheeledIntent | null | undefined)[] = [];
-  private dueAfter: ((touching: number) => void) | null = null;
+  private dueHooks: StepHooks<readonly (WheeledIntent | null | undefined)[]> | null = null;
+  private dueIndex = 0;
+  /** Pairs of bodies that touched in the last step. */
+  touching = 0;
 
   constructor(bodies: readonly WheeledBody[]) {
     if (bodies.length === 0) throw new Error('WheeledGroup: at least one body');
@@ -2042,27 +2082,31 @@ export class WheeledGroup {
 
   /**
    * Runs the fixed steps due in `dt` real seconds (as `WheeledBody.advance`); `intents[i]` drives body i (null: idle).
-   * `afterStep`, when given, is called after every step with the number of touching pairs: the place for what has to
-   * follow each step (obstacles in the collision world, timelines, marks on the ground). It may change `intents` for
-   * the next step.
+   * `hooks.beforeStep` may change `intents` (the array the caller owns) before every step; `hooks.afterStep` follows
+   * every step: the place for obstacles in the collision world, timelines, marks on the ground (`touching` counts the
+   * pairs that touched in it).
    */
-  advance(dt: number, intents: readonly (WheeledIntent | null | undefined)[], afterStep?: (touching: number) => void): number {
+  advance(dt: number, intents: readonly (WheeledIntent | null | undefined)[], hooks?: StepHooks<readonly (WheeledIntent | null | undefined)[]>): number {
     if (!(dt > 0)) return 0;
     this.dueIntents = intents;
-    this.dueAfter = afterStep ?? null;
+    this.dueHooks = hooks ?? null;
+    this.dueIndex = 0;
     const n = this.fixed.advance(dt, this.stepDue);
     this.dueIntents = [];
-    this.dueAfter = null;
+    this.dueHooks = null;
     return n;
   }
 
-  /** One step due in `advance`, then its hook. */
+  /** One step due in `advance`, between its hooks. */
   private readonly stepDue = (): void => {
-    const touching = this.step(this.dueIntents);
-    if (this.dueAfter) this.dueAfter(touching);
+    const hooks = this.dueHooks;
+    const i = this.dueIndex++;
+    if (hooks?.beforeStep) hooks.beforeStep(this.dueIntents, i);
+    this.step(this.dueIntents);
+    if (hooks?.afterStep) hooks.afterStep(i);
   };
 
-  /** One fixed step of every body, then the pairs. Returns the number of touching pairs. */
+  /** One fixed step of every body, then the pairs. Returns the number of touching pairs (also kept in `touching`). */
   step(intents: readonly (WheeledIntent | null | undefined)[]): number {
     const bs = this.bodies;
     for (let i = 0; i < bs.length; i++) bs[i]!.step(intents[i] ?? this.idle);
@@ -2070,6 +2114,7 @@ export class WheeledGroup {
     for (let i = 0; i < bs.length; i++) {
       for (let j = i + 1; j < bs.length; j++) if (bs[i]!.collide(bs[j]!)) touching++;
     }
+    this.touching = touching;
     return touching;
   }
 
@@ -2115,17 +2160,9 @@ export class WheeledGroup {
     this.fixed.leftover = leftover;
   }
 
-  /** This group as a part of a simulation's state (`Simulation.addState`), like `WheeledBody.simState`. */
-  simState(name: string): WalkerSimState {
-    const buf = new Uint8Array(this.stateBytes);
-    return {
-      name,
-      save: (w) => w.bytes(this.saveState(buf)),
-      load: (r) => {
-        r.into(buf);
-        this.loadState(buf);
-      },
-    };
+  /** This group as a part of a simulation's state (`Simulation.addState`), like `WheeledBody.simState`: throws unless `sim.hz` equals the bodies' `stepHz`. */
+  simState(name: string, sim: { readonly hz: number }): BodySimState {
+    return bodySimState('WheeledGroup', name, sim, this.bodies[0]!.setup.stepHz, this.stateBytes, (out) => this.saveState(out), (b) => this.loadState(b));
   }
 }
 

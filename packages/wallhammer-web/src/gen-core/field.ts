@@ -62,15 +62,15 @@ export class SegmentField {
   }
 
   /**
-   * Distance to the nearest segment reduced by its half width, at most `maxDistance`.
+   * Distance to the nearest segment reduced by its half width, at most `maxDistanceM`.
    * `skipOwner` omits the segments of one line.
    */
-  distance(x: number, z: number, maxDistance: number, skipOwner = -1): number {
-    let best = maxDistance;
-    const c0 = this.col(x - maxDistance);
-    const c1 = this.col(x + maxDistance);
-    const r0 = this.row(z - maxDistance);
-    const r1 = this.row(z + maxDistance);
+  distance(x: number, z: number, maxDistanceM: number, skipOwner = -1): number {
+    let best = maxDistanceM;
+    const c0 = this.col(x - maxDistanceM);
+    const c1 = this.col(x + maxDistanceM);
+    const r0 = this.row(z - maxDistanceM);
+    const r1 = this.row(z + maxDistanceM);
     const s = this.segs;
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
@@ -140,20 +140,20 @@ export class OutlineField {
   }
 
   /**
-   * Distance from a point to the nearest outline in metres, at most `maxDistance`. Negative inside a polygon.
+   * Distance from a point to the nearest outline in metres, at most `maxDistanceM`. Negative inside a polygon.
    * Computed exactly to the polygon edges, not from the raster.
    */
-  distance(x: number, z: number, maxDistance = OUTLINE_SEARCH_M): number {
-    const d = this.segments.distance(x, z, maxDistance);
+  distance(x: number, z: number, maxDistanceM = OUTLINE_SEARCH_M): number {
+    const d = this.segments.distance(x, z, maxDistanceM);
     return this.inside(x, z) ? -d : d;
   }
 
   /** The field written out to a raster with step `step` (value at the cell centre), for textures and debugging. */
-  rasterize(step: number, maxDistance = OUTLINE_SEARCH_M): { data: Float32Array; cols: number; rows: number; step: number } {
+  rasterize(step: number, maxDistanceM = OUTLINE_SEARCH_M): { data: Float32Array; cols: number; rows: number; step: number } {
     const cols = Math.ceil(this.sizeX / step);
     const rows = Math.ceil(this.sizeZ / step);
     const data = new Float32Array(cols * rows);
-    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) data[j * cols + i] = this.distance((i + 0.5) * step, (j + 0.5) * step, maxDistance);
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) data[j * cols + i] = this.distance((i + 0.5) * step, (j + 0.5) * step, maxDistanceM);
     return { data, cols, rows, step };
   }
 }

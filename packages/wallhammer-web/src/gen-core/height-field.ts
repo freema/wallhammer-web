@@ -1,20 +1,57 @@
 // Height field: a regular grid of heights with a bilinear height query and grid normals.
 
+export interface HeightFieldOptions {
+  /** Distance between neighbouring vertices along x and z, metres. */
+  stepM: number;
+  /** Vertices along x (columns) and along z (rows), each at least 2. */
+  cols: number;
+  rows: number;
+  /** Heights in metres, `cols` × `rows`, row by row from the lowest z, each row from the lowest x. */
+  heights: Float32Array;
+  /** World x and z of vertex (0, 0), metres. Default 0. */
+  originX?: number;
+  originZ?: number;
+}
+
+export interface HeightFieldSampleOptions extends Omit<HeightFieldOptions, 'heights'> {
+  /** Height at the world point (x, z), metres: called once per vertex, row by row from the lowest z. */
+  heightAt(x: number, z: number): number;
+}
+
+export interface HeightFieldDecimateOptions extends Omit<HeightFieldOptions, 'heights'> {
+  /** Heights of the dense grid, `cols` × `rows` (any array of numbers). */
+  heights: ArrayLike<number>;
+  /** Keep every n-th vertex (1: all). */
+  every: number;
+  /** Every kept height becomes height × scale + offset. Default 1 and 0. */
+  scale?: number;
+  offset?: number;
+}
+
 export class HeightField {
-  /** Vertex spacing in metres. */
-  readonly step: number;
+  /** Distance between neighbouring vertices, metres. */
+  readonly stepM: number;
   readonly cols: number;
   readonly rows: number;
-  /** Heights in metres above sea level, row by row from the north. */
+  /** Heights in metres, row by row from the lowest z. */
   readonly heights: Float32Array;
+  /** World x and z of vertex (0, 0), metres. */
+  readonly originX: number;
+  readonly originZ: number;
   readonly minY: number;
   readonly maxY: number;
 
-  constructor(step: number, cols: number, rows: number, heights: Float32Array) {
-    this.step = step;
+  constructor(o: HeightFieldOptions) {
+    const { stepM, cols, rows, heights } = o;
+    if (!(stepM > 0)) throw new Error('HeightField: stepM must be positive');
+    if (!(cols >= 2 && rows >= 2) || cols % 1 !== 0 || rows % 1 !== 0) throw new Error('HeightField: cols and rows must be whole numbers of at least 2');
+    if (heights.length !== cols * rows) throw new Error(`HeightField: ${heights.length} heights for ${cols} × ${rows} vertices`);
+    this.stepM = stepM;
     this.cols = cols;
     this.rows = rows;
     this.heights = heights;
+    this.originX = o.originX ?? 0;
+    this.originZ = o.originZ ?? 0;
     let lo = Infinity;
     let hi = -Infinity;
     for (const h of heights) {
@@ -25,19 +62,47 @@ export class HeightField {
     this.maxY = hi;
   }
 
+  /**
+   * A field filled from a function: the height of vertex (i, j) is `heightAt(originX + i · stepM, originZ + j ·
+   * stepM)`, stored as a 32-bit float.
+   */
+  static sample(o: HeightFieldSampleOptions): HeightField {
+    const { stepM, cols, rows } = o;
+    const ox = o.originX ?? 0;
+    const oz = o.originZ ?? 0;
+    const heights = new Float32Array(Math.max(0, cols * rows));
+    for (let j = 0; j < rows; j++) {
+      const z = oz + j * stepM;
+      for (let i = 0; i < cols; i++) heights[j * cols + i] = o.heightAt(ox + i * stepM, z);
+    }
+    return new HeightField({ stepM, cols, rows, heights, originX: ox, originZ: oz });
+  }
+
+  /** Extent along x and z, metres. */
   get sizeX(): number {
-    return (this.cols - 1) * this.step;
+    return (this.cols - 1) * this.stepM;
   }
 
   get sizeZ(): number {
-    return (this.rows - 1) * this.step;
+    return (this.rows - 1) * this.stepM;
+  }
+
+  /** Whether the world point (x, z) lies on the grid (its edges included). */
+  contains(x: number, z: number): boolean {
+    const u = x - this.originX;
+    const v = z - this.originZ;
+    return u >= 0 && v >= 0 && u <= this.sizeX && v <= this.sizeZ;
   }
 
   /**
-   * Thins a denser grid to every n-th vertex. The height of a new vertex is a weighted average of its 3 × 3 neighbourhood,
-   * so the thinning does not pick random spikes.
+   * Thins a denser grid to every n-th vertex (`every`). The height of a new vertex is a weighted average of its 3 × 3
+   * neighbourhood, so the thinning does not pick random spikes. The new field has the same origin and a step of
+   * `stepM` × `every`.
    */
-  static decimate(step: number, cols: number, rows: number, src: ArrayLike<number>, scale: number, offset: number, n: number): HeightField {
+  static decimate(o: HeightFieldDecimateOptions): HeightField {
+    const { stepM: step, cols, rows, heights: src, every: n } = o;
+    const scale = o.scale ?? 1;
+    const offset = o.offset ?? 0;
     const c2 = Math.floor((cols - 1) / n) + 1;
     const r2 = Math.floor((rows - 1) / n) + 1;
     const out = new Float32Array(c2 * r2);
@@ -59,7 +124,7 @@ export class HeightField {
         out[j * c2 + i] = n === 1 ? src[j * cols + i]! * scale + offset : (sum / wsum) * scale + offset;
       }
     }
-    return new HeightField(step * n, c2, r2, out);
+    return new HeightField({ stepM: step * n, cols: c2, rows: r2, heights: out, originX: o.originX, originZ: o.originZ });
   }
 
   /**
@@ -106,10 +171,14 @@ export class HeightField {
     return out;
   }
 
-  /** Height at a point. Computed per triangle exactly as the mesh draws them, so objects sit precisely on the surface. */
+  /**
+   * Height at the world point (x, z). Computed per triangle exactly as the mesh draws them, so objects sit precisely
+   * on the surface. Off the grid it is clamped: the height at the nearest point of the grid's edge (`contains` tells);
+   * the far edges are read 1/10,000 of a step inside.
+   */
   heightAt(x: number, z: number): number {
-    const gx = Math.min(Math.max(x / this.step, 0), this.cols - 1.0001);
-    const gz = Math.min(Math.max(z / this.step, 0), this.rows - 1.0001);
+    const gx = Math.min(Math.max((x - this.originX) / this.stepM, 0), this.cols - 1.0001);
+    const gz = Math.min(Math.max((z - this.originZ) / this.stepM, 0), this.rows - 1.0001);
     const i = Math.floor(gx);
     const j = Math.floor(gz);
     const fx = gx - i;
@@ -126,7 +195,7 @@ export class HeightField {
 
   /** Normal of grid vertex (i, j), same as in `heightFieldMesh`: from the difference of neighbouring heights. */
   vertexNormal(i: number, j: number): [number, number, number] {
-    const { cols, rows, step, heights } = this;
+    const { cols, rows, stepM: step, heights } = this;
     const h = (ii: number, jj: number): number => heights[Math.min(rows - 1, Math.max(0, jj)) * cols + Math.min(cols - 1, Math.max(0, ii))]!;
     const dx = (h(i + 1, j) - h(i - 1, j)) / (2 * step);
     const dz = (h(i, j + 1) - h(i, j - 1)) / (2 * step);

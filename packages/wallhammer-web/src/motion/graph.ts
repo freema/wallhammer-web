@@ -385,7 +385,7 @@ export class MotionGraph<P = void> {
   readonly def: MotionGraphDef<P>;
   /** Passed to the sources' `sample` as `params`. */
   input: P;
-  /** Parameters, triggers and active states; `save` and `restore` copy it. */
+  /** Parameters, triggers and active states; `saveState` and `loadState` copy it. */
   readonly data: Float64Array;
   /** Events that did not fit between two `drainEvents` calls (counted, then lost). */
   droppedEvents = 0;
@@ -608,23 +608,27 @@ export class MotionGraph<P = void> {
     d[e + 5] = 0;
   }
 
-  /** Bytes of the state (a copy, or written into `out` at `offset`). Drain the events first: they are not saved. */
-  save(out?: Uint8Array, offset = 0): Uint8Array {
+  /**
+   * Bytes of the state (a copy, or written into `out` at `offset`; `stateBytes` of them). Drain the events first: they
+   * are not saved.
+   */
+  saveState(out?: Uint8Array, offset = 0): Uint8Array {
     if (!out) return this.bytes.slice();
+    if (out.length < offset + this.bytes.length) throw new Error('MotionGraph.saveState: the output is too short');
     out.set(this.bytes, offset);
     return out;
   }
 
-  /** Brings back a state saved by `save` of a figure with the same description. */
-  restore(bytes: Uint8Array, offset = 0): void {
-    if (bytes.length - offset < this.bytes.length) throw new Error('MotionGraph.restore: too few bytes');
+  /** Brings back a state saved by `saveState` of a figure with the same description. */
+  loadState(bytes: Uint8Array, offset = 0): void {
+    if (bytes.length - offset < this.bytes.length) throw new Error('MotionGraph.loadState: too few bytes');
     this.bytes.set(bytes.subarray(offset, offset + this.bytes.length));
-    if (this.data[0] !== FORMAT) throw new Error('MotionGraph.restore: not a motion graph state');
+    if (this.data[0] !== FORMAT) throw new Error('MotionGraph.loadState: not a motion graph state');
     this.eventCount = 0;
   }
 
-  /** Bytes `save` writes. */
-  get byteLength(): number {
+  /** Bytes `saveState` writes. */
+  get stateBytes(): number {
     return this.bytes.length;
   }
 

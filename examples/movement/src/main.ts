@@ -52,15 +52,14 @@
 import { definePalette } from 'wallhammer-web/core';
 import { heightFieldMesh } from 'wallhammer-web/gen-mesh';
 import { FollowRig } from 'wallhammer-web/camera';
-import { bindWalkInput } from 'wallhammer-web/platform';
+import { bindKeys, bindWalkInput, pageParams } from 'wallhammer-web/platform';
 import type { WalkInputState } from 'wallhammer-web/platform';
 import { InstanceSetLayer, MeshLayer } from 'wallhammer-web/render';
 import type { Material } from 'wallhammer-web/render';
 import { collisionPick, createEngine, installEngineMarking } from 'wallhammer-web/runtime';
-import { collisionLines, formatProfile, profileFrame } from 'wallhammer-web/tools';
+import { collisionLines, exposeScriptApi, formatProfile, profileFrame } from 'wallhammer-web/tools';
 import type { FrameProfile } from 'wallhammer-web/tools';
-import { DEFAULT_WALKER, WALKER_TUNING_KEYS, Walker, newFlightAssistInput, newFlyingIntent, newWalkIntent } from 'wallhammer-web/world';
-import type { WalkerTuning } from 'wallhammer-web/world';
+import { DEFAULT_WALKER, Walker, newFlightAssistInput, newFlyingIntent, newWalkIntent, walkIntentFromView } from 'wallhammer-web/world';
 import { FigureParts } from '../../shared/src/figures/parts.ts';
 import { PATHFINDER_TAIL } from '../../shared/src/figures/pathfinder.ts';
 import { MOVE_PROFILES, MOVE_PROFILE_NAMES } from '../../shared/src/figures/profiles.ts';
@@ -72,10 +71,10 @@ import { GLIDER_ASSIST, GLIDE_REACH_M, Glide } from './glide.ts';
 import type { GlideStatus } from './glide.ts';
 import { MEMBRANE_UNDER } from '../../shared/src/figures/glider.ts';
 import { Membrane } from '../../shared/src/figures/membrane.ts';
-import { COURSE_SIZE_M, FLIGHT_AREA, FLIGHT_CEILING_M, LIMIT_TAG, OUTER_M, STATIONS, buildCourse, stationAt } from './course.ts';
+import { COURSE_SIZE_M, FLIGHT_AREA, FLIGHT_CEILING_M, LIMIT_TAG, STATIONS, buildCourse, stationAt } from './course.ts';
 import { driveTo, walkState } from './drive.ts';
 import type { DriveOptions, WalkState } from './drive.ts';
-import { Figure, shiftedXZ, solidsMesh } from './meshes.ts';
+import { Figure, solidsMesh } from './meshes.ts';
 import { FigureMotion } from './pose.ts';
 import type { MotionSample } from './pose.ts';
 import { CAR_MATERIAL, FIGURE_MATERIAL, GROUND_MATERIAL, PATHFINDER_MATERIAL, SOLID_MATERIAL, TRACE_MATERIAL, WIRE_MATERIAL } from './shaders.ts';
@@ -84,8 +83,9 @@ import type { CarPlace, DriveStatus } from './car.ts';
 import { CarView } from './car-view.ts';
 import { Traces } from './traces.ts';
 
-const q = new URLSearchParams(location.hash.slice(1));
-const num = (k: string, d: number): number => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
+// The parameters of the URL hash, read once at the start (`q.text(name)`: the raw text or null, `q.given(name)`).
+const q = pageParams({});
+const num = (k: string, d: number): number => (q.given(k) && Number.isFinite(Number(q.text(k))) ? Number(q.text(k)) : d);
 const seed = Math.round(num('seed', 7));
 /** Cap of the canvas pixel ratio; 0 or less: the device's own ratio. */
 const pixelRatioCap = num('pr', 1.5);
@@ -99,30 +99,30 @@ const BOOM_RADIUS_M = 0.25;
 /** The movement profiles of the page: the shared three, then the walker's own defaults. */
 const ENGINE_PROFILE: MoveProfile = {
   name: 'engine',
-  walker: Object.fromEntries(WALKER_TUNING_KEYS.map((k) => [k, DEFAULT_WALKER[k]])) as unknown as WalkerTuning,
+  walker: DEFAULT_WALKER,
   gait: MOVE_PROFILES.default.gait,
 };
 const PROFILES: readonly MoveProfile[] = [...MOVE_PROFILE_NAMES.map((n) => MOVE_PROFILES[n]), ENGINE_PROFILE];
 const profileOf = (name: string | null): MoveProfile => PROFILES.find((p) => p.name === name) ?? MOVE_PROFILES.default;
-let moveProfile = profileOf(q.get('profile'));
-const boxes = q.get('figure') === 'boxes';
+let moveProfile = profileOf(q.text('profile'));
+const boxes = q.text('figure') === 'boxes';
 const course = buildCourse(seed);
 const { field, world } = course;
 const walker = new Walker(world, moveProfile.walker);
 const startX = num('x', course.start[0]);
 const startZ = num('z', course.start[1]);
-const startYaw = q.has('yaw') ? num('yaw', 0) * DEG : course.start[2];
+const startYaw = q.given('yaw') ? num('yaw', 0) * DEG : course.start[2];
 /** Seconds the camera waits after the view is turned before it swings back behind the car. */
 const CAR_YAW_PAUSE_S = 1.2;
-/** Rate the camera swings behind the car at, 1/s (the rig's `headingLag` is 3 / rate: 95 % of the gap). */
+/** Rate the camera swings behind the car at, 1/s (the rig's `headingLagS` is 3 / rate: 95 % of the gap). */
 const CAR_YAW_RATE = 2.5;
 /** The farthest the user zooms the camera out, m (the game's extra boom comes on top of it). */
 const MAX_BOOM_M = 14;
 const rig = new FollowRig(
-  { fovDeg: 60, minDistance: 0, maxDistance: MAX_BOOM_M, pivotHeight: 1.55, followLag: 0.12, minPitchDeg: -30, maxPitchDeg: 75, headingLag: 3 / CAR_YAW_RATE, headingPause: CAR_YAW_PAUSE_S },
-  { clearance: (ox, oy, oz, dx, dy, dz, max) => world.clearance(ox, oy, oz, dx, dy, dz, max, BOOM_RADIUS_M) },
+  { fovYDeg: 60, minDistanceM: 0, maxDistanceM: MAX_BOOM_M, pivotHeightM: 1.55, followLagS: 0.12, minPitchDeg: -30, maxPitchDeg: 75, headingLagS: 3 / CAR_YAW_RATE, headingPauseS: CAR_YAW_PAUSE_S },
+  { clearance: world.boomClearance(BOOM_RADIUS_M) },
 );
-rig.distance = q.get('fp') === '1' ? 0 : BOOM_M;
+rig.distance = q.text('fp') === '1' ? 0 : BOOM_M;
 rig.pitchDeg = 16;
 /** The boom length F returns to from first person. */
 let thirdPersonDistance = BOOM_M;
@@ -133,20 +133,19 @@ const engine = createEngine({
   view: rig,
   palette: definePalette({ sky: '#a9c4d8' }),
   background: [0.66, 0.77, 0.85],
-  renderer: { shadowSoftnessM: 0.12, shadowDistanceM: 70 },
+  renderer: { shadows: { softnessM: 0.12, distanceM: 70 } },
   ...(pixelRatioCap > 0 ? { maxPixelRatio: pixelRatioCap } : {}),
   environment: {
     mode: 'day',
     site: { latitudeDeg: 50, longitudeDeg: 14, dayOfYear: 200, utcOffsetHours: 1 },
     hour: 15.5,
     weather: { cloudCover: 0.15 },
-    wind: { fromDeg: 240, speedMs: 3 },
+    wind: { fromDeg: 240, speedMps: 3 },
     clouds: { sizeM: 500 },
   },
   sky: { hazeDistanceM: 900 },
 });
 const { renderer, env } = engine;
-env.day.pause();
 /** The top of the shadows' bounds on the ground; raised over the glider while it flies (`fitBounds`). */
 const BOUNDS_TOP = field.maxY + 6;
 renderer.bounds = { min: [0, field.minY - 2, 0], max: [COURSE_SIZE_M, BOUNDS_TOP, COURSE_SIZE_M] };
@@ -155,8 +154,8 @@ env.fogLayer = { bottomY: field.minY, topY: field.maxY + 6 };
 // --- Layers ------------------------------------------------------------------------------------------------------------
 const [groundMat, solidMat, figureMat, wireMat] = [GROUND_MATERIAL, SOLID_MATERIAL, FIGURE_MATERIAL, WIRE_MATERIAL].map((m) => renderer.material(m)) as [Material, Material, Material, Material];
 engine.add(new MeshLayer({ name: 'ground', material: groundMat, mesh: renderer.createMesh(heightFieldMesh(field, field.minY - 4), groundMat) }));
-// The open land round the course (its grid from −OUTER_M; under the course it lies hidden below the course's ground).
-engine.add(new MeshLayer({ name: 'land', material: groundMat, mesh: renderer.createMesh(shiftedXZ(heightFieldMesh(course.outer, course.outer.minY - 4), -OUTER_M, -OUTER_M), groundMat) }));
+// The open land round the course (its origin at −OUTER_M; under the course it lies hidden below the course's ground).
+engine.add(new MeshLayer({ name: 'land', material: groundMat, mesh: renderer.createMesh(heightFieldMesh(course.outer, course.outer.minY - 4), groundMat) }));
 engine.add(new MeshLayer({ name: 'solids', material: solidMat, mesh: renderer.createMesh(solidsMesh(world), solidMat) }));
 // The marks on the ground (prints, ruts, tyre marks), over the ground and under everything that stands on it; the
 // dust is added after the opaque layers (below).
@@ -165,7 +164,7 @@ engine.add(traces.layer);
 const figure = new Figure();
 const motion = new FigureMotion(walker.setup);
 const sample: MotionSample = { time: 0, travelled: 0, speed: 0, vy: 0, grounded: true };
-const body = new PathfinderBody(walker.setup.height, moveProfile, (x, z, y) => world.groundAt(x, z, y + 0.5, walker.setup.maxStepUp));
+const body = new PathfinderBody(walker.setup.heightM, moveProfile, (x, z, y) => world.groundBelow(x, y + 0.5, z, walker.setup.maxStepUpM));
 /** The walker's time and distance at the body's last update. */
 let bodyTime = 0;
 let bodyTravelled = 0;
@@ -232,7 +231,7 @@ const GLIDER_AIR: [number, number, number] = [76, 58, 0];
 const GLIDER_AIR_LONG: [number, number, number] = [60, 112, 0];
 const glide = new Glide(world, body, walker, num('gx', GLIDER_PLACE[0]), num('gz', GLIDER_PLACE[1]), num('gyaw', GLIDER_PLACE[2]) * DEG, field.maxY + FLIGHT_CEILING_M);
 /** The glider flown through the flight assist (default) or by its raw controls (`assist=0`). */
-const GLIDE_ASSISTED = q.get('assist') !== '0';
+const GLIDE_ASSISTED = q.text('assist') !== '0';
 glide.assisted = GLIDE_ASSISTED;
 glide.area = FLIGHT_AREA;
 const gliderParts = new FigureParts(renderer, 'glider', renderer.material(PATHFINDER_MATERIAL), glide.kind, 0);
@@ -252,7 +251,7 @@ const GLIDE_FAST_BOOM_M = 3;
 /** The share of the way from the cruise to the top of the assist's wanted speed, 0–1 (0 with the raw controls). */
 function glideFast(): number {
   if (!glide.flownByAssist) return 0;
-  const lo = GLIDER_ASSIST.cruiseSpeed!, hi = GLIDER_ASSIST.maxSpeed!;
+  const lo = GLIDER_ASSIST.cruiseSpeedMps!, hi = GLIDER_ASSIST.maxSpeedMps!;
   const t = Math.max(0, Math.min(1, (glide.assist.wantedSpeed - lo) / (hi - lo)));
   return t * t * (3 - 2 * t);
 }
@@ -283,11 +282,11 @@ const CAR_PLACES: readonly CarPlace[] = [
   [51, 50, 0],
 ];
 const carPlace = (k: string, d: CarPlace): CarPlace => {
-  const v = (q.get(k) ?? '').split(',').map(Number);
+  const v = (q.text(k) ?? '').split(',').map(Number);
   return v.length === 3 && v.every((x) => Number.isFinite(x)) ? [v[0]!, v[1]!, v[2]!] : d;
 };
 const cars = new Cars(world, body, walker, CAR_PLACES.map((p, i) => carPlace(`car${i}`, p)), traces.trail);
-for (const k of (q.get('roof') ?? '').split(',')) {
+for (const k of (q.text('roof') ?? '').split(',')) {
   const i = k === '' ? -1 : Number(k);
   if (!Number.isInteger(i) || i < 0 || i >= cars.bodies.length) continue;
   // Put down again, so it starts at rest under the load.
@@ -299,7 +298,7 @@ const carView = new CarView(renderer, renderer.material(CAR_MATERIAL), cars);
 engine.add(carView.layer);
 engine.add(traces.dust);
 // Prints and dust are drawn at the cars' clock, which runs whenever the page steps anything.
-renderer.beforeFrame.push(() => traces.setTime(cars.time));
+renderer.onBeforeFrame(() => traces.setTime(cars.time));
 const carM = new Float64Array(12);
 const carFigure = new Float64Array(4);
 /** Extra boom length and pivot height while driving, m. */
@@ -332,10 +331,10 @@ function followDriven(a: number, ca = 1, ga = 1): void {
   }
   // The rig keeps the extra apart from the user's own boom (`distance`), so on foot the boom is the user's again
   // exactly; in first person the boom stays 0 and only the pivot rises.
-  rig.extraBoom = RIDE_BOOM_M * w + CAR_BOOM_M * c + (GLIDE_BOOM_M + (GLIDE_AIR_BOOM_M + GLIDE_FAST_BOOM_M * glideFast()) * glide.gait.air) * gw;
-  rig.extraPivot = RIDE_PIVOT_M * w + CAR_PIVOT_M * c + (GLIDE_PIVOT_M - GLIDE_AIR_DROP_M * glide.gait.air) * gw;
+  rig.extraBoomM = RIDE_BOOM_M * w + CAR_BOOM_M * c + (GLIDE_BOOM_M + (GLIDE_AIR_BOOM_M + GLIDE_FAST_BOOM_M * glideFast()) * glide.gait.air) * gw;
+  rig.extraPivotM = RIDE_PIVOT_M * w + CAR_PIVOT_M * c + (GLIDE_PIVOT_M - GLIDE_AIR_DROP_M * glide.gait.air) * gw;
   // The extra goes beyond the user's farthest zoom (the glider in the air is framed from about 18 m, 21 m fast).
-  rig.setup.maxDistance = MAX_BOOM_M + rig.extraBoom;
+  rig.setup.maxDistanceM = MAX_BOOM_M + rig.extraBoomM;
   rig.follow(x, y, z);
 }
 
@@ -397,7 +396,7 @@ const wires = [
   wire('wire-blocking', [1, 0.36, 0.24], { select: (s) => s.blocksSight && !s.standable }),
   wire('wire-limits', [0.85, 0.3, 1], { select: (s) => !s.blocksSight || s.tag === LIMIT_TAG }),
 ];
-let wireOn = q.get('c') === '1';
+let wireOn = q.text('c') === '1';
 function showWire(on: boolean): void {
   wireOn = on;
   for (const w of wires) w.layer.mesh = on ? w.mesh : null;
@@ -406,13 +405,12 @@ function showWire(on: boolean): void {
 showWire(wireOn);
 
 // --- Input and the frame -------------------------------------------------------------------------------------------------
-const input = bindWalkInput(canvas, rig, { onChange: () => engine.invalidate(), pointerLock: q.get('lock') === '1', draggingClass: 'dragging' });
+const input = bindWalkInput(canvas, rig, { onChange: () => engine.invalidate(), pointerLock: q.text('lock') === '1', draggingClass: 'dragging' });
 const state: WalkInputState = { forward: 0, right: 0, run: false, jump: false };
 const intent = newWalkIntent();
 const flyIntent = newFlyingIntent();
 /** What the rider means for the glider's flight assist (speed, climb, turn). */
 const flyInput = newFlightAssistInput();
-const fw = [0, 0, 0];
 const at = new Float64Array(3);
 /** The drawn position and eye of the last frame, to tell whether anything still moves. */
 const lastAt = new Float64Array(3);
@@ -424,19 +422,19 @@ let asking = false;
 let frozen = false;
 
 function place(x: number, z: number, yaw: number): void {
-  walker.teleport(x, world.groundAt(x, z, 1e4, 0), z, yaw);
+  walker.setDown(x, z, yaw);
   rig.yawDeg = yaw / DEG;
   walker.renderPosition(at);
   rig.follow(at[0]!, at[1]!, at[2]!);
   rig.snap();
 }
 place(startX, startZ, startYaw);
-if (q.get('ride') === '1' && !boxes) ride.mount(true);
-else if (q.get('glide') === '1' && !boxes) {
+if (q.text('ride') === '1' && !boxes) ride.mount(true);
+else if (q.text('glide') === '1' && !boxes) {
   glide.mount(true);
   rig.yawDeg = glide.body.yaw / DEG;
 }
-else if (q.has('drive') && !boxes) {
+else if (q.given('drive') && !boxes) {
   const i = Math.round(num('drive', 0));
   if (i >= 0 && i < cars.bodies.length) {
     const d = cars.doorSpot(i, 1);
@@ -459,12 +457,7 @@ engine.onInput(() => {
     asking = false;
     return;
   }
-  rig.forward(fw);
-  // Forward along the view's heading, right along screen right (−fw.z, fw.x).
-  intent.moveX = fw[0]! * state.forward - fw[2]! * state.right;
-  intent.moveZ = fw[2]! * state.forward + fw[0]! * state.right;
-  intent.run = state.run;
-  intent.jump = state.jump;
+  walkIntentFromView(rig, state, intent);
   asking = state.forward !== 0 || state.right !== 0 || state.jump;
   if (cars.active) {
     // Driving: forward and back are throttle (back brakes, then reverses), right steers; the figure's walker is parked.
@@ -725,17 +718,16 @@ const KEYS: Record<string, () => void> = {
   t: () => ride.setTrot(!ride.trot),
   p: () => setMoveProfile(PROFILES[(PROFILES.indexOf(moveProfile) + 1) % PROFILES.length]!),
 };
-window.addEventListener('keydown', (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-  const fn = KEYS[e.key.toLowerCase()];
-  if (!fn) return;
-  e.preventDefault();
-  fn();
-  engine.invalidate();
-  hudEl.textContent = hud();
+bindKeys(window, KEYS, {
+  by: 'key',
+  afterKey: () => {
+    engine.invalidate();
+    hudEl.textContent = hud();
+  },
 });
 
 // --- Script interface ---------------------------------------------------------------------------------------------------
+/** A view of the page's own as `__wh.setView` takes it: the follow rig's angles, a place for the figure or a scene. */
 interface ViewState {
   name?: string;
   /** A riding scene: put the steed down, the figure in the saddle at once, then hold inputs (the page stays frozen). */
@@ -795,8 +787,8 @@ interface DriveScene {
 }
 
 /** One preset per station: the figure on the station's spot, the camera behind it a little higher than walking. */
-const PRESETS: ViewState[] = [
-  ...STATIONS.map((s): ViewState => ({ name: s.id, at: [s.spot[0], s.spot[1], s.spot[2] / DEG], yawDeg: s.spot[2] / DEG + 25, pitchDeg: 22, distance: 9 })),
+const PRESETS: (ViewState & { name: string })[] = [
+  ...STATIONS.map((s): ViewState & { name: string } => ({ name: s.id, at: [s.spot[0], s.spot[1], s.spot[2] / DEG], yawDeg: s.spot[2] / DEG + 25, pitchDeg: 22, distance: 9 })),
   // Riding: standing, walking, trotting and galloping straight, a turn at a trot, and up the 20° ramp and the stairs.
   { name: 'ride-stand', ride: { at: [60, 52, 0], holds: [{ input: {}, seconds: 2 }], yawRel: 75 }, pitchDeg: 12, distance: 6.5 },
   { name: 'ride-walk', ride: { at: [60, 70, 0], holds: [{ input: { forward: 1 }, seconds: 4 }], yawRel: 90 }, pitchDeg: 10, distance: 6.5 },
@@ -873,8 +865,8 @@ function setView(v: ViewState): void {
   if (v.yawDeg !== undefined) rig.yawDeg = v.yawDeg;
   if (v.pitchDeg !== undefined) rig.pitchDeg = Math.min(rig.setup.maxPitchDeg, Math.max(rig.setup.minPitchDeg, v.pitchDeg));
   if (v.distance !== undefined) {
-    // A view's distance is the user's boom, without the riding or driving extra, which the rig adds (`extraBoom`).
-    rig.distance = Math.max(0, Math.min(rig.setup.maxDistance, v.distance));
+    // A view's distance is the user's boom, without the riding or driving extra, which the rig adds (`extraBoomM`).
+    rig.distance = Math.max(0, Math.min(rig.setup.maxDistanceM, v.distance));
   }
   walker.renderPosition(at);
   followDriven(1);
@@ -905,7 +897,7 @@ function driveScene(d: DriveScene): void {
   if (d.getIn !== undefined) {
     // Out from the door along the car's left (the left is (−cos yaw, sin yaw)), facing the door.
     const x = spot[0]! - Math.cos(yaw) * d.getIn, z = spot[2]! + Math.sin(yaw) * d.getIn;
-    walker.teleport(x, world.groundAt(x, z, 1e4, 0), z, yaw - Math.PI / 2);
+    walker.setDown(x, z, yaw - Math.PI / 2);
     cars.enter(i);
   } else {
     walker.teleport(spot[0]!, spot[1]!, spot[2]!, yaw);
@@ -924,7 +916,7 @@ function rideScene(r: RideScene): void {
   ride.setTrot(r.trot ?? false);
   ride.put(r.at[0], r.at[1], r.at[2] * DEG);
   // The figure's walker beside the steed (parked while it rides); the view behind the steed.
-  walker.teleport(r.at[0], world.groundAt(r.at[0], r.at[1], 1e4, 0), r.at[1], r.at[2] * DEG);
+  walker.setDown(r.at[0], r.at[1], r.at[2] * DEG);
   ride.mount(true);
   rig.yawDeg = r.at[2];
   for (const h of r.holds) hold(h.input, h.seconds);
@@ -952,7 +944,7 @@ function glideScene(g: GlideScene): void {
   });
   if (glide.mode !== 'off') glide.dismount(true);
   const yaw = g.at[2] * DEG;
-  if (g.air) glide.launch(g.at[0], world.groundAt(g.at[0], g.at[1], 1e4, 0) + g.air.height, g.at[1], yaw, g.air.speed);
+  if (g.air) glide.launch(g.at[0], world.topAt(g.at[0], g.at[1]) + g.air.height, g.at[1], yaw, g.air.speed);
   else glide.put(g.at[0], g.at[1], yaw);
   glide.assisted = g.assist !== undefined;
   if (g.assist !== undefined) glide.assist.wantedSpeed = g.assist;
@@ -961,10 +953,10 @@ function glideScene(g: GlideScene): void {
     // (sin yaw, cos yaw)), facing the glider.
     const side = 1.7 + g.getOn, back = 3.3;
     const x = g.at[0] - Math.cos(yaw) * side + Math.sin(yaw) * back, z = g.at[1] + Math.sin(yaw) * side + Math.cos(yaw) * back;
-    walker.teleport(x, world.groundAt(x, z, 1e4, 0), z, yaw - Math.PI / 2);
+    walker.setDown(x, z, yaw - Math.PI / 2);
     glide.mount();
   } else {
-    walker.teleport(g.at[0], world.groundAt(g.at[0], g.at[1], 1e4, 0), g.at[1], yaw);
+    walker.setDown(g.at[0], g.at[1], yaw);
     glide.mount(true);
   }
   rig.yawDeg = g.at[2];
@@ -974,7 +966,7 @@ function glideScene(g: GlideScene): void {
 function hash(): string {
   const r = (x: number, d = 2): string => String(Math.round(x * 10 ** d) / 10 ** d);
   const p = walker.position;
-  const extra = ['lock', 'pr'].filter((k) => q.has(k)).map((k) => `&${k}=${q.get(k)}`).join('');
+  const extra = ['lock', 'pr'].filter((k) => q.given(k)).map((k) => `&${k}=${q.text(k)}`).join('');
   const looks = `${moveProfile.name !== 'default' ? `&profile=${moveProfile.name}` : ''}${boxes ? '&figure=boxes' : ''}`;
   const h = ride.walker.position;
   const steed = boxes ? '' : `${ride.riding ? '&ride=1' : ''}&hx=${r(h[0]!)}&hz=${r(h[2]!)}&hyaw=${r(ride.walker.yaw / DEG, 1)}`;
@@ -1048,10 +1040,7 @@ function hold(o: HoldInput, seconds: number): WalkState {
   const n = Math.max(0, Math.round(seconds * walker.setup.stepHz));
   const f = o.forward ?? 0;
   const r = o.right ?? 0;
-  rig.forward(fw);
-  held.moveX = fw[0]! * f - fw[2]! * r;
-  held.moveZ = fw[2]! * f + fw[0]! * r;
-  held.run = o.run ?? false;
+  walkIntentFromView(rig, { forward: f, right: r, run: o.run ?? false, jump: false }, held);
   if (o.trot !== undefined) ride.setTrot(o.trot);
   const d = cars.drive;
   for (let i = 0; i < n; i++) {
@@ -1092,185 +1081,176 @@ function hold(o: HoldInput, seconds: number): WalkState {
   return walkState(boxes || !ride.riding ? walker : ride.walker);
 }
 
-const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 let resolveReady: () => void = () => {};
 const ready = new Promise<void>((resolve) => (resolveReady = resolve));
 
-(window as unknown as { __wh: unknown }).__wh = {
-  kind: 'follow',
-  ready,
-  presets: () => PRESETS,
-  /** The view: `{ at?: [x, z, yawDeg?], yawDeg?, pitchDeg?, distance? }`; `at` puts the figure there first. */
-  setView,
-  /** `distance` is the user's boom (as `setView` takes it), `extraBoom` what riding or driving adds, `boom` the drawn length. */
-  getView: () => ({ yawDeg: rig.yawDeg, pitchDeg: rig.pitchDeg, distance: rig.distance, extraBoom: rig.extraBoom, boom: rig.boom, pivot: [...rig.pivot], eye: rig.eye() }),
-  hash,
-  hud,
-  settled: async (): Promise<boolean> => {
-    for (let i = 0; i < 3; i++) {
-      engine.renderNow();
-      await nextFrame();
-    }
-    return true;
-  },
-  /** Position, velocity, `grounded`, `steep`, heading and the station under the feet. */
-  state: (): WalkState => walkState(walker),
-  /**
-   * Holds a direction toward (x, z) for `seconds` of fixed walker steps (synchronously; with `profile=engine` the same
-   * path as `pnpm check:walk`), then draws; returns the state at the end. Options: `run`, `jump` (jump by itself at
-   * edges and ledges), `within`.
-   */
-  walkTo: (x: number, z: number, seconds: number, o: DriveOptions = {}): WalkState => {
-    const end = driveTo(walker, world, x, z, seconds, o);
-    walker.renderPosition(at);
-    rig.follow(at[0]!, at[1]!, at[2]!);
-    rig.snap();
-    engine.renderNow();
-    return end;
-  },
-  /**
-   * Holds `{ forward?, right?, run?, jump? }` (in the view's frame, as the keys) for `seconds` of fixed steps, the
-   * figure posed after every step, then draws. With `freeze(true)` first the page then stays at that step.
-   */
-  hold,
-  /** true: the frame loop stops moving the walker (a script steps it with `hold` and photographs it); false: back. */
-  freeze: (on: boolean): void => {
-    frozen = on;
-    // Live again: the glider flies as the page's hash says (a raw gliding scene may have switched the assist off).
-    if (!on) glide.assisted = GLIDE_ASSISTED;
-    engine.invalidate();
-  },
-  /** Puts the feet at (x, y, z); y omitted or NaN: on the ground there. */
-  teleport: (x: number, y?: number, z?: number, yawDeg?: number): WalkState => {
-    const zz = z ?? 0;
-    const yaw = yawDeg !== undefined ? yawDeg * DEG : walker.yaw;
-    if (y === undefined || !Number.isFinite(y)) place(x, zz, yaw);
-    else {
-      walker.teleport(x, y, zz, yaw);
-      walker.renderPosition(at);
-      rig.follow(at[0]!, at[1]!, at[2]!);
-      rig.snap();
-    }
-    engine.renderNow();
-    return walkState(walker);
-  },
-  setWire: (on: boolean) => (showWire(on), engine.renderNow()),
-  stations: () => STATIONS.map((s) => ({ id: s.id, label: s.label, rect: s.rect, spot: s.spot })),
-  stats: () => ({ ...renderer.lastStats, renderer: engine.device.name, seed, solids: world.solidCount, frameTimes: frameTimes(), walker: walkState(walker), boom: rig.boom }),
-  profile,
-  profileText: (frames = 20): string => formatProfile(profile(frames)),
-  /** The movement profile ('default', 'heavy', 'light', 'engine'); with a name, switches to it first. Returns the name. */
-  moveProfile: (name?: string): string => {
-    if (name !== undefined) setMoveProfile(profileOf(name));
-    engine.invalidate();
-    return moveProfile.name;
-  },
-  /**
-   * The pathfinder's gait: the graph's state, smoothed speed and acceleration, the lean layers' weights, the stride
-   * and the ponytail's largest angle from its posed shape (degrees). Null with `figure=boxes`.
-   */
-  /**
-   * Gets on (true; the figure must be within RIDE_REACH_M of the steed unless `instant`) or off (false), or toggles
-   * (no argument), as the key E; `instant` skips the climb. Returns `riding()`.
-   */
-  ride: (on?: boolean, instant = false): RideStatus | null => {
-    if (boxes) return null;
-    if (on === undefined) ride.toggle(instant);
-    else if (on) ride.mount(instant);
-    else ride.dismount(instant);
-    engine.invalidate();
-    return ride.status();
-  },
-  /**
-   * The ride: mode (off, mounting, on, dismounting), seat weight, the holds of the hands and feet, trot, the steed's
-   * place, heading and speed, its step cycle (phase, rate, the weights of walk, trot and gallop), footfalls and planted
-   * hooves per leg (front left, front right, hind left, hind right) and the trunk's dip. Null with `figure=boxes`.
-   */
-  riding: (): (RideStatus & { reachM: number }) | null => (boxes ? null : { ...ride.status(), reachM: RIDE_REACH_M }),
-  /**
-   * Gets on the glider (true; the figure must be within GLIDE_REACH_M of it unless `instant`) or off (false; it must
-   * have stopped on the ground unless `instant`), or toggles (no argument), as the key E. Returns `gliding()`.
-   */
-  glide: (on?: boolean, instant = false): GlideStatus | null => {
-    if (boxes) return null;
-    if (on === undefined) glide.toggle(instant);
-    else if (on) {
-      if (ride.riding) ride.dismount(true);
-      glide.mount(instant);
-    } else glide.dismount(instant);
-    engine.invalidate();
-    return glide.status();
-  },
-  /**
-   * The glider: mode, seat weight, holds, its place, attitude (heading, pitch, bank in degrees), speed, climb, height
-   * over the ground, the beat's effort, the flare, the load, a stall, take-offs and touch-downs, and its step cycle on
-   * the ground (phase, footfalls and planted paws: left wing, right wing, hind left, hind right). Null with boxes.
-   */
-  gliding: (): (GlideStatus & { reachM: number }) | null => (boxes ? null : { ...glide.status(), reachM: GLIDE_REACH_M }),
-  /**
-   * The traces: marks laid in all and still visible, prints of feet and hooves laid, dust bursts and particles fired
-   * and alive, the clock they are drawn at (the cars'); `clear` forgets them all first.
-   */
-  traces: (clear = false) => {
-    if (clear) traces.clear(boxes ? null : ride, boxes ? null : glide);
-    const now = cars.time;
-    return { marks: traces.trail.laid, visible: traces.trail.visible(now), prints: traces.prints, dust: traces.dust.burstStats(), time: now };
-  },
-  /**
-   * Gets into car `car` (default: the nearest within reach, else 0; the figure must be within CAR_REACH_M of its
-   * driver's door unless `instant`) or out (false; the car nearly stopped), or toggles (no `on`), as the key E;
-   * `instant` skips the walk to the door and the door. Returns `driving()`.
-   */
-  drive: (car?: number, on?: boolean, instant = false): DriveStatus | null => {
-    if (boxes) return null;
-    const i = car ?? (cars.nearest() >= 0 ? cars.nearest() : 0);
-    const getIn = on ?? !cars.active;
-    if (getIn) {
-      if (!cars.active) {
-        if (ride.riding) ride.dismount(true);
-        if (instant) {
-          const d = cars.doorSpot(i, 1);
-          walker.teleport(d[0]!, d[1]!, d[2]!, d[3]!);
-        }
-        cars.enter(i, instant);
-      }
-    } else if (cars.mode === 'on') cars.exit(instant);
-    walker.renderPosition(at, 1);
-    followDriven(1);
-    rig.snap();
-    engine.renderNow();
-    return { ...cars.status(), reachM: CAR_REACH_M } as DriveStatus;
-  },
-  /**
-   * Puts the roof load on car `car` (default: the car driven, else 0) or takes it off, or toggles it (no `on`), as
-   * the key L does for the car driven. Returns `driving()`.
-   */
-  roofLoad: (on?: boolean, car?: number): DriveStatus | null => {
-    if (boxes) return null;
-    const i = car ?? Math.max(0, cars.car);
-    cars.setRoofLoad(i, on ?? !cars.roofLoad(i));
-    engine.renderNow();
-    return { ...cars.status(), reachM: CAR_REACH_M } as DriveStatus;
-  },
-  /**
-   * The drive: mode (off, entering, on, exiting), the car the figure is in, the side it gets in or out at, the camera
-   * weight, the tyre marks laid, and per car its place, heading, forward speed, up axis, asleep, steer angle, per wheel
-   * (front left, front right, rear left, rear right) compression, slip and grounded, the doors' opening, the lamps,
-   * whether it carries the roof load and the mass of its loads (the figure in the seat, the roof load).
-   */
-  driving: (): (DriveStatus & { reachM: number }) | null => (boxes ? null : { ...cars.status(), reachM: CAR_REACH_M }),
-  figure: () =>
-    boxes
-      ? null
-      : { state: body.gait.state, speedMs: body.gait.speed, accelMs2: body.gait.accel, push: body.gait.graph.getParam('push'), brace: body.gait.graph.getParam('brace'), stride: body.gait.stride, tailDeg: (body.tailAngle * 180) / Math.PI, profile: moveProfile.name },
-};
-
 // Marks (key N): notes pinned to points of the course, picked against the collision world. A mark's view puts the
 // walker back on its spot. Only in the dev server (the live demos have none); `__wh.marks` is the script interface.
-if (import.meta.env.DEV) {
-  const marks = installEngineMarking(engine, { pick: collisionPick(world), hash, placeTarget: (t) => walker.teleport(t[0], t[1], t[2]) });
-  Object.assign((window as unknown as { __wh: object }).__wh, { marks });
-}
+const marks = import.meta.env.DEV ? installEngineMarking(engine, { pick: collisionPick(world), hash, placeTarget: (t) => walker.teleport(t[0], t[1], t[2]) }) : null;
+
+// `window.__wh` (the engine's `exposeScriptApi`), made last so its members follow the finished setup: the follow
+// rig's views (`ViewState`: `at` puts the figure down first, `ride`, `drive` and `glide` set up a scene), the clocks,
+// the numbers and the shader check, and the page's commands that drive the figure, the steed, the cars and the glider.
+exposeScriptApi(engine, {
+  ready,
+  presets: PRESETS.map((p) => ({ ...p })),
+  applyView: (v) => (setView(v as ViewState), true),
+  // `distance` is the user's boom (as setView takes it), `extraBoomM` what riding or driving adds, `boom` the drawn length.
+  viewFields: () => ({ extraBoomM: rig.extraBoomM, eye: rig.eye() }),
+  hash,
+  stats: () => ({ seed, solids: world.solidCount, frameTimes: frameTimes(), walker: walkState(walker), boom: rig.boom }),
+  marks,
+  commands: {
+    hud: { run: hud, description: 'The text of the panel.' },
+    state: { run: (): WalkState => walkState(walker), description: 'The walker: position, velocity, grounded, steep, heading and the station under the feet.' },
+    walkTo: {
+      run: (x: number, z: number, seconds: number, o: DriveOptions = {}): WalkState => {
+        const end = driveTo(walker, world, x, z, seconds, o);
+        walker.renderPosition(at);
+        rig.follow(at[0]!, at[1]!, at[2]!);
+        rig.snap();
+        engine.renderNow();
+        return end;
+      },
+      description: 'Holds a direction toward (x, z) for seconds of fixed walker steps, synchronously (with profile=engine the same path as pnpm check:walk), then draws; returns the state at the end. Options: run, jump (jump by itself at edges and ledges), within.',
+      args: 'x, z, seconds, { run?, jump?, within? }',
+    },
+    hold: {
+      run: hold,
+      description: "Holds an input ({ forward?, right?, run?, jump? } in the view's frame as the keys; riding trot; driving throttle, brake, steer, handbrake; gliding beat, flare; use presses E) for seconds of fixed steps, the figures posed after every step, then draws; returns the state. With freeze(true) first the page stays at that step.",
+      args: 'input, seconds',
+    },
+    freeze: {
+      run: (on: boolean): void => {
+        frozen = on;
+        // Live again: the glider flies as the page's hash says (a raw gliding scene may have switched the assist off).
+        if (!on) glide.assisted = GLIDE_ASSISTED;
+        engine.invalidate();
+      },
+      description: 'true: the frame loop stops moving the walker (a script steps it with hold and photographs it); false: back.',
+      args: 'on',
+    },
+    teleport: {
+      run: (x: number, y?: number, z?: number, yawDeg?: number): WalkState => {
+        const zz = z ?? 0;
+        const yaw = yawDeg !== undefined ? yawDeg * DEG : walker.yaw;
+        if (y === undefined || !Number.isFinite(y)) place(x, zz, yaw);
+        else {
+          walker.teleport(x, y, zz, yaw);
+          walker.renderPosition(at);
+          rig.follow(at[0]!, at[1]!, at[2]!);
+          rig.snap();
+        }
+        engine.renderNow();
+        return walkState(walker);
+      },
+      description: 'Puts the feet at (x, y, z) facing yawDeg; y omitted or NaN: on the ground there. Draws; returns the state.',
+      args: 'x, y?, z, yawDeg?',
+    },
+    setWire: { run: (on: boolean) => (showWire(on), engine.renderNow()), description: 'Shows (true) or hides (false) the solids of the collision world as lines; draws.', args: 'on' },
+    stations: { run: () => STATIONS.map((s) => ({ id: s.id, label: s.label, rect: s.rect, spot: s.spot })), description: 'The stations of the course: id, label, rectangle and spot.' },
+    profile: { run: profile, description: 'The cost of the frame and of every layer (profileFrame); the running frame walks the figure in a circle (a moving shadow caster), put back after. Blocks.', args: 'frames = 20' },
+    profileText: { run: (frames = 20): string => formatProfile(profile(frames)), description: 'profile() as a table of text.', args: 'frames = 20' },
+    moveProfile: {
+      run: (name?: string): string => {
+        if (name !== undefined) setMoveProfile(profileOf(name));
+        engine.invalidate();
+        return moveProfile.name;
+      },
+      description: "The movement profile ('default', 'heavy', 'light', 'engine'); with a name, switches to it first. Returns the name.",
+      args: 'name?',
+    },
+    ride: {
+      run: (on?: boolean, instant = false): RideStatus | null => {
+        if (boxes) return null;
+        if (on === undefined) ride.toggle(instant);
+        else if (on) ride.mount(instant);
+        else ride.dismount(instant);
+        engine.invalidate();
+        return ride.status();
+      },
+      description: 'Gets on the steed (true; within its reach unless instant) or off (false), or toggles (no argument), as the key E; instant skips the climb. Returns riding().',
+      args: 'on?, instant = false',
+    },
+    riding: {
+      run: (): (RideStatus & { reachM: number }) | null => (boxes ? null : { ...ride.status(), reachM: RIDE_REACH_M }),
+      description: "The ride: mode, seat weight, the holds of hands and feet, trot, the steed's place, heading and speed, its step cycle, footfalls and planted hooves per leg and the trunk's dip. Null with figure=boxes.",
+    },
+    glide: {
+      run: (on?: boolean, instant = false): GlideStatus | null => {
+        if (boxes) return null;
+        if (on === undefined) glide.toggle(instant);
+        else if (on) {
+          if (ride.riding) ride.dismount(true);
+          glide.mount(instant);
+        } else glide.dismount(instant);
+        engine.invalidate();
+        return glide.status();
+      },
+      description: 'Gets on the glider (true; within its reach unless instant) or off (false; stopped on the ground unless instant), or toggles (no argument), as the key E. Returns gliding().',
+      args: 'on?, instant = false',
+    },
+    gliding: {
+      run: (): (GlideStatus & { reachM: number }) | null => (boxes ? null : { ...glide.status(), reachM: GLIDE_REACH_M }),
+      description: 'The glider: mode, seat weight, holds, place, attitude, speed, climb, height over the ground, the beat, the flare, the load, a stall, take-offs and touch-downs, and its step cycle on the ground. Null with figure=boxes.',
+    },
+    traces: {
+      run: (clear = false) => {
+        if (clear) traces.clear(boxes ? null : ride, boxes ? null : glide);
+        const now = cars.time;
+        return { marks: traces.trail.laid, visible: traces.trail.visible(now), prints: traces.prints, dust: traces.dust.burstStats(), time: now };
+      },
+      description: "The traces: marks laid and still visible, prints of feet and hooves, dust bursts and particles fired and alive, the clock they are drawn at (the cars'); clear forgets them all first.",
+      args: 'clear = false',
+    },
+    drive: {
+      run: (car?: number, on?: boolean, instant = false): DriveStatus | null => {
+        if (boxes) return null;
+        const i = car ?? (cars.nearest() >= 0 ? cars.nearest() : 0);
+        const getIn = on ?? !cars.active;
+        if (getIn) {
+          if (!cars.active) {
+            if (ride.riding) ride.dismount(true);
+            if (instant) {
+              const d = cars.doorSpot(i, 1);
+              walker.teleport(d[0]!, d[1]!, d[2]!, d[3]!);
+            }
+            cars.enter(i, instant);
+          }
+        } else if (cars.mode === 'on') cars.exit(instant);
+        walker.renderPosition(at, 1);
+        followDriven(1);
+        rig.snap();
+        engine.renderNow();
+        return { ...cars.status(), reachM: CAR_REACH_M } as DriveStatus;
+      },
+      description: "Gets into car `car` (default: the nearest within reach, else 0; within reach of its driver's door unless instant) or out (false; the car nearly stopped), or toggles (no on), as the key E; instant skips the walk to the door. Returns driving().",
+      args: 'car?, on?, instant = false',
+    },
+    roofLoad: {
+      run: (on?: boolean, car?: number): DriveStatus | null => {
+        if (boxes) return null;
+        const i = car ?? Math.max(0, cars.car);
+        cars.setRoofLoad(i, on ?? !cars.roofLoad(i));
+        engine.renderNow();
+        return { ...cars.status(), reachM: CAR_REACH_M } as DriveStatus;
+      },
+      description: 'Puts the roof load on car `car` (default: the car driven, else 0) or takes it off, or toggles it (no on), as the key L. Returns driving().',
+      args: 'on?, car?',
+    },
+    driving: {
+      run: (): (DriveStatus & { reachM: number }) | null => (boxes ? null : { ...cars.status(), reachM: CAR_REACH_M }),
+      description: 'The drive: mode, the car the figure is in, the side it gets in or out at, the camera weight, the tyre marks laid, and per car its place, heading, speed, wheels, doors, lamps and loads. Null with figure=boxes.',
+    },
+    figure: {
+      run: () =>
+        boxes
+          ? null
+          : { state: body.gait.state, speedMs: body.gait.speed, accelMs2: body.gait.accel, push: body.gait.graph.getParam('push'), brace: body.gait.graph.getParam('brace'), stride: body.gait.stride, tailDeg: (body.tailAngle * 180) / Math.PI, profile: moveProfile.name },
+      description: "The pathfinder's gait: the graph's state, smoothed speed and acceleration, the lean layers' weights, the stride and the ponytail's largest angle from its posed shape (degrees). Null with figure=boxes.",
+    },
+  },
+});
 
 // Start once the loading screen has painted.
 const loadingEl = document.getElementById('loading');

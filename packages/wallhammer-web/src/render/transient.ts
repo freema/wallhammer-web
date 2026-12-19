@@ -10,7 +10,7 @@
 // While a batch moves (its clock span contains a changed clock time) the shadow map is redrawn every frame, so pieces
 // cast moving shadows; outside that span the shadow map is left alone.
 
-import type { MaterialDesc, MeshData, Uniforms, VertexLayout } from '../base/index.ts';
+import type { Disposer, MaterialDesc, MeshData, Uniforms, VertexLayout } from '../base/index.ts';
 import type { DustPuff } from '../core/index.ts';
 import type { Mesh } from '../gpu/index.ts';
 import type { DrawContext, Layer, Material, Renderer } from './renderer.ts';
@@ -122,6 +122,7 @@ export class TransientLayer implements Layer {
   private puffs: DustPuff[] = [];
   private lastT = NaN;
   private nextId = 1;
+  private readonly stopClock: Disposer | null;
 
   /** `clock` gives the time the frame is drawn at (the clock behind `u_time.x`), for the shadow refresh. */
   constructor(renderer: Renderer, o: { maxPieces?: number; keepS?: number; clock?: () => number } = {}) {
@@ -130,13 +131,13 @@ export class TransientLayer implements Layer {
     this.keepS = o.keepS ?? 30;
     this.dustLayer = new MeshLayer({ material: renderer.material(DUST_MATERIAL) });
     const clock = o.clock;
-    if (clock) {
-      renderer.beforeFrame.push(() => {
-        const t = clock();
-        if (t !== this.lastT && this.moving(Math.min(t, this.lastT), Math.max(t, this.lastT))) renderer.invalidateShadows();
-        this.lastT = t;
-      });
-    }
+    this.stopClock = clock
+      ? renderer.onBeforeFrame(() => {
+          const t = clock();
+          if (t !== this.lastT && this.moving(Math.min(t, this.lastT), Math.max(t, this.lastT))) renderer.invalidateShadows();
+          this.lastT = t;
+        })
+      : null;
   }
 
   draw(ctx: DrawContext): void {
@@ -211,6 +212,17 @@ export class TransientLayer implements Layer {
       coarsened += h.dust;
     }
     return { pieces, coarsened, puffs: this.allPuffs().filter((p) => p.start + DUST_LIFE_S > now).length, batches: this.held.length };
+  }
+
+  /** Deletes every batch and the dust and stops reading the clock; the layer draws nothing afterwards. Calling it again does nothing. */
+  dispose(): void {
+    this.stopClock?.();
+    for (const h of this.held) this.release(h);
+    this.held = [];
+    this.puffs = [];
+    const dust: Mesh | null = this.dustLayer.mesh;
+    if (dust) this.renderer.device.deleteMesh(dust);
+    this.dustLayer.mesh = null;
   }
 
   private moving(a: number, b: number): boolean {

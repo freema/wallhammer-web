@@ -20,6 +20,12 @@ export interface ViewState {
   center: { x: number; z: number };
 }
 
+/** Options of `SteppedOrthoRig`. */
+export interface SteppedOrthoOptions {
+  /** The view to start at (`setState`). */
+  state?: Partial<ViewState>;
+}
+
 export class SteppedOrthoRig implements View {
   private _setup: CameraSetup;
   rotation = 0;
@@ -42,8 +48,9 @@ export class SteppedOrthoRig implements View {
   private readonly keyOf = new Float64Array(6).fill(NaN);
   private keyText = '';
 
-  constructor(setup: CameraSetup) {
+  constructor(setup: CameraSetup, options: SteppedOrthoOptions = {}) {
     this._setup = SteppedOrthoRig.checked(setup);
+    if (options.state) this.setState(options.state);
   }
 
   private static checked(setup: CameraSetup): CameraSetup {
@@ -67,11 +74,13 @@ export class SteppedOrthoRig implements View {
     return this.setup.pxPerMeterByZoom.length;
   }
 
-  get yaw(): number {
+  /** Rotation around the vertical axis in radians (`yawDeg` of the setup plus the quarter turns of `rotation`). */
+  get yawRad(): number {
     return (this.setup.yawDeg + 90 * this.rotation) * DEG;
   }
 
-  get pitch(): number {
+  /** Elevation above the horizon at the current zoom level, in radians. */
+  get pitchRad(): number {
     return this.setup.pitchDegByZoom[this.zoom]! * DEG;
   }
 
@@ -82,7 +91,7 @@ export class SteppedOrthoRig implements View {
 
   /** View: rotation around the vertical axis in radians. */
   get heading(): number {
-    return this.yaw;
+    return this.yawRad;
   }
 
   /** View: metres per physical pixel; constant over the image since there is no perspective. */
@@ -156,8 +165,8 @@ export class SteppedOrthoRig implements View {
 
   /** The view's axes. With `out` its arrays are written and `out` is returned. */
   frame(out?: OrthoFrame): OrthoFrame {
-    const yaw = this.yaw;
-    const p = this.pitch;
+    const yaw = this.yawRad;
+    const p = this.pitchRad;
     const f = out ?? { right: [0, 0, 0], up: [0, 0, 0], forward: [0, 0, 0] };
     f.right[0] = Math.cos(yaw);
     f.right[1] = 0;
@@ -171,7 +180,7 @@ export class SteppedOrthoRig implements View {
 
   /** Horizontal direction "away from the viewer", along which the centre moves when dragging up and down. */
   private forwardOnGround(): Vec3 {
-    const yaw = this.yaw;
+    const yaw = this.yawRad;
     return [-Math.sin(yaw), 0, -Math.cos(yaw)];
   }
 
@@ -229,7 +238,7 @@ export class SteppedOrthoRig implements View {
     const f = this.frame();
     const g = this.forwardOnGround();
     const s = this.scale;
-    const along = dy / (s * Math.sin(this.pitch));
+    const along = dy / (s * Math.sin(this.pitchRad));
     this.centerX += (-f.right[0] * dx) / s + g[0] * along;
     this.centerZ += (-f.right[2] * dx) / s + g[2] * along;
     this.clampCenter();
@@ -250,6 +259,16 @@ export class SteppedOrthoRig implements View {
 
   state(): ViewState {
     return { rotation: this.rotation, zoom: this.zoom, center: { x: this.centerX, z: this.centerZ } };
+  }
+
+  /** Puts the view at a state; left-out parts keep their values. Rotation and zoom are rounded and kept in range. */
+  setState(s: Partial<ViewState>): void {
+    if (s.rotation !== undefined) this.setRotation(s.rotation);
+    if (s.zoom !== undefined) this.setZoom(s.zoom);
+    if (s.center) {
+      this.centerX = s.center.x;
+      this.centerZ = s.center.z;
+    }
   }
 
   /** Largest zoom level at which the world rectangle sizeX × sizeZ still fits entirely on the canvas. */

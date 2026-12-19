@@ -169,9 +169,7 @@ export function raycastHeightField(field: HeightField, origin: readonly [number,
   const [ox, oy, oz] = origin;
   const [dx, dy, dz] = dir;
   const inside = (t: number): boolean => {
-    const x = ox + dx * t;
-    const z = oz + dz * t;
-    return x >= 0 && z >= 0 && x <= field.sizeX && z <= field.sizeZ;
+    return field.contains(ox + dx * t, oz + dz * t);
   };
   // Ray segment between the highest and the lowest point of the field.
   let t0: number;
@@ -186,7 +184,7 @@ export function raycastHeightField(field: HeightField, origin: readonly [number,
     t1 = Math.max(ta, tb);
   }
   const horiz = Math.hypot(dx, dz);
-  const stepT = horiz > 1e-9 ? (field.step * 0.4) / horiz : (t1 - t0) / 4;
+  const stepT = horiz > 1e-9 ? (field.stepM * 0.4) / horiz : (t1 - t0) / 4;
   const th = marchSurface((x, z) => field.heightAt(x, z), ox, oy, oz, dx, dy, dz, t0, t1, stepT, inside);
   if (Number.isNaN(th)) return null;
   const x = ox + dx * th;

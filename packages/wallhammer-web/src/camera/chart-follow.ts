@@ -90,7 +90,7 @@ export class ChartFollowView implements View {
     this.rig.dpr = v;
   }
 
-  /** View: the heading in the local horizon at the pivot, measured from the world −z axis (as `FreeRig.yaw`). */
+  /** View: the heading in the local horizon at the pivot, measured from the world −z axis (as `FreeRig.yawRad`). */
   get heading(): number {
     const ax = this.axes(this.scratchAxes);
     const p = this.rig.pivot;
@@ -103,7 +103,7 @@ export class ChartFollowView implements View {
   }
 
   private get tanHalfY(): number {
-    return Math.tan((this.rig.setup.fovDeg * DEG) / 2);
+    return Math.tan((this.rig.setup.fovYDeg * DEG) / 2);
   }
 
   /** The distance in front of the eye that counts as the centre of the view (the rig's own). */
@@ -174,8 +174,8 @@ export class ChartFollowView implements View {
     const eye = this.eye([0, 0, 0]);
     const s = this.rig.setup;
     const dc = dot(w, sceneCenter) - dot(w, eye);
-    const near = Math.max(s.near, dc - depthHalfRange);
-    const far = Math.max(Math.min(s.far, dc + depthHalfRange), near * 2);
+    const near = Math.max(s.nearM, dc - depthHalfRange);
+    const far = Math.max(Math.min(s.farM, dc + depthHalfRange), near * 2);
     const fy = 1 / this.tanHalfY;
     const fx = fy / (this.width / this.height);
     const a = (far + near) / (far - near);

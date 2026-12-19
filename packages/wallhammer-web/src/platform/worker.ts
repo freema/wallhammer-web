@@ -11,6 +11,7 @@
 // others carry on; once every worker is retired, queued and later jobs reject with the last such error. A job that
 // cannot be posted (a share's callback threw, a message that cannot be copied) rejects alone and its worker stays.
 
+import type { Disposer } from '../base/dispose.ts';
 import type { ThreadShareReport } from './share-thread.ts';
 import { awaitShared, beginShareReport, endShareReport, isShareMessage, receiveShare } from './share-thread.ts';
 
@@ -136,7 +137,7 @@ export class WorkerPool {
    * Serves a share (`KeyedShare.serve` calls this): every job posted from now on first asks it which keys the job
    * needs. Returns the function that stops it.
    */
-  attachShare(share: WorkerPoolShare): () => void {
+  attachShare(share: WorkerPoolShare): Disposer {
     this.shares = [...this.shares, share];
     return () => {
       this.shares = this.shares.filter((s) => s !== share);

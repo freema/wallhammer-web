@@ -12,7 +12,7 @@ import {
 } from '../../../packages/wallhammer-web/src/gen-plan/index.ts';
 import type { SphereGrid } from '../../../packages/wallhammer-web/src/gen-plan/index.ts';
 
-const fail = (what: string): never => {
+const fail: (what: string) => never = (what) => {
   throw new Error(what);
 };
 const norm = (v: Vec3): Vec3 => {

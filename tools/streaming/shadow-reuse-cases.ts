@@ -92,7 +92,7 @@ interface RunNumbers {
 function run(mode: ShadowMode, reuse: boolean, frames: ((r: Renderer) => Step)[]): RunNumbers {
   const log: DeviceLog = { frame: new Float32Array(0), viewport: [0, 0, 0, 0], target: null, clears: 0 };
   const models = new Map<unknown, MapDraw[]>();
-  const r = new Renderer(recordingDevice(log, models), { palette: new Float32Array(4), shadowMapSize: MAP_PX, shadowSoftnessM: 0.9, shadowDistanceM: 2500, shadows: { mode, reuse } });
+  const r = new Renderer(recordingDevice(log, models), { palette: new Float32Array(4), shadows: { mapSizePx: MAP_PX, softnessM: 0.9, distanceM: 2500, mode, reuse } });
   let frameNo = 0;
   let lastVolume: CullVolume | null = null;
   let drawsNow: MapDraw[] = [];
@@ -202,7 +202,7 @@ function scripts(perspective: boolean): { name: string; frames: ((r: Renderer) =
   ortho.centerX = 4000;
   ortho.centerZ = 3000;
   ortho.zoom = 3;
-  const orbit = new PerspectiveOrbitRig({ maxDistance: 1e5, fovYDeg: 60 }, { target: [5000, 150, 4000], yawDeg: 30, pitchDeg: 20, distance: 60 });
+  const orbit = new PerspectiveOrbitRig({ maxDistanceM: 1e5, fovYDeg: 60 }, { state: { target: [5000, 150, 4000], yawDeg: 30, pitchDeg: 20, distance: 60 } });
   orbit.width = 1600;
   orbit.height = 900;
   let origin: Vec3 = [0, 0, 0];
@@ -341,7 +341,7 @@ async function viewListHolds(): Promise<Result> {
   for (const mode of ['single', 'snapped', 'cascades'] as ShadowMode[]) {
     for (const reuse of [false, true]) {
       const log: DeviceLog = { frame: new Float32Array(0), viewport: [0, 0, 0, 0], target: null, clears: 0 };
-      const r = new Renderer(recordingDevice(log, new Map()), { palette: new Float32Array(4), shadowMapSize: MAP_PX, shadowSoftnessM: 0.9, shadowDistanceM: 2500, shadows: { mode, reuse, reachM: 1500 } });
+      const r = new Renderer(recordingDevice(log, new Map()), { palette: new Float32Array(4), shadows: { mapSizePx: MAP_PX, softnessM: 0.9, distanceM: 2500, mode, reuse, reachM: 1500 } });
       type Cell = { name: string; min: Vec3; max: Vec3 };
       const present = new Set<Cell>();
       let viewList: Cell[] = [];
@@ -362,7 +362,7 @@ async function viewListHolds(): Promise<Result> {
       });
       r.bounds = { min: [0, 100, 0], max: [12000, 400, 9000] };
       r.lightDirection = [0.5, 0.7, 0.5099];
-      const eye = new PerspectiveOrbitRig({ maxDistance: 1e5, fovYDeg: 60 }, { target: [3000, 150, 2000], yawDeg: 210, pitchDeg: 8, distance: 60 });
+      const eye = new PerspectiveOrbitRig({ maxDistanceM: 1e5, fovYDeg: 60 }, { state: { target: [3000, 150, 2000], yawDeg: 210, pitchDeg: 8, distance: 60 } });
       eye.width = 1600;
       eye.height = 900;
       const cell = (name: string, x: number, z: number): Cell => ({ name, min: [x, 100, z], max: [x + 64, 400, z + 64] });
@@ -429,8 +429,8 @@ async function viewListHolds(): Promise<Result> {
 
 /** A caster moves in render space, pauses, returns and leaves. Both its old and new footprint must be fresh. */
 async function movingCaster(): Promise<Result> {
-  const view = new PerspectiveOrbitRig({ maxDistance: 1e5, fovYDeg: 60 },
-    { target: [5000, 150, 4000], yawDeg: 30, pitchDeg: 20, distance: 600 });
+  const view = new PerspectiveOrbitRig({ maxDistanceM: 1e5, fovYDeg: 60 },
+    { state: { target: [5000, 150, 4000], yawDeg: 30, pitchDeg: 20, distance: 600 } });
   view.width = 1600;
   view.height = 900;
   const a = { min: [4800, 150, 3900] as Vec3, max: [4820, 180, 3920] as Vec3 };
@@ -454,7 +454,121 @@ async function movingCaster(): Promise<Result> {
   return pass('old and new bounds refreshed on move, return and removal, zero draws at rest in both modes');
 }
 
+/**
+ * The shadow settings: the part of the map in use never exceeds the map (a `minMapPx` above `mapSizePx`), the
+ * constructor refuses what `setShadows` refuses, and a refused `setShadows` changes nothing and asks for no redraw.
+ */
+async function shadowSettings(): Promise<Result> {
+  const problems: string[] = [];
+  const make = (shadows: Record<string, unknown>): Renderer => {
+    const log: DeviceLog = { frame: new Float32Array(0), viewport: [0, 0, 0, 0], target: null, clears: 0 };
+    return new Renderer(recordingDevice(log, new Map()), { palette: new Float32Array(4), shadows: shadows as never });
+  };
+  const view = new PerspectiveOrbitRig({ fovYDeg: 45, minDistanceM: 5, maxDistanceM: 4000 }, { state: { target: [6000, 200, 4500], yawDeg: 30, pitchDeg: -35, distance: 900 } });
+  view.width = 1280;
+  view.height = 720;
+  const used = (r: Renderer): number => {
+    r.bounds = { min: [0, 100, 0], max: [12000, 400, 9000] };
+    r.lightDirection = [0.5, 0.7, 0.5099];
+    r.add({ draw(): void {} });
+    return r.render(view).shadowMapPx;
+  };
+  for (const reuse of [false, true]) {
+    // The default floor of 512 on a map of 256, and a floor raised above the map while running.
+    const small = make({ mapSizePx: 256, softnessM: 50, distanceM: 2500, reuse });
+    const a = used(small);
+    if (!(a > 0 && a <= 256)) problems.push(`reuse ${reuse}: a 256 px map with the default minMapPx uses ${a} px`);
+    const big = make({ mapSizePx: 1024, softnessM: 50, distanceM: 2500, reuse });
+    big.setShadows({ minMapPx: 8192 });
+    const b = used(big);
+    if (b !== 1024) problems.push(`reuse ${reuse}: minMapPx 8192 on a 1024 px map uses ${b} px, not 1024`);
+  }
+  // One validator: every bad value is refused by the constructor and by the setter.
+  const bad: Record<string, unknown>[] = [{ softnessM: 0 }, { softnessM: NaN }, { softnessM: Infinity }, { distanceM: 0 }, { distanceM: -1 }, { penumbraTexels: -1 }, { minMapPx: NaN }, { minMapPx: 0 }, { minMapPx: 100.5 }, { polygonOffset: [1] }, { polygonOffset: [1, NaN] }, { polygonOffset: 2 },
+    // Values of the wrong type, as a settings file read as JSON may hold them: a mode that does not exist, a number or a
+    // flag written as a string (a string compares as a number and is truthy), null.
+    { mode: 'singel' }, { mode: 1 }, { mode: null }, { distanceM: '100' }, { distanceM: null }, { reuse: 'false' }, { reuse: 0 }, { softnessM: '1' }, { mapSizePx: '256' }, { cascades: '3' }, { polygonOffset: ['1', 2] }];
+  const r = make({ softnessM: 0.12, distanceM: 60 });
+  for (const o of bad) {
+    const text = JSON.stringify(o, (_k, v) => (typeof v === 'number' && !Number.isFinite(v) ? String(v) : v));
+    let made = false;
+    try {
+      make(o);
+      made = true;
+    } catch (e) {
+      if (!(e instanceof RangeError)) problems.push(`constructor ${text}: threw ${(e as Error).name}, not a RangeError`);
+    }
+    if (made) problems.push(`the constructor accepts ${text}`);
+    let set = false;
+    try {
+      r.setShadows(o as never);
+      set = true;
+    } catch (e) {
+      if (!(e instanceof RangeError)) problems.push(`setShadows ${text}: threw ${(e as Error).name}, not a RangeError`);
+    }
+    if (set) problems.push(`setShadows accepts ${text}`);
+  }
+  for (const o of [{ mapSizePx: 100.5 }, { mapSizePx: 0 }, { reachM: -5 }, { firstReachM: NaN }]) {
+    try {
+      make(o);
+      problems.push(`the constructor accepts ${JSON.stringify(o)}`);
+    } catch {
+      // Refused, as it should be.
+    }
+  }
+  // Atomic: a good field beside a bad one is not stored, and the map is not asked to be drawn again.
+  const before = JSON.stringify(r.shadows);
+  used(r);
+  let invalidated = 0;
+  const invalidate = r.invalidateShadows.bind(r);
+  r.invalidateShadows = (): void => {
+    invalidated++;
+    invalidate();
+  };
+  let threw = false;
+  try {
+    r.setShadows({ softnessM: 0.3, distanceM: 0 });
+  } catch {
+    threw = true;
+  }
+  if (!threw || JSON.stringify(r.shadows) !== before || invalidated !== 0) problems.push(`setShadows({ softnessM: 0.3, distanceM: 0 }): threw ${threw}, settings ${JSON.stringify(r.shadows)} (before ${before}), ${invalidated} invalidation(s)`);
+  // What is accepted: the values the pages use, Infinity for the reach, and the state read back.
+  r.setShadows({ softnessM: 0.12, distanceM: Infinity, penumbraTexels: 3, minMapPx: 256, polygonOffset: [1, 2] });
+  r.setShadows(r.shadows);
+  const now = r.shadows;
+  if (now.softnessM !== 0.12 || now.distanceM !== Infinity || now.penumbraTexels !== 3 || now.minMapPx !== 256 || now.polygonOffset[0] !== 1 || invalidated !== 2) problems.push(`accepted settings read back as ${JSON.stringify(now)} after ${invalidated} invalidation(s)`);
+  let fixedThrew = false;
+  try {
+    r.setShadows({ ...r.shadows, mapSizePx: 2048 });
+  } catch {
+    fixedThrew = true;
+  }
+  if (!fixedThrew) problems.push('setShadows accepts a new mapSizePx');
+  // A value that is not valid is named before the field is found to be fixed: a RangeError, as everywhere.
+  for (const o of [{ ...r.shadows, mapSizePx: 0 }, { ...r.shadows, mode: 'singel' }, { ...r.shadows, reuse: 'true' }]) {
+    try {
+      r.setShadows(o as never);
+      problems.push(`setShadows accepts ${JSON.stringify(o)}`);
+    } catch (e) {
+      if (!(e instanceof RangeError)) problems.push(`setShadows with the state and a bad fixed field (${JSON.stringify(o)}) threw ${(e as Error).name}: ${(e as Error).message}`);
+    }
+  }
+  // Every mode with its state read back, and the constructor with the whole state of another renderer.
+  for (const mode of ['single', 'snapped', 'cascades']) {
+    const m = make({ mode, reuse: mode !== 'cascades' });
+    try {
+      m.setShadows(m.shadows);
+      make({ ...m.shadows });
+    } catch (e) {
+      problems.push(`mode ${mode}: its own state is refused: ${(e as Error).message}`);
+    }
+  }
+  if (problems.length) return fail(problems.join('; '));
+  return pass(`the part in use stays within the map (floor above the map, both with and without reuse); ${bad.length} bad values refused by the constructor and by setShadows; a refused call changes nothing; the state read back is accepted`);
+}
+
 export const SHADOW_REUSE_CASES: [string, () => Promise<Result>, number][] = [
+  ['shadow-settings', shadowSettings, 20_000],
   ['shadow-reuse-moving-caster', movingCaster, 30_000],
   ['shadow-reuse-single-ortho', () => singleCounts(false), 30_000],
   ['shadow-reuse-single-perspective', () => singleCounts(true), 30_000],

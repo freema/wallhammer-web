@@ -9,7 +9,7 @@ import type { PerspectiveOrbitRig } from 'wallhammer-web';
 import { bindWalkInput } from 'wallhammer-web/platform';
 import type { WalkInput, WalkInputState } from 'wallhammer-web/platform';
 import type { Engine } from 'wallhammer-web/runtime';
-import { Walker, newSlideResult, newWalkIntent } from 'wallhammer-web/world';
+import { Walker, newSlideResult, newWalkIntent, walkIntentFromView } from 'wallhammer-web/world';
 import type { Contribution } from '../kit/index.ts';
 import type { VillageLayout } from '../layout.ts';
 import type { VillageScene } from '../render/scene.ts';
@@ -38,7 +38,7 @@ export interface WalkHost {
   changed: (active: boolean) => void;
 }
 
-/** What `__wh.walk.state()` returns. */
+/** What `__wh.walkState()` returns. */
 export interface WalkModeState extends WalkState {
   active: boolean;
   firstPerson: boolean;
@@ -54,7 +54,6 @@ export class WalkMode {
   // Per frame scratch.
   private readonly held: WalkInputState = { forward: 0, right: 0, run: false, jump: false };
   private readonly intent = newWalkIntent();
-  private readonly fw = [0, 0, 0];
   private readonly at = new Float64Array(3);
   private readonly lastAt = new Float64Array(3);
   private readonly eye: [number, number, number] = [0, 0, 0];
@@ -85,8 +84,8 @@ export class WalkMode {
     const world = ww.world;
     const walker = new Walker(world);
     const rig = new FollowRig(
-      { fovDeg: 55, minDistance: 0, maxDistance: 16, pivotHeight: 1.55, followLag: 0.12, minPitchDeg: -30, maxPitchDeg: 75, near: 0.1, far: 1500 },
-      { clearance: (ox, oy, oz, dx, dy, dz, max) => world.clearance(ox, oy, oz, dx, dy, dz, max, BOOM_RADIUS_M) },
+      { fovYDeg: 55, minDistanceM: 0, maxDistanceM: 16, pivotHeightM: 1.55, followLagS: 0.12, minPitchDeg: -30, maxPitchDeg: 75, nearM: 0.1, farM: 1500 },
+      { clearance: world.boomClearance(BOOM_RADIUS_M) },
     );
     rig.distance = BOOM_M;
     rig.pitchDeg = 14;
@@ -156,10 +155,10 @@ export class WalkMode {
   private place(x: number, z: number, yaw: number): void {
     const { walker, ww } = this.built!;
     const world = ww.world;
-    const r = walker.setup.radius;
-    const y = world.groundAt(x, z, 1e4, 0, r);
-    const slide = world.slide(x, z + 2, r, y + walker.setup.maxStepUp, y + walker.setup.height, 0, -2, newSlideResult());
-    walker.teleport(slide.x, world.groundAt(slide.x, slide.z, 1e4, 0, r), slide.z, yaw);
+    const r = walker.setup.radiusM;
+    const y = world.topAt(x, z, r);
+    const slide = world.slide(x, z + 2, r, y + walker.setup.maxStepUpM, y + walker.setup.heightM, 0, -2, newSlideResult());
+    walker.setDown(slide.x, slide.z, yaw);
   }
 
   private input(): void {
@@ -167,12 +166,8 @@ export class WalkMode {
     const { walker, rig, input } = this.built;
     const engine = this.host.engine;
     input.read(this.held, engine.frameSeconds);
-    rig.forward(this.fw);
-    const fw = this.fw, st = this.held, it = this.intent;
-    it.moveX = fw[0]! * st.forward - fw[2]! * st.right;
-    it.moveZ = fw[2]! * st.forward + fw[0]! * st.right;
-    it.run = st.run;
-    it.jump = st.jump;
+    const st = this.held, it = this.intent;
+    walkIntentFromView(rig, st, it);
     this.asking = st.forward !== 0 || st.right !== 0 || st.jump;
     walker.advance(engine.frameSeconds, it);
   }

@@ -24,18 +24,18 @@ export interface FreeSetup {
   /** Radians of turn per CSS pixel of pointer movement. */
   turnPerPx: number;
   /** Height above the surface the rig never goes below, in metres. Needs a height callback. */
-  minClearance: number;
+  minClearanceM: number;
   /**
    * `true`: a move keeps the height above the surface, so the rig follows the surface up and down and only the part of
-   * a move along the local up changes that height. `false`: the rig keeps its course and only `minClearance` holds it
+   * a move along the local up changes that height. `false`: the rig keeps its course and only `minClearanceM` holds it
    * off the surface. Needs a height callback.
    */
   followSurface: boolean;
   /** Cruise speed gained per metre of height above the surface (1 crosses its own height every second). */
   speedPerHeight: number;
-  /** Limits of the cruise speed in metres per second. Without a height callback the rig cruises at `minSpeed`. */
-  minSpeed: number;
-  maxSpeed: number;
+  /** Limits of the cruise speed in metres per second. Without a height callback the rig cruises at `minSpeedMps`. */
+  minSpeedMps: number;
+  maxSpeedMps: number;
   /** Speed factor while the boost is held. */
   boost: number;
   /** Time constant in seconds with which the velocity follows the input; 0 follows it at once. */
@@ -47,24 +47,24 @@ export interface FreeSetup {
   /** The near plane is never farther than this fraction of the height above the surface (when it is known). */
   nearPerHeight: number;
   /** Smallest distance of the near plane in metres. */
-  minNear: number;
+  minNearM: number;
 }
 
 export const DEFAULT_FREE: FreeSetup = {
   fovYDeg: 50,
   maxPitchDeg: 89,
   turnPerPx: 0.004,
-  minClearance: 2,
+  minClearanceM: 2,
   followSurface: false,
   speedPerHeight: 1,
-  minSpeed: 5,
-  maxSpeed: 5000,
+  minSpeedMps: 5,
+  maxSpeedMps: 5000,
   boost: 6,
   inertiaS: 0.12,
   levelMove: false,
   depthRatio: 2000,
   nearPerHeight: 0.25,
-  minNear: 0.1,
+  minNearM: 0.1,
 };
 
 export interface FreeOptions {
@@ -72,6 +72,8 @@ export interface FreeOptions {
   shape?: UpSource;
   /** Height above the surface. Without it the rig neither keeps a clearance nor scales its speed. */
   heightAbove?: HeightAbove;
+  /** The view to start at (`setState`). */
+  state?: Partial<FreeState>;
 }
 
 export interface FreeState {
@@ -107,9 +109,9 @@ export class FreeRig implements View {
    */
   origin: Vec3 = [0, 0, 0];
   /** Pitch in radians; positive looks below the horizon. */
-  pitch = 0;
+  pitchRad = 0;
   /** Roll about the view direction in radians, positive banks to the right. Default 0; turning and moving keep it. */
-  roll = 0;
+  rollRad = 0;
   /** Multiplier of the cruise speed the user controls (see `scaleSpeed`). */
   speedScale = 1;
   /** World velocity in metres per second after the last `move`. */
@@ -128,11 +130,11 @@ export class FreeRig implements View {
   /** Unit heading in the local horizon. */
   private tangent: Vec3 = [0, 0, -1];
 
-  constructor(setup: Partial<FreeSetup> = {}, options: FreeOptions = {}, state?: Partial<FreeState>) {
+  constructor(setup: Partial<FreeSetup> = {}, options: FreeOptions = {}) {
     this.setup = { ...DEFAULT_FREE, ...setup };
     this.shape = options.shape ?? UP_Y;
     this.heightAbove = options.heightAbove ?? null;
-    this.setState(state ?? {});
+    this.setState(options.state ?? {});
   }
 
   /** Jumps to a state: the velocity is dropped on a new position and the clearance is applied. */
@@ -142,14 +144,14 @@ export class FreeRig implements View {
       this.velocity = [0, 0, 0];
     }
     // After the position: the reference of the heading depends on where up is there.
-    if (s.yawDeg !== undefined) this.yaw = s.yawDeg * DEG;
-    if (s.pitchDeg !== undefined) this.pitch = this.clampPitch(s.pitchDeg * DEG);
+    if (s.yawDeg !== undefined) this.yawRad = s.yawDeg * DEG;
+    if (s.pitchDeg !== undefined) this.pitchRad = this.clampPitch(s.pitchDeg * DEG);
     this.keepClear();
   }
 
   state(): FreeState {
     const p = this.position;
-    return { position: [p[0], p[1], p[2]], yawDeg: this.yaw / DEG, pitchDeg: this.pitch / DEG };
+    return { position: [p[0], p[1], p[2]], yawDeg: this.yawRad / DEG, pitchDeg: this.pitchRad / DEG };
   }
 
   private clampPitch(p: number): number {
@@ -182,12 +184,12 @@ export class FreeRig implements View {
   }
 
   /** Heading in radians, measured in the local horizon from the world −z axis; positive turns left. */
-  get yaw(): number {
+  get yawRad(): number {
     const [ahead, left] = horizonRef(this.up());
     return Math.atan2(dot(this.tangent, left), dot(this.tangent, ahead));
   }
 
-  set yaw(a: number) {
+  set yawRad(a: number) {
     const [ahead, left] = horizonRef(this.shape.upAt(this.position));
     const c = Math.cos(a);
     const s = Math.sin(a);
@@ -196,7 +198,7 @@ export class FreeRig implements View {
 
   /** View: rotation around the local up in radians. */
   get heading(): number {
-    return this.yaw;
+    return this.yawRad;
   }
 
   private get tanHalfY(): number {
@@ -222,14 +224,14 @@ export class FreeRig implements View {
   axes(): OrthoFrame {
     const up = this.up();
     const t = this.tangent;
-    const c = Math.cos(this.pitch);
-    const s = Math.sin(this.pitch);
+    const c = Math.cos(this.pitchRad);
+    const s = Math.sin(this.pitchRad);
     const right = cross(t, up);
     const forward: Vec3 = [t[0] * c - up[0] * s, t[1] * c - up[1] * s, t[2] * c - up[2] * s];
     const screenUp = cross(right, forward);
-    if (this.roll === 0) return { right, forward, up: screenUp };
-    const cr = Math.cos(this.roll);
-    const sr = Math.sin(this.roll);
+    if (this.rollRad === 0) return { right, forward, up: screenUp };
+    const cr = Math.cos(this.rollRad);
+    const sr = Math.sin(this.rollRad);
     return {
       right: [right[0] * cr - screenUp[0] * sr, right[1] * cr - screenUp[1] * sr, right[2] * cr - screenUp[2] * sr],
       forward,
@@ -262,7 +264,7 @@ export class FreeRig implements View {
     let ahead = far / s.depthRatio;
     if (Number.isFinite(this.clearance)) ahead = Math.min(ahead, this.clearance * s.nearPerHeight);
     // A scene that starts farther away than that moves the near plane out to its own start, as nothing is in front of it.
-    const near = Math.max(dc - depthHalfRange, Math.min(Math.max(ahead, s.minNear), far / 2));
+    const near = Math.max(dc - depthHalfRange, Math.min(Math.max(ahead, s.minNearM), far / 2));
     const fy = 1 / this.tanHalfY;
     const fx = fy / (this.width / this.height);
     const a = (far + near) / (far - near);
@@ -324,7 +326,7 @@ export class FreeRig implements View {
     const p = this.position;
     const o = this.origin;
     const t = this.tangent;
-    return `free|${p[0].toFixed(3)},${p[1].toFixed(3)},${p[2].toFixed(3)}|${o[0]},${o[1]},${o[2]}|${t[0].toFixed(5)},${t[1].toFixed(5)},${t[2].toFixed(5)}|${this.pitch.toFixed(5)}|${this.clearance.toFixed(2)}|${this.width}x${this.height}|${this.setup.fovYDeg}${this.roll === 0 ? '' : `|r${this.roll.toFixed(5)}`}`;
+    return `free|${p[0].toFixed(3)},${p[1].toFixed(3)},${p[2].toFixed(3)}|${o[0]},${o[1]},${o[2]}|${t[0].toFixed(5)},${t[1].toFixed(5)},${t[2].toFixed(5)}|${this.pitchRad.toFixed(5)}|${this.clearance.toFixed(2)}|${this.width}x${this.height}|${this.setup.fovYDeg}${this.rollRad === 0 ? '' : `|r${this.rollRad.toFixed(5)}`}`;
   }
 
   /** Ray under a screen point in physical pixels from the top-left corner, in the renderer's space. */
@@ -351,7 +353,7 @@ export class FreeRig implements View {
     const c = Math.cos(yawDelta);
     const s = Math.sin(yawDelta);
     this.tangent = normalize([t[0] * c + left[0] * s, t[1] * c + left[1] * s, t[2] * c + left[2] * s]);
-    this.pitch = this.clampPitch(this.pitch + pitchDelta);
+    this.pitchRad = this.clampPitch(this.pitchRad + pitchDelta);
   }
 
   /** Turns by pointer movement in physical pixels: right turns the view right, down turns it down. */
@@ -369,14 +371,14 @@ export class FreeRig implements View {
     const h: Vec3 = [d[0] - up[0] * rise, d[1] - up[1] * rise, d[2] - up[2] * rise];
     // Straight up or down keeps the heading.
     if (h[0] * h[0] + h[1] * h[1] + h[2] * h[2] > 1e-12) this.tangent = normalize(h);
-    this.pitch = this.clampPitch(-Math.asin(clamp(rise, -1, 1)));
+    this.pitchRad = this.clampPitch(-Math.asin(clamp(rise, -1, 1)));
   }
 
   /** Cruise speed in metres per second at the current height, before the boost. */
   get speed(): number {
     const s = this.setup;
     const h = this.clearance;
-    return (Number.isFinite(h) ? clamp(h * s.speedPerHeight, s.minSpeed, s.maxSpeed) : s.minSpeed) * this.speedScale;
+    return (Number.isFinite(h) ? clamp(h * s.speedPerHeight, s.minSpeedMps, s.maxSpeedMps) : s.minSpeedMps) * this.speedScale;
   }
 
   /** Multiplies the user's speed multiplier, kept within 1/64 … 64. */
@@ -424,21 +426,21 @@ export class FreeRig implements View {
   }
 
   /**
-   * Reads the height above the surface and, where it is below `minClearance`, lifts the position along the local up.
+   * Reads the height above the surface and, where it is below `minClearanceM`, lifts the position along the local up.
    * `move` and `setState` call it; call it yourself after writing `position` or when the surface changed.
    */
   keepClear(): void {
     this.settle(undefined);
   }
 
-  /** Moves the position along the local up to the height `hold` above the surface, or only up to `minClearance`. */
+  /** Moves the position along the local up to the height `hold` above the surface, or only up to `minClearanceM`. */
   private settle(hold: number | undefined): void {
     if (!this.heightAbove) {
       this.clearance = NaN;
       return;
     }
     let h = this.heightAbove(this.position);
-    const want = Math.max(hold ?? h, this.setup.minClearance);
+    const want = Math.max(hold ?? h, this.setup.minClearanceM);
     // A height that is not a number (a callback without an answer there) leaves the position alone.
     if (want !== h && Number.isFinite(want) && Number.isFinite(h)) {
       const up = this.up();

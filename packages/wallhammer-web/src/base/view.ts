@@ -75,7 +75,13 @@ export interface View {
   cornerRays(out?: Ray[]): Ray[];
   /** What the view can see, for culling. */
   cullVolume(): CullVolume;
-  /** Changes whenever the image of a static scene would change (position, orientation, zoom, size). */
+  /**
+   * A text that changes when the view's state changes the image of a static scene: position, orientation, zoom and
+   * size. The renderer keeps the shadow map and the layers' selection while it holds. The engine's rigs round the
+   * numbers in it (positions to a millimetre) and leave out what a setup fixes: of the field of view and the depth
+   * range only `FreeRig` and `FollowRig` add `fovYDeg`. After a change the key does not show, call
+   * `renderer.invalidateShadows()`.
+   */
   key(): string;
 }
 

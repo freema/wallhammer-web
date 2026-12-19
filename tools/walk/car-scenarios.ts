@@ -40,8 +40,8 @@ function withCars<T>(x: number, z: number, yawDeg: number, places: readonly CarP
   const c = course();
   const profile = MOVE_PROFILES.default;
   const walker = new Walker(c.world, profile.walker);
-  const body = new PathfinderBody(walker.setup.height, profile, (px, pz, py) => c.world.groundAt(px, pz, py + 0.5, walker.setup.maxStepUp));
-  walker.teleport(x, c.world.groundAt(x, z, 1e4, 0), z, yawDeg * DEG);
+  const body = new PathfinderBody(walker.setup.heightM, profile, (px, pz, py) => c.world.groundBelow(px, py + 0.5, pz, walker.setup.maxStepUpM));
+  walker.setDown(x, z, yawDeg * DEG);
   const cars = new Cars(c.world, body, walker, places);
   try {
     return run(cars, walker);
@@ -71,7 +71,7 @@ function inCarFrame(b: WheeledBody, w: Walker): [number, number] {
 const slid = newSlideResult();
 function standsFree(w: Walker): boolean {
   const p = w.position, s = w.setup;
-  const out = course().world.slide(p[0]!, p[2]!, s.radius - 0.005, p[1]! + s.maxStepUp, p[1]! + s.height, 0, 0, slid);
+  const out = course().world.slide(p[0]!, p[2]!, s.radiusM - 0.005, p[1]! + s.maxStepUpM, p[1]! + s.heightM, 0, 0, slid);
   return Math.hypot(out.x - p[0]!, out.z - p[2]!) < 1e-6;
 }
 
@@ -131,9 +131,9 @@ export const CAR_SCENARIOS: Scenario[] = [
         const lead = Math.hypot(walker.position[0]! - b.position[0]!, walker.position[2]! - b.position[2]!);
         const outSteps = stepUntil(cars, 3, () => cars.mode === 'off');
         const [lx, lz] = inCarFrame(b, walker);
-        const ground = course().world.groundAt(walker.position[0]!, walker.position[2]!, walker.position[1]! + 0.5, 0.5);
+        const ground = course().world.groundBelow(walker.position[0]!, walker.position[1]! + 0.5, walker.position[2]!, 0.5);
         const free = standsFree(walker);
-        const side = -lx - (b.setup.halfWidth + walker.setup.radius);
+        const side = -lx - (b.setup.halfWidthM + walker.setup.radiusM);
         const ok = near && entered && cars.mode === 'off' && exited && driven > 8 && side > -0.01 && side < 0.6 && Math.abs(lz) < 1.5 && Math.abs(walker.position[1]! - ground) < 0.02 && free && cars.figureShown && lead < 2.5;
         return verdict(ok, `walker ${f(lead, 2)} m from the car as it gets out, near ${near}, in after ${f(inSteps / 60, 2)} s, driven ${f(driven, 1)} m, out after ${f(outSteps / 60, 2)} s on the ${cars.side === 1 ? 'left' : 'right'}: ${f(side, 3)} m clear of the side, ${f(lz, 2)} m along, feet ${f(walker.position[1]! - ground, 3)} m over the ground, free ${free}`);
       });
@@ -147,11 +147,11 @@ export const CAR_SCENARIOS: Scenario[] = [
       return withCars(47, 50, -90, PLACES, (cars, walker) => {
         driveTo(walker, c.world, 55, 50, 3);
         const side = walker.position[0]!;
-        walker.teleport(51, c.world.groundAt(51, 44, 1e4, 0), 44, 180 * DEG);
+        walker.setDown(51, 44, 180 * DEG);
         driveTo(walker, c.world, 51, 56, 3);
         const front = walker.position[2]!;
-        const b = cars.bodies[1]!, r = walker.setup.radius;
-        const wantSide = 51 - b.setup.halfWidth - r, wantFront = 50 - b.setup.halfLength - r;
+        const b = cars.bodies[1]!, r = walker.setup.radiusM;
+        const wantSide = 51 - b.setup.halfWidthM - r, wantFront = 50 - b.setup.halfLengthM - r;
         const ok = Math.abs(side - wantSide) < 0.02 && Math.abs(front - wantFront) < 0.02;
         return verdict(ok, `side: stops at x ${f(side, 3)} (${f(wantSide, 2)}); front: stops at z ${f(front, 3)} (${f(wantFront, 2)})`);
       });
@@ -162,7 +162,7 @@ export const CAR_SCENARIOS: Scenario[] = [
     run() {
       // Car 0 beside the thin wall (z 99.95–100.05) with its driver's door against it; the figure just behind the wall,
       // within reach of the door's place.
-      return withCars(20, 100.6, 180, [[20, 98.8, 90], PLACES[1]!], (cars, walker) => {
+      return withCars(20, 100.6, 180, [[20, 98.8, 90], PLACES[1]!], (cars) => {
         const dist = cars.distance(0);
         const near = cars.near(0);
         const entered = cars.enter(0);
@@ -181,7 +181,7 @@ export const CAR_SCENARIOS: Scenario[] = [
         const b = cars.bodies[0]!;
         const [lx] = inCarFrame(b, walker);
         const free = standsFree(walker);
-        const ok = exited && cars.mode === 'off' && cars.side === -1 && lx > b.setup.halfWidth && walker.position[2]! < 98 && free;
+        const ok = exited && cars.mode === 'off' && cars.side === -1 && lx > b.setup.halfWidthM && walker.position[2]! < 98 && free;
         return verdict(ok, `out on the ${cars.side === 1 ? 'left' : 'right'}, ${f(lx, 2)} m right of the centre at z ${f(walker.position[2]!, 2)}, free ${free}`);
       });
     },

@@ -7,6 +7,8 @@
 //   p.advance('jobs');           // one of 120 done
 //   p.report                     // { fraction, stage: 'data', label: 'Data', done: false }
 
+import type { Disposer } from './dispose.ts';
+
 /** One stage: a key for the code, a label for the user, a weight against the other stages. */
 export interface ProgressStage {
   key: string;
@@ -96,10 +98,10 @@ export class Progress {
   }
 
   /** Calls `fn` with the report now and after every change; returns the function that stops it. */
-  subscribe(fn: (r: ProgressReport) => void): () => void {
+  subscribe(fn: (r: ProgressReport) => void): Disposer {
     this.listeners.add(fn);
     fn(this.report);
-    return () => this.listeners.delete(fn);
+    return () => void this.listeners.delete(fn);
   }
 
   private get(key: string): StageState {

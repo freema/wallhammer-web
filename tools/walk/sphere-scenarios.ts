@@ -68,7 +68,7 @@ function longWalk(R: number, amp: number, seconds: number): LongWalk {
   let lastSpeed = NaN;
   const out: LongWalk = { maxGroundErr: 0, maxChartDist: 0, maxStepRatio: 0, maxSpeedJump: 0, maxSpeedJumpRechart: 0, recharts: 0, metres: 0 };
   const r0 = w.recharts;
-  const run = w.setup.runSpeed;
+  const run = w.setup.runSpeedMps;
   for (let i = 0; i < frames; i++) {
     const before = w.recharts;
     w.advance(dt, ahead(w, it));
@@ -140,7 +140,7 @@ export const SPHERE_SCENARIOS: Scenario[] = [
         // Full speed from 10 m on: the circle is measured from there, by the walker's own travelled distance.
         if (!p0 && w.travelled >= 10) {
           p0 = [p[0], p[1], p[2]];
-          f0 = w.renderFacing([0, 0, 0], 1);
+          f0 = w.renderFacing([0, 0, 0], 1) as V3;
           from = w.travelled;
         } else if (p0 && w.travelled - from >= 2 * Math.PI * R) {
           gap = len(sub(p, p0));
@@ -230,8 +230,8 @@ export const SPHERE_SCENARIOS: Scenario[] = [
       const p = w.position([0, 0, 0]);
       // Distance of the feet from the cylinder's axis, along the sphere.
       const along = Math.acos(Math.min(1, dotv(unit(p), axis))) * R;
-      const ok = along >= 3 + w.setup.radius - 1e-3 && along < 3 + w.setup.radius + 0.05 && added > 1 && w.recharts > 3;
-      return verdict(ok, `stopped ${f(along, 3)} m from the axis (cylinder 3 m + body ${w.setup.radius} m); added again in ${added} charts of ${w.recharts}`);
+      const ok = along >= 3 + w.setup.radiusM - 1e-3 && along < 3 + w.setup.radiusM + 0.05 && added > 1 && w.recharts > 3;
+      return verdict(ok, `stopped ${f(along, 3)} m from the axis (cylinder 3 m + body ${w.setup.radiusM} m); added again in ${added} charts of ${w.recharts}`);
     },
   },
   {

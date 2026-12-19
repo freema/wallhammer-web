@@ -112,12 +112,53 @@ export interface Capsule {
  */
 export type KnownObstacles = (tick: number) => ArrayLike<number>;
 
+/** How the entities of the `agents` mode keep out of each other's way, metres and seconds. */
+export interface MoverAgentOptions {
+  /** Cell of the neighbour lookup, metres. Default 2. */
+  cellM: number;
+  /** Neighbours farther ahead than this are not looked at, metres. Default 1.8. */
+  lookM: number;
+  /** Half width of the corridor ahead in which neighbours count, metres. Default 0.65. */
+  corridorM: number;
+  /** A neighbour closer sideways than this blocks the way, metres. Default 0.48. */
+  blockM: number;
+  /** How far out a side step goes, metres. Default 0.76. */
+  sideStepM: number;
+  /** Speed of a side step, m/s. Default 0.6. */
+  sideSpeedMps: number;
+  /** Seconds of standing still after which an agent squeezes past standing and oncoming ones (no gridlock). Default 3. */
+  patienceS: number;
+  /** Standing agents are pushed apart until this far from each other, metres. Default 0.56. */
+  standGapM: number;
+  /** Standing agents stay within this radius of their point, and this near the end of an open path one arrives, metres. Default 2. */
+  standRadiusM: number;
+}
+
+/** The defaults of `MoversOptions.agents`. */
+export const DEFAULT_MOVER_AGENTS: Readonly<MoverAgentOptions> = Object.freeze({
+  cellM: 2,
+  lookM: 1.8,
+  corridorM: 0.65,
+  blockM: 0.48,
+  sideStepM: 0.76,
+  sideSpeedMps: 0.6,
+  patienceS: 3,
+  standGapM: 0.56,
+  standRadiusM: 2,
+});
+
 export interface MoversOptions {
   hz: number;
   collision?: CollisionMode;
   namespace?: number;
   /** Default body width of the entities, metres (obstacle clearance). Default 1.8. */
   width?: number;
+  /** The heading is taken over this distance before and after the position, metres, so corners turn smoothly. Default 0.8. */
+  headingSpanM?: number;
+  /** Distance kept before a blocked point, a zone or an area, metres. Default 0.5. */
+  holdM?: number;
+  /** The `agents` mode's numbers over `DEFAULT_MOVER_AGENTS`. */
+  agents?: Partial<MoverAgentOptions>;
 }
 
 /** Floats per entity written by `extract`: x, z, direction x, direction z, metres along the path, speed m/s. */
@@ -127,29 +168,11 @@ export const TRANSFORM_STRIDE = 6;
  * right, clockwise seen from above) and the state (`MOVER_STATE`). Enough to animate a rig.
  */
 export const POSE_STRIDE = 8;
-/** Direction is taken over this distance around the position (mm), so corners turn smoothly. */
-const LOOK_MM = 800;
 /** Grid cell of the static obstacle lookup, mm. */
 const OBSTACLE_CELL = 8000;
 /** Sampling step along a path when testing it against obstacles, mm. */
 const SWEEP_MM = 250;
-/** Distance kept before a blocked point, a zone or an area, mm. */
-const HOLD_MM = 500;
 const NO_LIMIT = 0x7fffffff;
-
-/** Agents: neighbourhood radius, lateral corridor, sideways speed. */
-const AGENT_CELL = 2000;
-const AGENT_LOOK = 1800;
-const AGENT_CORRIDOR = 650;
-/** Neighbours closer sideways than this block the way; the side step goes this far out. */
-const AGENT_BLOCK = 480;
-const AGENT_STEP = 760;
-/** Seconds of standing still after which an agent squeezes past standing and oncoming ones (no gridlock). */
-const AGENT_PATIENCE_S = 3;
-const AGENT_SIDE_MM_S = 600;
-/** Standing agents are pushed apart until this far from each other, and stay within this radius of their point. */
-const AGENT_STAND_GAP = 560;
-const AGENT_STAND_RADIUS = 2000;
 
 /** Collision features per mode. */
 const F_FOLLOW = 1;
@@ -199,10 +222,36 @@ export class Movers implements SimState {
   /** Lane groups of the last follow pass: lane → rows sorted by position on it. */
   private laneRows = new Map<number, number[]>();
   private lanePos = new Int32Array(0);
+  /** `headingSpanM` and `holdM` of the options, mm. */
+  private readonly lookMm: number;
+  private readonly holdMm: number;
+  /** The agents' numbers in mm, mm per tick and ticks. */
+  private readonly agentCell: number;
+  private readonly agentLook: number;
+  private readonly agentCorridor: number;
+  private readonly agentBlock: number;
+  private readonly agentStep: number;
+  private readonly agentSide: number;
+  private readonly agentPatience: number;
+  private readonly agentStandGap: number;
+  private readonly agentStandRadius: number;
 
   constructor(name: string, options: MoversOptions) {
     this.name = name;
     this.hz = options.hz;
+    this.lookMm = mm(options.headingSpanM ?? 0.8);
+    this.holdMm = mm(options.holdM ?? 0.5);
+    const a = { ...DEFAULT_MOVER_AGENTS, ...options.agents };
+    this.agentCell = mm(a.cellM);
+    this.agentLook = mm(a.lookM);
+    this.agentCorridor = mm(a.corridorM);
+    this.agentBlock = mm(a.blockM);
+    this.agentStep = mm(a.sideStepM);
+    this.agentSide = Math.max(1, Math.round(mm(a.sideSpeedMps) / this.hz));
+    this.agentPatience = a.patienceS * this.hz;
+    this.agentStandGap = mm(a.standGapM);
+    this.agentStandRadius = mm(a.standRadiusM);
+    if (!(this.lookMm > 0) || !(this.holdMm >= 0) || !(this.agentCell > 0)) throw new Error('Movers: headingSpanM and agents.cellM must be positive, holdM not negative');
     this.collision = options.collision ?? 'none';
     if (!(this.collision in FEATURES)) throw new Error(`Movers: unknown collision "${this.collision}"`);
     this.features = FEATURES[this.collision];
@@ -649,7 +698,7 @@ export class Movers implements SimState {
       const p = this.paths.get(c.path[r]!);
       const dist = c.dist[r]!;
       const front = dist + e.front[r]!;
-      const reach = stoppingDistance(Math.max(c.cruise[r]!, c.speed[r]!), c.decel[r]!) + c.cruise[r]! + HOLD_MM;
+      const reach = stoppingDistance(Math.max(c.cruise[r]!, c.speed[r]!), c.decel[r]!) + c.cruise[r]! + this.holdMm;
       let free = this.follow[r]!;
       // Static obstacles: the first blocked stretch ahead that the body is not in already.
       if (this.obstacles.length > 0) {
@@ -663,7 +712,7 @@ export class Movers implements SimState {
           }
           if (s1 < dist - e.back[r]!) continue;
           if (s0 <= front) continue;
-          free = Math.min(free, Math.max(0, s0 - front - HOLD_MM));
+          free = Math.min(free, Math.max(0, s0 - front - this.holdMm));
           break;
         }
       }
@@ -671,7 +720,7 @@ export class Movers implements SimState {
         // Inside a held zone the entity clears it (it entered only with the way clear); known obstacles count after.
         const from = zoneReq ? Math.max(front, zoneReq.clearTo[r]!) : front;
         const hit = this.sweep(p, r, from, front + reach, known);
-        if (hit >= 0) free = Math.min(free, Math.max(0, hit - front - HOLD_MM));
+        if (hit >= 0) free = Math.min(free, Math.max(0, hit - front - this.holdMm));
       }
       if (zoneReq) {
         const z = zoneReq.limit[r]!;
@@ -751,7 +800,7 @@ export class Movers implements SimState {
       const dist = c.dist[r]!;
       const back = dist - e.back[r]!;
       const front = dist + e.front[r]!;
-      const reach = stoppingDistance(Math.max(c.cruise[r]!, c.speed[r]!), c.decel[r]!) + c.cruise[r]! + HOLD_MM;
+      const reach = stoppingDistance(Math.max(c.cruise[r]!, c.speed[r]!), c.decel[r]!) + c.cruise[r]! + this.holdMm;
       const id = t.idAt(r);
       const m = zi.s0.length;
       // Stretches under the body: their zones are held (taken if free, kept if held by this row). Then the first
@@ -775,7 +824,7 @@ export class Movers implements SimState {
           if (s0 - front > reach) break;
           // Only the first in its queue asks: somebody between it and the zone on its lane goes first (a zone held by
           // one stuck behind a waiting one would block both).
-          if (this.follow[r]! < s0 - front - HOLD_MM) break;
+          if (this.follow[r]! < s0 - front - this.holdMm) break;
           reqZone[r] = z;
           reqAt[r] = s0 - front;
           reqEnd[r] = s1;
@@ -805,7 +854,7 @@ export class Movers implements SimState {
     }
     for (let r = 0; r < n; r++) {
       const z = reqZone[r]!;
-      if (z >= 0 && holder[z] !== t.idAt(r)) limit[r] = Math.max(0, reqAt[r]! - HOLD_MM);
+      if (z >= 0 && holder[z] !== t.idAt(r)) limit[r] = Math.max(0, reqAt[r]! - this.holdMm);
     }
     return { limit, clearTo };
   }
@@ -827,10 +876,17 @@ export class Movers implements SimState {
   }
 
   /**
-   * Agents: local avoidance on integer positions. Neighbours come from a spatial hash of 2 m cells; every decision
-   * uses the positions at the start of the tick (a Jacobi step), so the result does not depend on the row order.
+   * Agents: local avoidance on integer positions. Neighbours come from a spatial hash of cells (`agents.cellM`); every
+   * decision uses the positions at the start of the tick (a Jacobi step), so the result does not depend on the row order.
    */
   private agents(): void {
+    const AGENT_CELL = this.agentCell;
+    const AGENT_LOOK = this.agentLook;
+    const AGENT_CORRIDOR = this.agentCorridor;
+    const AGENT_BLOCK = this.agentBlock;
+    const AGENT_STEP = this.agentStep;
+    const AGENT_STAND_GAP = this.agentStandGap;
+    const AGENT_STAND_RADIUS = this.agentStandRadius;
     const n = this.table.count;
     const c = this.table.col;
     const e = this.ext;
@@ -859,8 +915,8 @@ export class Movers implements SimState {
       if (list) list.push(r);
       else cells.set(key, [r]);
     }
-    const side = Math.max(1, Math.round(AGENT_SIDE_MM_S / this.hz));
-    const patience = AGENT_PATIENCE_S * this.hz;
+    const side = this.agentSide;
+    const patience = this.agentPatience;
     const nox = new Int32Array(n);
     const noz = new Int32Array(n);
     for (let r = 0; r < n; r++) {
@@ -987,8 +1043,8 @@ export class Movers implements SimState {
       const o = r * TRANSFORM_STRIDE;
       out[o] = a[0] + this.offsetX(r, alpha);
       out[o + 1] = a[1] + this.offsetZ(r, alpha);
-      this.paths.pointAt(p, d - LOOK_MM, a);
-      this.paths.pointAt(p, d + LOOK_MM, b);
+      this.paths.pointAt(p, d - this.lookMm, a);
+      this.paths.pointAt(p, d + this.lookMm, b);
       let dx = b[0] - a[0];
       let dz = b[1] - a[1];
       const l = Math.sqrt(dx * dx + dz * dz);
@@ -1034,7 +1090,7 @@ export class Movers implements SimState {
       const prev = c.prev[r]!;
       let d = prev + (c.dist[r]! - prev) * alpha;
       if (d < 0) d += p.length;
-      this.paths.frameAt(p, d, LOOK_MM, f);
+      this.paths.frameAt(p, d, this.lookMm, f);
       const o = r * POSE_STRIDE;
       const speed = ((c.dist[r]! - prev) * this.hz) / 1000;
       out[o] = f[0]! + this.offsetX(r, alpha);

@@ -3,6 +3,7 @@
 // nodes that carry enough flow are traced as channels. Exact and order-fixed: a heap ordered by (filled height, node
 // index), neighbours in the fixed order of `gridNeighbours`, no tilt by an epsilon, so every runtime gives the same bits.
 
+import { MinHeap } from '../gen-core/min-heap.ts';
 import { gridDirection, gridNeighbours } from './grid.ts';
 import type { SphereGrid } from './grid.ts';
 
@@ -34,52 +35,6 @@ export interface DrainOptions {
   minPoolDepth: number;
 }
 
-/** A binary heap of node indices ordered by (key, node). */
-class NodeHeap {
-  private readonly items: Uint32Array;
-  private readonly key: Float32Array;
-  size = 0;
-  constructor(capacity: number, key: Float32Array) {
-    this.items = new Uint32Array(capacity);
-    this.key = key;
-  }
-  private less(a: number, b: number): boolean {
-    const ka = this.key[a]!;
-    const kb = this.key[b]!;
-    return ka < kb || (ka === kb && a < b);
-  }
-  push(node: number): void {
-    const items = this.items;
-    let i = this.size++;
-    while (i > 0) {
-      const parent = (i - 1) >> 1;
-      const p = items[parent]!;
-      if (!this.less(node, p)) break;
-      items[i] = p;
-      i = parent;
-    }
-    items[i] = node;
-  }
-  pop(): number {
-    const items = this.items;
-    const top = items[0]!;
-    const last = items[--this.size]!;
-    const size = this.size;
-    let i = 0;
-    for (;;) {
-      const l = 2 * i + 1;
-      if (l >= size) break;
-      const r = l + 1;
-      const c = r < size && this.less(items[r]!, items[l]!) ? r : l;
-      if (!this.less(items[c]!, last)) break;
-      items[i] = items[c]!;
-      i = c;
-    }
-    if (size > 0) items[i] = last;
-    return top;
-  }
-}
-
 /**
  * Fills the hollows of `heights` (one per node) from the base nodes inward and drains every node.
  *
@@ -95,7 +50,8 @@ export function drainGrid(g: SphereGrid, heights: ArrayLike<number>, o: DrainOpt
   const filled = new Float32Array(count);
   const to = new Int32Array(count).fill(-2);
   const order = new Uint32Array(count);
-  const heap = new NodeHeap(count, filled);
+  // Nodes ordered by (filled height, node): a node's key is set before its push and never changes afterwards.
+  const heap = new MinHeap(count);
   const nb = new Int32Array(8);
 
   // The base nodes, or the lowest node.
@@ -105,7 +61,7 @@ export function drainGrid(g: SphereGrid, heights: ArrayLike<number>, o: DrainOpt
     filled[i] = h;
     if (h <= o.baseLevel) {
       to[i] = -1;
-      heap.push(i);
+      heap.push(h, i);
       bases++;
     }
   }
@@ -113,7 +69,7 @@ export function drainGrid(g: SphereGrid, heights: ArrayLike<number>, o: DrainOpt
     let low = 0;
     for (let i = 1; i < count; i++) if (filled[i]! < filled[low]!) low = i;
     to[low] = -1;
-    heap.push(low);
+    heap.push(filled[low]!, low);
   }
 
   // The flood. `to` holds the flood parent for now; `order` is filled from the back, so it ends upstream first.
@@ -128,7 +84,7 @@ export function drainGrid(g: SphereGrid, heights: ArrayLike<number>, o: DrainOpt
       if (to[q] !== -2) continue;
       if (filled[q]! < fp) filled[q] = fp;
       to[q] = p;
-      heap.push(q);
+      heap.push(filled[q]!, q);
     }
   }
   if (taken !== 0) throw new Error('gen-plan: the grid is not connected');

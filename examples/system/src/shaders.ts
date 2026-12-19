@@ -22,6 +22,7 @@ import { STRIP_ATTRIBS, STRIP_GLSL } from 'wallhammer-web/gen-mesh';
 import { NEAR_INSTANCE_GLSL } from 'wallhammer-web/render';
 import { PLANT_TOP_M, THIN_RANK } from './climate.ts';
 import { SHADE } from './shade.ts';
+import { LEVEL_TINT_GLSL, PATTERN_POS_GLSL, SPHERE_OBJECT_FRAME_GLSL, SPHERE_OBJECT_INPUTS_GLSL, SPHERE_OBJECT_VS_BODY_GLSL } from '../../shared/src/glsl/streamed-cells.ts';
 
 /** Height of the canopy, m: about the mean crown height of the woods (climate.ts: conifers 9–22 m, broadleaves 10–20 m). */
 export const CANOPY_M = 13;
@@ -153,19 +154,9 @@ vec3 waterShade(vec3 worldPos, vec3 n, vec3 up, vec3 col, float sun, out vec3 ai
 
 const COMMON_FS = /* glsl */ `
 // Position for patterns fixed to the body: relative to its centre, so it does not move with the render origin.
-vec3 patternPos(vec3 worldPos) {
-#ifdef WH_LOCAL_UP
-  return worldPos - u_upCenter.xyz;
-#else
-  return worldPos;
-#endif
-}
+${PATTERN_POS_GLSL}
 // Tint by quadtree level, for the level view (key L).
-vec3 levelTint(float level) {
-  float k = mod(level, 6.0);
-  return k < 1.0 ? vec3(1.0, 0.45, 0.4) : k < 2.0 ? vec3(1.0, 0.8, 0.35) : k < 3.0 ? vec3(0.5, 0.95, 0.45)
-       : k < 4.0 ? vec3(0.4, 0.85, 1.0) : k < 5.0 ? vec3(0.6, 0.55, 1.0) : vec3(1.0, 0.5, 0.95);
-}
+${LEVEL_TINT_GLSL}
 `;
 
 // The canopy: where the objects of the land have left for the cover (beyond the band in which the cells of the level
@@ -488,52 +479,19 @@ ${SPHERE_PATCH_GLSL}
 ${COVER_FADE_GLSL}
 uniform float u_cellLevel;
 uniform float u_coverLevel; // coarsest level whose cells hold these objects
-in vec3 a_pos;
-in vec3 a_normal;
-in vec4 i_base;   // xyz base point (cell-local), w reach radius
-in vec4 i_shape;  // x height, y turn about up, z width, w depth (0 = width)
-in vec4 i_color;  // rgb colour, w variant
-in float i_coarseShift; // metres along up to the base point on the coarser level
+${SPHERE_OBJECT_INPUTS_GLSL}
 vec3 objectScale() {
   vec3 s = vec3(i_shape.z, i_shape.x, i_shape.w > 0.0 ? i_shape.w : i_shape.z);
   float fade = coverFade(u_coverLevel, u_cellLevel, spherePatchMorph(i_base.xyz + u_cellOffset));
   return s * coverKeep(fade, fract(i_shape.y * 0.1591549));
 }
-// Base point at the current blend between levels.
-vec3 objectBase() {
-  vec3 base = i_base.xyz + u_cellOffset;
-  return base + localUp(base) * (i_coarseShift * spherePatchMorph(base));
-}
-// Axes of the object in the world: the local frame of the base, turned about its up.
-mat3 objectAxes(vec3 base) {
-  float c = cos(i_shape.y), s = sin(i_shape.y);
-  return localFrame(base) * mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c);
-}
+${SPHERE_OBJECT_FRAME_GLSL}
 `;
 
 const OBJECT_VS = /* glsl */ `#include <header>
 #include <atmosphere>
 ${OBJECT_TRANSFORM}
-out vec3 v_world;
-out vec3 v_normal;
-out vec3 v_color;
-out float v_up;
-out float v_variant;
-out vec3 v_air;
-out vec3 v_airThrough;
-void main() {
-  vec3 base = objectBase();
-  mat3 axes = objectAxes(base);
-  vec3 scale = objectScale();
-  v_world = base + axes * (a_pos * scale);
-  v_air = atmosphereAir(v_world, v_airThrough);
-  // An object shrunk to nothing has no shape to take a normal from.
-  v_normal = axes * normalize(a_normal / max(scale, vec3(1e-6)));
-  v_color = i_color.rgb;
-  v_up = a_pos.y;
-  v_variant = i_color.w;
-  gl_Position = u_viewProj * vec4(v_world, 1.0);
-}`;
+${SPHERE_OBJECT_VS_BODY_GLSL}`;
 
 const OBJECT_FS = /* glsl */ `#include <header>
 #include <noise>

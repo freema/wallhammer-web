@@ -13,6 +13,7 @@
 // by season, lit openings at night, where snow settles) lives in environment slots (`EnvSlot`), not here.
 
 import { Clock } from '../core/clock.ts';
+import type { Disposer } from '../base/dispose.ts';
 import { DEG, clamp, lerp, normalize, smoothstep } from '../base/math.ts';
 import type { RGB, Vec3 } from '../base/math.ts';
 import type { View } from '../base/view.ts';
@@ -117,7 +118,9 @@ export interface DayLight {
 export interface WindConfig {
   fromDeg: number;
   /** Speed in m/s. A light breeze is 2–3 m/s. */
-  speedMs: number;
+  speedMps: number;
+  /** Distance between the gust waves that travel across the land with the wind (`u_gust`), metres. Default 70. */
+  gustLengthM?: number;
 }
 
 /** Cloud shadows on the scene. How many clouds there are is given by the cloud cover in the weather (`WeatherState.cloudCover`). */
@@ -152,7 +155,8 @@ export interface EnvironmentConfig {
   fixed?: Partial<FixedLight>;
   /** Place and date for 'day' mode. */
   site?: Partial<SunSite>;
-  day?: Partial<DayLight>;
+  /** Light colours of 'day' mode (`Environment.dayLight`); the clock of the hour is `Environment.day`. */
+  dayLight?: Partial<DayLight>;
   wind?: Partial<WindConfig>;
   clouds?: Partial<CloudConfig>;
   weather?: Partial<WeatherState>;
@@ -220,13 +224,68 @@ export const DEFAULT_DAY: DayLight = {
   sunGlowLow: [0.62, 0.3, 0.08],
 };
 
-export const DEFAULT_WIND: WindConfig = { fromDeg: 270, speedMs: 3 };
+export const DEFAULT_WIND: WindConfig = { fromDeg: 270, speedMps: 3, gustLengthM: 70 };
 export const DEFAULT_CLOUDS: CloudConfig = { darkness: 0.3, sizeM: 320, speedFactor: 1.5 };
-export const DEFAULT_WEATHER: WeatherState = { cloudCover: 0, precipitation: 0, precipitationKind: 'rain', snowCover: 0, wetness: 0, fog: 0 };
-export const DEFAULT_SNOW_ALBEDO: RGB = [0.66, 0.65, 0.62];
+/** The clear, dry weather every other one is laid over. Frozen: spread it (`{ ...DEFAULT_WEATHER, fog: 0.2 }`). */
+export const DEFAULT_WEATHER: Readonly<WeatherState> = Object.freeze({ cloudCover: 0, precipitation: 0, precipitationKind: 'rain', snowCover: 0, wetness: 0, fog: 0 });
 
-/** Gust length in metres: the distance between waves travelling across the landscape with the wind. */
-const GUST_LENGTH_M = 70;
+/** The names of `WEATHER_PRESETS`. */
+export type WeatherPresetName = 'clear' | 'clouds' | 'overcast' | 'rain' | 'drizzle' | 'snow' | 'fog';
+/** Named weathers: the fields each one changes over `DEFAULT_WEATHER`. */
+export type WeatherTable = Readonly<Record<string, Readonly<Partial<WeatherState>>>>;
+
+/**
+ * Ready weathers for `Environment.setWeather(name)` and `EnvironmentConfig.weather`: each lists what it changes over
+ * `DEFAULT_WEATHER`. `rain` and `snow` come with a wet or a snowed-in ground; an app whose ground follows the weather
+ * over time (`weatherGround`) leaves `snowCover` and `wetness` out. The table and its weathers are frozen.
+ */
+export const WEATHER_PRESETS: Readonly<Record<WeatherPresetName, Readonly<Partial<WeatherState>>>> = Object.freeze({
+  clear: Object.freeze({}),
+  clouds: Object.freeze({ cloudCover: 0.45 }),
+  overcast: Object.freeze({ cloudCover: 0.9 }),
+  rain: Object.freeze({ cloudCover: 0.8, precipitation: 0.7, precipitationKind: 'rain', wetness: 0.8, fog: 0.25 }),
+  drizzle: Object.freeze({ cloudCover: 0.9, precipitation: 0.25, precipitationKind: 'rain', wetness: 0.8, fog: 0.2 }),
+  snow: Object.freeze({ cloudCover: 0.7, precipitation: 0.6, precipitationKind: 'snow', snowCover: 0.8, fog: 0.2 }),
+  fog: Object.freeze({ cloudCover: 0.3, fog: 0.7 }),
+});
+
+/** Options of `Environment.setWeather`. */
+export interface SetWeatherOptions {
+  /** The table a name is looked up in. Default `WEATHER_PRESETS`. */
+  from?: WeatherTable;
+}
+
+const WEATHER_NUMBERS = ['cloudCover', 'precipitation', 'snowCover', 'wetness', 'fog'] as const;
+
+/**
+ * `fields` laid over `base` as a new weather: only the six fields of a weather are read, one left out or undefined
+ * keeps the base's. A number that is not finite or a kind other than rain or snow throws.
+ */
+function weatherOver(base: Readonly<WeatherState>, fields: Readonly<Partial<WeatherState>>): WeatherState {
+  const next: WeatherState = { cloudCover: base.cloudCover, precipitation: base.precipitation, precipitationKind: base.precipitationKind, snowCover: base.snowCover, wetness: base.wetness, fog: base.fog };
+  for (const key of WEATHER_NUMBERS) {
+    const v = fields[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`setWeather: ${key} must be a finite number, not ${String(v)}`);
+    next[key] = v;
+  }
+  const kind = fields.precipitationKind;
+  if (kind !== undefined) {
+    if (kind !== 'rain' && kind !== 'snow') throw new Error(`setWeather: precipitationKind must be 'rain' or 'snow', not ${String(kind)}`);
+    next.precipitationKind = kind;
+  }
+  return next;
+}
+
+/**
+ * The whole weather of a name: that entry of `from` (default `WEATHER_PRESETS`) over `DEFAULT_WEATHER`, a new object.
+ * An unknown name throws with the names of the table; only the table's own entries count.
+ */
+export function weatherPreset(name: WeatherPresetName | (string & {}), from: WeatherTable = WEATHER_PRESETS): WeatherState {
+  if (!Object.prototype.hasOwnProperty.call(from, name)) throw new Error(`setWeather: no weather "${name}"; the weathers are ${Object.keys(from).join(', ') || 'none'}`);
+  return weatherOver(DEFAULT_WEATHER, from[name]!);
+}
+export const DEFAULT_SNOW_ALBEDO: RGB = [0.66, 0.65, 0.62];
 
 // --- Transitions by sun height (degrees) ------------------------------------------------------------
 /** Day and night: ambient light, sky, tint. */
@@ -384,8 +443,17 @@ export class Environment {
   dayLight: DayLight;
   wind: WindConfig;
   clouds: CloudConfig;
-  /** Weather: changed directly, applies from the next frame. */
+  /**
+   * Weather. Set it with `setWeather`, which tells the listeners (the engine draws a frame, cloud shadows refresh at
+   * once). It may also be replaced directly, as an app that computes it every frame does: that applies from the next
+   * frame drawn and tells nobody.
+   */
   weather: WeatherState;
+  private weatherChangeCount = 0;
+  private readonly weatherListeners = new Set<() => void>();
+  /** Weathers set and not yet taken up: more than one only while the listeners are being told (`setWeather`). */
+  private readonly weatherQueue: Readonly<Partial<WeatherState>>[] = [];
+  private weatherTelling = false;
   snowAlbedo: RGB;
   /** Vertical extent of the fog layer; set when the scene is known. */
   fogLayer: FogLayer;
@@ -406,7 +474,7 @@ export class Environment {
     this.studio = { ...DEFAULT_STUDIO, ...config.studio };
     this.fixed = { ...DEFAULT_FIXED, ...config.fixed };
     this.site = { ...DEFAULT_SITE, ...config.site };
-    this.dayLight = { ...DEFAULT_DAY, ...config.day };
+    this.dayLight = { ...DEFAULT_DAY, ...config.dayLight };
     this.wind = { ...DEFAULT_WIND, ...config.wind };
     this.clouds = { ...DEFAULT_CLOUDS, ...config.clouds };
     this.weather = { ...DEFAULT_WEATHER, ...config.weather };
@@ -433,6 +501,51 @@ export class Environment {
     this.setMode('fixed');
   }
 
+  /**
+   * Sets the weather: a name puts that weather of `WEATHER_PRESETS` (or of `options.from`, the app's own table) over
+   * `DEFAULT_WEATHER`, fields go over the current weather (only the six fields of a weather are read; one left out
+   * or undefined keeps its value). An unknown name, a number that is not finite and a kind other than rain or snow
+   * throw. When a value changed, `weather` becomes a new object, `weatherChanges` rises and the listeners of
+   * `onWeatherChange` are told; setting the weather it already has does nothing at all (`weather` stays the same
+   * object), so it may be called every frame. Called by a listener while the listeners are being told, it is checked
+   * at once (it throws as above) but takes effect only when every listener has heard of the change under way: until
+   * then `weather` and `weatherChanges` stay, and the listeners then hear of each such change in the order it was set.
+   */
+  setWeather(weather: WeatherPresetName | (string & {}) | Readonly<Partial<WeatherState>>, options: SetWeatherOptions = {}): void {
+    // Checked now, also when it waits. A preset is a whole weather: over any weather it gives itself.
+    const fields: Readonly<Partial<WeatherState>> = typeof weather === 'string' ? weatherPreset(weather, options.from) : { ...weather };
+    weatherOver(this.weather, fields);
+    this.weatherQueue.push(fields);
+    if (this.weatherTelling) return;
+    this.weatherTelling = true;
+    try {
+      for (let set = this.weatherQueue.shift(); set !== undefined; set = this.weatherQueue.shift()) {
+        const w = this.weather;
+        const next = weatherOver(w, set);
+        if (next.precipitationKind === w.precipitationKind && WEATHER_NUMBERS.every((key) => Object.is(next[key], w[key]))) continue;
+        this.weather = next;
+        this.weatherChangeCount++;
+        // A listener taken off by an earlier one in this round is not called.
+        for (const listener of [...this.weatherListeners]) if (this.weatherListeners.has(listener)) listener();
+      }
+    } finally {
+      // A listener that throws ends the round; what waited behind it is dropped with it.
+      this.weatherQueue.length = 0;
+      this.weatherTelling = false;
+    }
+  }
+
+  /** Times `setWeather` has changed the weather; what holds a picture of the weather compares it. */
+  get weatherChanges(): number {
+    return this.weatherChangeCount;
+  }
+
+  /** Reports every change of the weather made through `setWeather`. Returns the function that unsubscribes. */
+  onWeatherChange(listener: () => void): Disposer {
+    this.weatherListeners.add(listener);
+    return () => void this.weatherListeners.delete(listener);
+  }
+
   /** Day of year (1–366). Drives the sun path; slots may read it too. */
   get dayOfYear(): number {
     return this.site.dayOfYear;
@@ -456,7 +569,7 @@ export class Environment {
     const to = (this.wind.fromDeg + 180) * DEG;
     const windX = Math.sin(to);
     const windZ = -Math.cos(to);
-    const drift = this.wind.speedMs * this.clouds.speedFactor * time;
+    const drift = this.wind.speedMps * this.clouds.speedFactor * time;
     const w = this.weather;
     const cc = clamp(w.cloudCover, 0, 1);
     const overcast = smoothstep(OVERCAST_FROM, 1, cc);
@@ -466,9 +579,9 @@ export class Environment {
       hour,
       windX,
       windZ,
-      windSpeedMs: this.wind.speedMs,
-      gustLengthM: GUST_LENGTH_M,
-      gustSpeed: Math.max(0.5, this.wind.speedMs),
+      windSpeedMps: this.wind.speedMps,
+      gustLengthM: this.wind.gustLengthM ?? 70,
+      gustSpeed: Math.max(0.5, this.wind.speedMps),
       cloudX: windX * drift,
       cloudZ: windZ * drift,
       // Without clouds there are no cloud shadows. When overcast they merge into a continuous layer and their pattern vanishes.

@@ -25,7 +25,7 @@ const KIND_SKIRT = 1;
  * gentle hills changes in visible jumps.
  */
 export function heightFieldMesh(field: HeightField, baseY: number): MeshData {
-  const { cols, rows, step, heights } = field;
+  const { cols, rows, stepM: step, heights, originX: ox, originZ: oz } = field;
   const skirtVerts = 2 * (2 * cols + 2 * rows);
   const vertCount = cols * rows + skirtVerts;
   const STRIDE = HEIGHT_FIELD_LAYOUT.stride;
@@ -45,7 +45,7 @@ export function heightFieldMesh(field: HeightField, baseY: number): MeshData {
   for (let j = 0; j < rows; j++) {
     for (let i = 0; i < cols; i++) {
       const [nx, ny, nz] = field.vertexNormal(i, j);
-      put(j * cols + i, i * step, h(i, j), j * step, nx, ny, nz, KIND_TOP);
+      put(j * cols + i, ox + i * step, h(i, j), oz + j * step, nx, ny, nz, KIND_TOP);
     }
   }
   const quadCount = (cols - 1) * (rows - 1) + 2 * (cols - 1) + 2 * (rows - 1);
@@ -71,8 +71,8 @@ export function heightFieldMesh(field: HeightField, baseY: number): MeshData {
     const start = v;
     for (let k = 0; k < count; k++) {
       const [i, j] = at(k);
-      put(v++, i * step, h(i, j), j * step, nx, 0, nz, KIND_SKIRT);
-      put(v++, i * step, baseY, j * step, nx, 0, nz, KIND_SKIRT);
+      put(v++, ox + i * step, h(i, j), oz + j * step, nx, 0, nz, KIND_SKIRT);
+      put(v++, ox + i * step, baseY, oz + j * step, nx, 0, nz, KIND_SKIRT);
     }
     for (let k = 0; k < count - 1; k++) {
       const t0 = start + k * 2;

@@ -63,7 +63,7 @@ export class LevelFade {
    * Takes the current value and the time since the last call. The first call places the position on its level without
    * a transition. Returns whether the position still has to move, that is, whether another frame is needed.
    */
-  update(value: number, dtSeconds: number): boolean {
+  update(value: number, dtS: number): boolean {
     let t = this.target;
     while (t < this.below.length && value < this.below[t]! * (1 - this.hysteresis)) t++;
     while (t > 0 && value > this.below[t - 1]! * (1 + this.hysteresis)) t--;
@@ -75,7 +75,7 @@ export class LevelFade {
       return false;
     }
     if (this.pos === goal) return false;
-    const step = this.seconds > 0 ? Math.max(0, dtSeconds) / this.seconds : Infinity;
+    const step = this.seconds > 0 ? Math.max(0, dtS) / this.seconds : Infinity;
     this.pos = this.pos < goal ? Math.min(goal, this.pos + step) : Math.max(goal, this.pos - step);
     return this.pos !== goal;
   }

@@ -11,7 +11,7 @@ the page or the type declaration (`node_modules/wallhammer-web/dist/<module>/ind
 
 ## First, every time
 
-1. Read `node_modules/wallhammer-web/docs/agents.md` (about 140 lines): what the engine is, the rules, the table
+1. Read `node_modules/wallhammer-web/docs/agents.md` (one short page): what the engine is, the rules, the table
    goal → entry → page → example, the module map and debugging.
 2. Read the recipe for the goal in `node_modules/wallhammer-web/docs/cookbook.md` (table below), then the reference
    page it links. Copy its code as the starting point: it is type-checked against the package.
@@ -21,15 +21,15 @@ the page or the type declaration (`node_modules/wallhammer-web/dist/<module>/ind
 ## The rules
 
 - No images, model files or 3D/graphics libraries (three.js, Babylon, glTF loaders, PNG textures). Meshes come from
-  `gen-mesh`, the content modules or the project's own generators; textures from `gen-tex`.
+  `gen-mesh`, the content modules or the project's own generators; textures from `gen-tex`, the project's own code or a bake on the GPU (`renderer.bake`).
 - Randomness only from named hash streams of `wallhammer-web/gen-core` (`streamSeed`, `hashInts`, `rand`), keyed by
-  ids or coordinates from the input. Never `Math.random`, `Date.now` or `performance.now` for content or simulation.
+  integer ids or whole-number coordinates from the input (`hashInts` cuts a key's fraction off; `hashFloat` keeps it). Never `Math.random`, `Date.now` or `performance.now` for content or simulation.
 - Generators are pure: input and seed in, plain data out. No GPU, DOM or clock inside.
 - Streamed cell content is relative to the cell origin; heights and colours from world coordinates so neighbours
   agree; draw beside a streamed world through `world.toRender`.
-- Outcome-relevant state lives in the `Simulation`; the image reads it in `engine.onExtract(alpha)`.
+- Outcome-relevant state lives in the `Simulation`; the image reads it in the callback of `engine.onExtract((alpha) => { … })`.
 - `motion`, `render`, `sim`, `sim/destruction`, `runtime`, `gen-plan` and the content modules are not in the root
-  entry; import them from `wallhammer-web/<module>`.
+  entry; import them from `wallhammer-web/<module>`. So are the Node-only `marks-store` and `vite` (for `vite.config.ts`).
 - Never edit `node_modules/wallhammer-web`. If the engine lacks something, write it in the project on top of the
   public entries, and tell the developer what was missing (it may belong upstream).
 
@@ -38,7 +38,7 @@ the page or the type declaration (`node_modules/wallhammer-web/dist/<module>/ind
 | What | Where |
 | --- | --- |
 | Pure generators (terrain, placement, cells) | their own modules, importing only the `gen-*`, `base` and `world` entries; no DOM |
-| A cell worker | its own file, `serveCellGenerator(generateCell)`; in Vite pass `import url from './cell-worker.ts?worker&url'` |
+| A cell worker | its own file, `serveCellGenerator(generateCell)`; in Vite name it `new URL('./cell-worker.ts', import.meta.url)` with `workerUrls()` of `wallhammer-web/vite` in `vite.config.ts`, or pass `import url from './cell-worker.ts?worker&url'` |
 | Materials (GLSL) | next to the layer that draws with them |
 | Place data (footprints, roads, timetables) | `data/` or `public/` of the project, prepared offline to local metres with stable ids |
 | Wiring (engine, layers, input, UI) | the page's `main.ts` |
@@ -68,6 +68,7 @@ Sections of `cookbook.md`:
 | A real or designed place | Your own place data |
 | Frame time, memory, budgets | Performance and budgets |
 | "This spot looks wrong" | Debugging with marks (and the `wallhammer-marks` skill) |
+| A page that tests, picture tools and agents can drive (views, clocks, readiness, shader check) | `automation.md` (`exposeScriptApi`) |
 
 A goal not in the table: the table "I want …" in `agents.md`, then `reference.md` for the names of each entry.
 Extending the engine's own patterns (a layer, a material, an environment slot) or adding data of your own to its mechanisms (a wheeled body of your own, a way of stepping, a seat on a figure): `recipes.md`.
@@ -78,10 +79,10 @@ Extending the engine's own patterns (a layer, a material, an environment slot) o
    its build. Report what passed, what failed and what was not run.
 2. Open the page in the dev server and look, and read the browser console. TypeScript checks do not compile GLSL: a
    broken shader of a program that is drawn throws in the console, but the engine checks a program only on its first
-   use, so one the page makes and does not draw yet stays silent. To see every program, a headless-browser check can
-   wrap `shaderSource`, `attachShader` and `linkProgram` of `WebGL2RenderingContext.prototype` before the page's
-   scripts run and, after the load, read `COMPILE_STATUS` and `LINK_STATUS` with the info logs (the "Shaders" bullet
-   of `agents.md`; the engine's repository has `tools/shot/shader-check.mjs` as a reference, not in the package).
+   use, so one the page makes and does not draw yet stays silent. `engine.checkShaders()` checks every program made
+   so far and still alive without throwing; a page with the script interface (`exposeScriptApi`, `automation.md`) answers
+   `await __wh.ready; await __wh.settled(); __wh.shaders()` in a headless browser or the console (`settled()` answers `false` when the page did not settle in time: the list is then not complete), and `__wh.help()`
+   lists everything else it can do.
 3. For determinism, generate twice with the same seed and compare a hash of the output.
 4. If the project has marks (`.marks/`, `wallhammer-web/marks-store` in `vite.config.ts`), set the marks you
    worked on as the `wallhammer-marks` skill says.

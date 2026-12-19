@@ -9,7 +9,7 @@
 // world point and the surface normal); the layer multiplies the coverage by the fade and blends it over what is
 // below without writing depth. The default shade is a soft dark oval lit by the environment.
 
-import type { MaterialDesc, MeshData, VertexLayout } from '../base/index.ts';
+import type { Disposer, MaterialDesc, MeshData, VertexLayout } from '../base/index.ts';
 import { CONTACT_TRAIL_FLOATS, CONTACT_TRAIL_GLSL } from '../core/index.ts';
 import type { ContactTrail } from '../core/index.ts';
 import type { InstanceBuffer, Program } from '../gpu/index.ts';
@@ -144,7 +144,7 @@ export class ContactTrailLayer extends MeshLayer {
   lift: number;
   private readonly renderer: Renderer;
   private readonly instances: InstanceBuffer;
-  private readonly hook: () => void;
+  private readonly stopUpload: Disposer;
 
   constructor(renderer: Renderer, trail: ContactTrail, o: ContactTrailLayerOptions = {}) {
     const material = o.material ?? renderer.material(contactTrailMaterial());
@@ -166,8 +166,7 @@ export class ContactTrailLayer extends MeshLayer {
     trail.clean();
     this.mesh = renderer.createMesh(QUAD, material, this.instances);
     this.mesh.instances = trail.count;
-    this.hook = () => this.upload();
-    renderer.beforeFrame.push(this.hook);
+    this.stopUpload = renderer.onBeforeFrame(() => this.upload());
   }
 
   /** Uploads the marks laid since the last frame. Runs at the start of every frame. */
@@ -189,8 +188,7 @@ export class ContactTrailLayer extends MeshLayer {
 
   /** Stops the per-frame upload and deletes the GPU objects (call when the layer is dropped for good). */
   dispose(): void {
-    const i = this.renderer.beforeFrame.indexOf(this.hook);
-    if (i >= 0) this.renderer.beforeFrame.splice(i, 1);
+    this.stopUpload();
     if (this.mesh) this.renderer.device.deleteMesh(this.mesh);
     this.renderer.device.deleteInstances(this.instances);
     this.mesh = null;

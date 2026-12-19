@@ -171,19 +171,19 @@ if (top.heightM < needM) fail(`the top of the flight (${top.heightM} m) does not
 // is the way up backwards.
 let worstRatio = 1;
 let worstTurn = 0;
-let topSpeed = 0;
+let topSpeedMps = 0;
 for (let i = 1; i <= total * 60; i++) {
   const a = flightPose(plan, RADIUS_M, (i - 1) / 60);
   const b = flightPose(plan, RADIUS_M, i / 60);
   worstRatio = Math.max(worstRatio, b.heightM / a.heightM, a.heightM / b.heightM);
   worstTurn = Math.max(worstTurn, Math.abs(b.pitchDeg - a.pitchDeg));
-  topSpeed = Math.max(topSpeed, Math.abs(b.climbMs));
+  topSpeedMps = Math.max(topSpeedMps, Math.abs(b.climbMs));
   const mirror = flightPose(plan, RADIUS_M, total - i / 60);
   if (Math.abs(mirror.heightM - b.heightM) > 1e-9 * b.heightM) fail(`the way down differs from the way up at ${i / 60} s`);
 }
 if (worstRatio > 1.02) fail(`the height changes by a factor of ${worstRatio} in one frame`);
 if (worstTurn > 0.5) fail(`the view pitches by ${worstTurn}° in one frame`);
-console.log(`flight: ${total} s, from ${plan.lowM} m to ${(plan.highM / 1000).toFixed(1)} km (the whole sphere with its air needs ${(needM / 1000).toFixed(1)} km); per frame at 60 Hz the height changes by at most ${((worstRatio - 1) * 100).toFixed(2)} % and the pitch by ${worstTurn.toFixed(3)}°; top speed ${(topSpeed / 1000).toFixed(1)} km/s`);
+console.log(`flight: ${total} s, from ${plan.lowM} m to ${(plan.highM / 1000).toFixed(1)} km (the whole sphere with its air needs ${(needM / 1000).toFixed(1)} km); per frame at 60 Hz the height changes by at most ${((worstRatio - 1) * 100).toFixed(2)} % and the pitch by ${worstTurn.toFixed(3)}°; top speed ${(topSpeedMps / 1000).toFixed(1)} km/s`);
 
 // --- Streaming along the flight --------------------------------------------------------------------------------------
 const cache = new Map<string, CellContent>();
@@ -193,7 +193,7 @@ const gpuBytesOf = (c: CellContent): number => {
   for (const i of c.instances) b += i.data.data.byteLength;
   return b;
 };
-const px = streamingProjectionScale(viewH, (FOV_DEG * Math.PI) / 180, MIN_SPLIT_EDGES, SELECTION.maxErrorPx, SELECTION.errorPerEdge);
+const px = streamingProjectionScale({ viewportHeightPx: viewH, fovYRad: (FOV_DEG * Math.PI) / 180, minSplitEdges: MIN_SPLIT_EDGES, maxErrorPx: SELECTION.maxErrorPx, errorPerEdge: SELECTION.errorPerEdge });
 const t0 = performance.now();
 let generated = 0;
 try {
@@ -262,7 +262,7 @@ try {
 {
   const { radiusAt, stats } = drawnGroundRadius((x, y, z) => stripGroundHeight(seed, x, y, z));
   const w = new ChartWalker({ radiusM: RADIUS_M, center: SHAPE.centerM, radiusAt }, start.toward);
-  const rig = new FollowRig({ fovDeg: FOV_DEG, near: 0.1, far: 1e7, minDistance: 0, maxDistance: 40 }, { clearance: (ox, oy, oz, dx, dy, dz, max) => w.world.clearance(ox, oy, oz, dx, dy, dz, max, 0.25) });
+  const rig = new FollowRig({ fovYDeg: FOV_DEG, nearM: 0.1, farM: 1e7, minDistanceM: 0, maxDistanceM: 40 }, { clearance: w.boomClearance(0.25) });
   rig.distance = 6;
   rig.pitchDeg = 12;
   const view = new ChartFollowView(rig, w.chart);
@@ -535,7 +535,7 @@ try {
       if (!clear) continue;
       tried++;
       const feed = new SolidFeed(index);
-      const w = new ChartWalker({ radiusM: RADIUS_M, center: SHAPE.centerM, radiusAt, walker: { radius: walkerR }, onRechart: (chart, world) => void feed.attach(world, chart) }, from(8));
+      const w = new ChartWalker({ radiusM: RADIUS_M, center: SHAPE.centerM, radiusAt, walker: { radiusM: walkerR }, onRechart: (chart, world) => void feed.attach(world, chart) }, from(8));
       const it = newWalkIntent();
       const g = [0, 0, 0];
       for (let i = 0; i < 6 * 60; i++) {

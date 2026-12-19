@@ -40,17 +40,27 @@ export class NavGraph implements SimState {
   readonly name: string;
   readonly nodeCount: number;
   readonly edgeCount: number;
-  /** Node positions in metres and in whole millimetres (A* works on the millimetres). */
-  readonly nodeX: Float64Array;
-  readonly nodeZ: Float64Array;
+  /**
+   * Node positions in metres (whole millimetres; A* works on the millimetres). The arrays of the graph are read-only
+   * views: change a cost or a block with `setCost` and `setBlocked`, which also drop the cached routes.
+   */
+  readonly nodeX: ArrayLike<number>;
+  readonly nodeZ: ArrayLike<number>;
   private readonly mmX: Int32Array;
   private readonly mmZ: Int32Array;
-  readonly edgeFrom: Int32Array;
-  readonly edgeTo: Int32Array;
-  readonly edgeLength: Int32Array;
-  readonly edgeCost: Int32Array;
-  readonly edgeSpeed: Float64Array;
-  readonly blocked: Uint8Array;
+  readonly edgeFrom: ArrayLike<number>;
+  readonly edgeTo: ArrayLike<number>;
+  /** Length of every edge, mm. */
+  readonly edgeLength: ArrayLike<number>;
+  /** Cost of every edge (default its length in mm); `setCost` changes it. */
+  readonly edgeCost: ArrayLike<number>;
+  /** Speed limit of every edge, m/s (0: none). */
+  readonly edgeSpeed: ArrayLike<number>;
+  /** 1 for a blocked edge; `setBlocked` changes it. */
+  readonly blocked: ArrayLike<number>;
+  /** The writable arrays behind `edgeCost` and `blocked` (simulation state). */
+  private readonly costs: Int32Array;
+  private readonly blocks: Uint8Array;
   /** Outgoing edges of node n: `outEdges[outStart[n] … outStart[n + 1]]`, in input order. */
   private readonly outStart: Int32Array;
   private readonly outEdges: Int32Array;
@@ -64,8 +74,10 @@ export class NavGraph implements SimState {
     this.name = name;
     const n = input.nodes.length / 2;
     this.nodeCount = n;
-    this.nodeX = new Float64Array(n);
-    this.nodeZ = new Float64Array(n);
+    const nodeX = new Float64Array(n);
+    const nodeZ = new Float64Array(n);
+    this.nodeX = nodeX;
+    this.nodeZ = nodeZ;
     this.mmX = new Int32Array(n);
     this.mmZ = new Int32Array(n);
     for (let i = 0; i < n; i++) {
@@ -73,8 +85,8 @@ export class NavGraph implements SimState {
       // Math.cos/sin gives the same simulation on every machine.
       this.mmX[i] = Math.round(input.nodes[i * 2]! * 1000);
       this.mmZ[i] = Math.round(input.nodes[i * 2 + 1]! * 1000);
-      this.nodeX[i] = this.mmX[i]! / 1000;
-      this.nodeZ[i] = this.mmZ[i]! / 1000;
+      nodeX[i] = this.mmX[i]! / 1000;
+      nodeZ[i] = this.mmZ[i]! / 1000;
     }
     const list: { from: number; to: number; cost?: number; speed: number }[] = [];
     for (const e of input.edges) {
@@ -84,27 +96,33 @@ export class NavGraph implements SimState {
     }
     const m = list.length;
     this.edgeCount = m;
-    this.edgeFrom = new Int32Array(m);
-    this.edgeTo = new Int32Array(m);
-    this.edgeLength = new Int32Array(m);
-    this.edgeCost = new Int32Array(m);
-    this.edgeSpeed = new Float64Array(m);
-    this.blocked = new Uint8Array(m);
+    const edgeFrom = new Int32Array(m);
+    const edgeTo = new Int32Array(m);
+    const edgeLength = new Int32Array(m);
+    const edgeSpeed = new Float64Array(m);
+    this.costs = new Int32Array(m);
+    this.blocks = new Uint8Array(m);
+    this.edgeFrom = edgeFrom;
+    this.edgeTo = edgeTo;
+    this.edgeLength = edgeLength;
+    this.edgeSpeed = edgeSpeed;
+    this.edgeCost = this.costs;
+    this.blocked = this.blocks;
     const degree = new Int32Array(n + 1);
     list.forEach((e, i) => {
-      this.edgeFrom[i] = e.from;
-      this.edgeTo[i] = e.to;
+      edgeFrom[i] = e.from;
+      edgeTo[i] = e.to;
       const len = Math.max(1, lengthMm(this.mmX[e.to]! - this.mmX[e.from]!, this.mmZ[e.to]! - this.mmZ[e.from]!));
-      this.edgeLength[i] = len;
-      this.edgeCost[i] = Math.max(0, Math.round(e.cost ?? len));
-      this.edgeSpeed[i] = snapMm(e.speed);
+      edgeLength[i] = len;
+      this.costs[i] = Math.max(0, Math.round(e.cost ?? len));
+      edgeSpeed[i] = snapMm(e.speed);
       degree[e.from + 1]!++;
     });
     this.outStart = new Int32Array(n + 1);
     for (let i = 0; i < n; i++) this.outStart[i + 1] = this.outStart[i]! + degree[i + 1]!;
     this.outEdges = new Int32Array(m);
     const fill = this.outStart.slice(0, n);
-    for (let i = 0; i < m; i++) this.outEdges[fill[this.edgeFrom[i]!]!++] = i;
+    for (let i = 0; i < m; i++) this.outEdges[fill[edgeFrom[i]!]!++] = i;
     this.updateHeuristic();
   }
 
@@ -125,18 +143,20 @@ export class NavGraph implements SimState {
     return -1;
   }
 
-  /** Outgoing edges of a node, in input order. */
-  edgesFrom(node: number): Int32Array {
+  /** Outgoing edges of a node, in input order (a read-only view). */
+  edgesFrom(node: number): ArrayLike<number> {
     return this.outEdges.subarray(this.outStart[node]!, this.outStart[node + 1]!);
   }
 
+  /** Sets an edge's cost (rounded, at least 0) and drops the cached routes. */
   setCost(edge: number, cost: number): void {
-    this.edgeCost[edge] = Math.max(0, Math.round(cost));
+    this.costs[edge] = Math.max(0, Math.round(cost));
     this.invalidate();
   }
 
+  /** Blocks an edge or opens it, and drops the cached routes. */
   setBlocked(edge: number, blocked: boolean): void {
-    this.blocked[edge] = blocked ? 1 : 0;
+    this.blocks[edge] = blocked ? 1 : 0;
     this.invalidate();
   }
 
@@ -297,14 +317,14 @@ export class NavGraph implements SimState {
 
   save(w: ByteWriter): void {
     w.u32(this.edgeCount);
-    w.bytes(this.edgeCost);
-    w.bytes(this.blocked);
+    w.bytes(this.costs);
+    w.bytes(this.blocks);
   }
 
   load(r: ByteReader): void {
     if (r.u32() !== this.edgeCount) throw new Error('NavGraph: snapshot of another graph');
-    r.into(this.edgeCost);
-    r.into(this.blocked);
+    r.into(this.costs);
+    r.into(this.blocks);
     this.invalidate();
   }
 }

@@ -1,10 +1,11 @@
 {
-  // The Node-only entry `wallhammer-web/marks-store` (the dev-server store and the `wallhammer-marks` tool): Node's
-  // types, no DOM. It imports only `base` of the engine.
+  // The Node-only entries: `wallhammer-web/marks-store` (the dev-server store and the `wallhammer-marks` tool; it
+  // imports only `base` of the engine) and `wallhammer-web/vite` (plugins for a Vite config; it imports nothing of the
+  // engine). Node's types, no DOM.
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2022"],
     "types": ["node"]
   },
-  "include": ["src/marks-store"]
+  "include": ["src/marks-store", "src/vite"]
 }

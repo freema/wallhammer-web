@@ -21,12 +21,29 @@ export function mix32(h: number): number {
   return h >>> 0;
 }
 
-/** Combines a seed with another integer. */
+/**
+ * Combines a seed with an integer key. The key is taken as a 32-bit integer (`k | 0`): a fraction is cut off, so 0.3
+ * and 0.9 give the same hash, and so do 2.1 m and 2.7 m. Quantise a measure first (`Math.floor(x / cellM)`, whole
+ * millimetres) or use `hashFloat`.
+ */
 export function hashInt(seed: number, k: number): number {
   return mix32((seed ^ Math.imul(k | 0, 0x9e3779b1)) + 0x7f4a7c15);
 }
 
-/** Combines a seed with any number of integers. The order of keys matters. */
+const FLOAT_BITS = new Float64Array(1);
+const FLOAT_WORDS = new Uint32Array(FLOAT_BITS.buffer);
+
+/**
+ * Combines a seed with any number as its full 64 bits, so keys that differ in a fraction hash apart (0.3 and 0.9, two
+ * coordinates a micrometre apart). −0 hashes as 0 and every NaN alike. The same number gives the same hash everywhere.
+ */
+export function hashFloat(seed: number, x: number): number {
+  FLOAT_BITS[0] = x === 0 ? 0 : x === x ? x : Number.NaN;
+  // Little-endian everywhere the engine runs; the low word first.
+  return hashInt(hashInt(seed, FLOAT_WORDS[0]!), FLOAT_WORDS[1]!);
+}
+
+/** Combines a seed with any number of integer keys (each as in `hashInt`). The order of keys matters. */
 export function hashInts(seed: number, ...keys: number[]): number {
   let h = seed >>> 0;
   for (const k of keys) h = hashInt(h, k);

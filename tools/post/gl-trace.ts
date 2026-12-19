@@ -248,14 +248,14 @@ function sceneMesh(): { layout: unknown; vertices: Float32Array; indices: Uint32
 interface Lib {
   runtime: Record<string, any>;
   render: Record<string, any>;
-  camera: Record<string, any>;
-  core: Record<string, any>;
+  camera: typeof import('../../packages/wallhammer-web/src/camera/index.ts');
+  core: typeof import('../../packages/wallhammer-web/src/core/index.ts');
   arch: Record<string, any>;
   ground: Record<string, any>;
 }
 
 async function load(root: URL): Promise<Lib> {
-  const at = (p: string): Promise<Record<string, any>> => import(new URL(p, root).href) as Promise<Record<string, any>>;
+  const at = (p: string): Promise<any> => import(new URL(p, root).href);
   return { runtime: await at('runtime/index.ts'), render: await at('render/index.ts'), camera: await at('camera/index.ts'), core: await at('core/index.ts'), arch: await at('gen-arch/index.ts'), ground: await at('gen-ground/index.ts') };
 }
 
@@ -266,7 +266,7 @@ export async function traceRun(root: URL, run: TraceRun, lib?: Lib): Promise<str
   const log: string[] = [];
   const state: FakeGlState = { width: 320, height: 180, lost: false, extensions: new Set(['EXT_clip_control', 'EXT_color_buffer_float', 'EXT_color_buffer_half_float', 'WEBGL_lose_context']), ...run.glState };
   const canvas = fakeCanvas(log, state);
-  const view = new L.camera.PerspectiveOrbitRig({ fovYDeg: 45, minDistance: 5, maxDistance: 400 }, { yawDeg: 30, pitchDeg: 25, distance: 40 });
+  const view = new L.camera.PerspectiveOrbitRig({ fovYDeg: 45, minDistanceM: 5, maxDistanceM: 400 }, { state: { yawDeg: 30, pitchDeg: 25, distance: 40 } });
   view.target = [0, 1, 0];
   const engine = L.runtime.createEngine({
     shareShaderStages: run.shareShaderStages ?? false,
@@ -277,7 +277,7 @@ export async function traceRun(root: URL, run: TraceRun, lib?: Lib): Promise<str
     slots: [L.ground.snowSlot(), L.arch.windowLightSlot()],
     environment: { mode: 'day', site: { latitudeDeg: 50, longitudeDeg: 0, dayOfYear: 200, utcOffsetHours: 0 }, hour: 21.5 },
     renderer: {
-      shadowSoftnessM: 0.3,
+      shadows: { softnessM: 0.3 },
       ...(run.depth ? { depth: run.depth } : {}),
       ...(run.samples !== undefined ? { samples: run.samples } : {}),
       ...(run.readableDepth ? { readableDepth: true } : {}),
@@ -308,7 +308,6 @@ export async function traceRun(root: URL, run: TraceRun, lib?: Lib): Promise<str
   log.push('— frame 1');
   engine.renderNow();
   run.afterFrame?.('— frame 1', state, engine);
-  view.yawDeg = 50;
   log.push('— frame 2');
   engine.renderNow();
   run.afterFrame?.('— frame 2', state, engine);

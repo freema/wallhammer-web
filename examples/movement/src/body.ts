@@ -10,7 +10,7 @@ import type { FigureKind } from '../../shared/src/figures/kind.ts';
 import { PATHFINDERS } from '../../shared/src/figures/pathfinder.ts';
 import type { MoveProfile } from '../../shared/src/figures/profiles.ts';
 
-/** What the figure needs of the ground: its height at (x, z) near the height `y` (`CollisionWorld.groundAt`). */
+/** What the figure needs of the ground: its height at (x, z) near the height `y` (`CollisionWorld.groundBelow`). */
 export type GroundAt = (x: number, z: number, y: number) => number;
 
 export class PathfinderBody {
@@ -35,7 +35,7 @@ export class PathfinderBody {
   }
 
   private makeGait(p: MoveProfile): FigureGait {
-    return new FigureGait(this.kind, { walkSpeed: p.walker.walkSpeed, runSpeed: p.walker.runSpeed, scale: this.scale, seed: 0.37, strideScale: p.gait.strideScale, lean: p.gait.lean, lag: true });
+    return new FigureGait(this.kind, { walkSpeedMps: p.walker.walkSpeedMps, runSpeedMps: p.walker.runSpeedMps, scale: this.scale, seed: 0.37, strideScale: p.gait.strideScale, lean: p.gait.lean, lag: true });
   }
 
   /** A gait of another profile; the figure starts standing. */

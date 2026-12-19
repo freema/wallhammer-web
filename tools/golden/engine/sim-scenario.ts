@@ -4,6 +4,7 @@
 
 import { createHeadlessEngine } from '../../../packages/wallhammer-web/src/runtime/index.ts';
 import { Movers, NavGraph, POSE_STRIDE, Simulation } from '../../../packages/wallhammer-web/src/sim/index.ts';
+import type { ByteReader, ByteWriter, SimState } from '../../../packages/wallhammer-web/src/sim/index.ts';
 
 export const SIM_TICKS = 3000;
 
@@ -76,8 +77,80 @@ function build(): { sim: Simulation; movers: Movers; nav: NavGraph } {
   return { sim, movers, nav };
 }
 
+/** Two integers of state: a running sum and a count of applied commands. */
+class Tally implements SimState {
+  readonly name = 'golden.tally';
+  sum = 0;
+  applied = 0;
+  save(w: ByteWriter): void {
+    w.i32(this.sum);
+    w.i32(this.applied);
+  }
+  load(r: ByteReader): void {
+    this.sum = r.i32();
+    this.applied = r.i32();
+  }
+}
+
+/**
+ * Commands queued inside a tick (by a system or by a command handler) are regenerated when that tick is replayed, so
+ * seeking back and forth must not apply them twice, and a payload changed by the caller after queueing must not
+ * change any run. Runs to tick `end` (with input for tick 25 queued at tick 10, after a system queued one for the same
+ * tick), then seeks back to 0, to a tick between a command's queueing and its tick, and forward again: every state
+ * hash and the command log must equal the straight run's. Throws on a mismatch.
+ */
+export function checkInTickCommands(end = 60): void {
+  const run = (mutate: boolean): { sim: Simulation; payload: Record<string, number> } => {
+    const sim = new Simulation({ seed: 'golden.replay', hz: 20, checkpointEvery: 10 });
+    const tally = new Tally();
+    sim.addState(tally);
+    sim.onCommand('add', (c, s) => {
+      tally.sum += Number(c.data.amount);
+      tally.applied++;
+      // A handler queues a follow-up three ticks later.
+      s.command('echo', { amount: Number(c.data.amount) * 2 }, s.tick + 3);
+    });
+    sim.onCommand('echo', (c) => {
+      tally.sum = (tally.sum * 3 + Number(c.data.amount)) % 1_000_003;
+      tally.applied++;
+    });
+    sim.addSystem('schedule', (s) => {
+      // At tick 0 a command for a much later tick; every 7th tick one for the next tick (the default).
+      if (s.tick === 0) s.command('echo', { amount: 11 }, 25);
+      if (s.tick % 7 === 3) s.command('echo', { amount: s.random('echo') % 100 });
+    });
+    const payload: Record<string, number> = { amount: 5 };
+    sim.command('add', payload, 4);
+    sim.command('add', { amount: 9 }, 17);
+    // Changed after queueing: neither this run nor a replay may see it.
+    if (mutate) payload.amount = 1000;
+    return { sim, payload };
+  };
+  const logOf = (sim: Simulation): string => JSON.stringify(sim.commandLog.map((c) => [c.tick, c.kind, c.data, c.issuedIn ?? null]));
+  const straight = (sim: Simulation): void => {
+    sim.seek(10);
+    sim.command('add', { amount: 3 }, 25);
+    sim.seek(end);
+  };
+  const plain = run(false).sim;
+  straight(plain);
+  const want = plain.stateHash();
+  const wantLog = logOf(plain);
+  const { sim, payload } = run(true);
+  straight(sim);
+  if (sim.stateHash() !== want) throw new Error('sim in-tick commands: a payload changed after queueing changed the run');
+  payload.amount = 2000;
+  for (const back of [0, 12, 30, 5]) {
+    sim.seek(back);
+    sim.seek(end);
+    if (sim.stateHash() !== want) throw new Error(`sim in-tick commands: seeking back to ${back} and forward again changed the state`);
+    if (logOf(sim) !== wantLog) throw new Error(`sim in-tick commands: seeking back to ${back} and forward again changed the command log`);
+  }
+}
+
 /** Runs the scenario with one frame pattern; returns the hash at tick N and the number of arrival events. */
 export function runSimScenario(pattern: readonly number[]): { hash: string; events: number } {
+  checkInTickCommands();
   const { sim } = build();
   const engine = createHeadlessEngine({ sim, environment: { animate: false } });
   let hash = '';
@@ -86,7 +159,7 @@ export function runSimScenario(pattern: readonly number[]): { hash: string; even
   });
   let events = 0;
   for (let f = 0; sim.tick < SIM_TICKS; f++) {
-    engine.frame(pattern[f % pattern.length]!);
+    engine.step(pattern[f % pattern.length]!);
     events += sim.events.drain().filter((e) => e.kind === 'move.arrive' || e.kind === 'move.end').length;
   }
   // Seeking back replays the command log from a checkpoint; going forward again must reproduce the same state.
@@ -117,9 +190,9 @@ export function runPoseScenario(): Float32Array[] {
     const engine = createHeadlessEngine({ sim, environment: { animate: false } });
     for (const tick of [200, 760, 1500]) {
       if (viaSeek) {
-        while (sim.tick < 1600) engine.frame(1 / 30);
+        while (sim.tick < 1600) engine.step(1 / 30);
         sim.seek(tick);
-      } else while (sim.tick < tick) engine.frame(1 / 30);
+      } else while (sim.tick < tick) engine.step(1 / 30);
       if (sim.tick !== tick) sim.seek(tick);
       sample(movers);
     }

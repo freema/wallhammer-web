@@ -9,7 +9,7 @@
 // runs the last `maxSteps` steps. The joint the chain hangs from moves in a line from where it was at the last frame
 // that ran a step to where it is now over the steps of a frame. A frame shorter than a step runs none: the chain is
 // drawn carried along with its joint, each link's direction carried on from the last step by its turn in that step for
-// the share of a step that has passed since (held within `maxAngle` of the pose now), so a caller faster than `stepHz`
+// the share of a step that has passed since (held within `maxAngleRad` of the pose now), so a caller faster than `stepHz`
 // sees the swing move in every frame and not in steps of a few frames; the joint's motion in that frame is taken up by
 // the next step. A joint that moved faster than
 // `resetSpeedMs` (a teleport) puts the chain back on the posed shape. The bones are turned in the pose (their local
@@ -18,6 +18,9 @@
 import { rotateLocal } from './quat.ts';
 import { solvePoseBelow } from './pose-ops.ts';
 import type { Pose, Skeleton } from './skeleton.ts';
+import { putState, takeState } from './state-bytes.ts';
+
+const STATE_VERSION = 1;
 
 /** A chain of bones and how it lags. */
 export interface LagChain {
@@ -32,7 +35,7 @@ export interface LagChain {
   /** Share of gravity the chain feels, 0–1: it sags below the posed shape by this. */
   gravity: number;
   /** Largest angle of a bone from its posed direction, radians. */
-  maxAngle: number;
+  maxAngleRad: number;
 }
 
 export interface ChainLagOptions {
@@ -84,6 +87,9 @@ export class ChainLag {
   /** Put on the posed shape at the last `apply`: the first steps after give it its joint's velocity. */
   private fresh = false;
   private acc = 0;
+  /** The saved state: version, bones, the ends now and a step before, the directions before the last step, the joint, the counters. */
+  private readonly state: Float64Array;
+  private readonly stateView: Uint8Array;
 
   constructor(skeleton: Skeleton, chain: LagChain, o: ChainLagOptions = {}) {
     const n = chain.bones.length;
@@ -108,6 +114,53 @@ export class ChainLag {
     this.dir = new Float64Array(n * 3);
     this.len = new Float64Array(n);
     this.before = new Float64Array(n * 3);
+    this.state = new Float64Array(2 + 9 * n + 7);
+    this.stateView = new Uint8Array(this.state.buffer);
+  }
+
+  /** Bytes `saveState` writes: 8 × (9 × bones + 9). */
+  get stateBytes(): number {
+    return this.stateView.length;
+  }
+
+  /**
+   * The whole state (the simulated ends now and a step before, the directions before the last step, the joint of the
+   * last step, the leftover time and the switches) into `out` at `offset` (default a new array); returns it. The chain,
+   * the options and the pose are not state.
+   */
+  saveState(out?: Uint8Array, offset = 0): Uint8Array {
+    const f = this.state;
+    const m = this.n * 3;
+    f[0] = STATE_VERSION;
+    f[1] = this.n;
+    f.set(this.p, 2);
+    f.set(this.q, 2 + m);
+    f.set(this.before, 2 + 2 * m);
+    const at = 2 + 3 * m;
+    f.set(this.anchorPrev, at);
+    f[at + 3] = this.idle;
+    f[at + 4] = this.acc;
+    f[at + 5] = (this.started ? 1 : 0) + (this.fresh ? 2 : 0);
+    f[at + 6] = 0;
+    return putState('ChainLag', this.stateView, out, offset);
+  }
+
+  /** Brings back a state written by `saveState` of a lag of a chain with as many bones. */
+  loadState(bytes: Uint8Array, offset = 0): void {
+    takeState('ChainLag', this.stateView, bytes, offset);
+    const f = this.state;
+    if (f[0] !== STATE_VERSION || f[1] !== this.n) throw new Error('ChainLag.loadState: not a chain lag state of this many bones');
+    const m = this.n * 3;
+    this.p.set(f.subarray(2, 2 + m));
+    this.q.set(f.subarray(2 + m, 2 + 2 * m));
+    this.before.set(f.subarray(2 + 2 * m, 2 + 3 * m));
+    const at = 2 + 3 * m;
+    this.anchorPrev.set(f.subarray(at, at + 3));
+    this.idle = f[at + 3]!;
+    this.acc = f[at + 4]!;
+    const flags = f[at + 5]!;
+    this.started = (flags & 1) !== 0;
+    this.fresh = (flags & 2) !== 0;
   }
 
   /** The next `apply` puts the chain on the posed shape, at rest (after a teleport or a cut). */
@@ -229,7 +282,7 @@ export class ChainLag {
   /** One fixed step; the joint at `share` of the way from the last frame's place to this one's (`from` before the step). */
   private step(share: number, from: number, ax: number, ay: number, az: number, gx: number, gy: number, gz: number): void {
     const p = this.p, q = this.q, dir = this.dir, len = this.len;
-    const h = this.h, h2 = h * h, k = this.k, keep = 1 - this.c * h, max = this.chain.maxAngle;
+    const h = this.h, h2 = h * h, k = this.k, keep = 1 - this.c * h, max = this.chain.maxAngleRad;
     const P = this.anchorPrev;
     // The joint of the bone before and after this step.
     let jx0 = P[0]! + ax * from, jy0 = P[1]! + ay * from, jz0 = P[2]! + az * from;
@@ -319,14 +372,14 @@ export class ChainLag {
    * Turns every bone of the chain from where it points in `world` to its simulated direction; returns the largest angle
    * from the posed directions. `between` (a frame that ran no step): every direction is the last step's carried on by
    * its change over that step for the share of a step since it (`acc`), so the chain is carried along with its joint
-   * and keeps swinging between steps, and it is held within `maxAngle` of the pose now.
+   * and keeps swinging between steps, and it is held within `maxAngleRad` of the pose now.
    */
   private turn(skeleton: Skeleton, pose: Pose, root: ArrayLike<number>, world: Float32Array | Float64Array, motion: ArrayLike<number>, between: boolean): number {
     const bones = this.chain.bones;
     const p = this.p, dir = this.dir, len = this.len;
     const t = this.t3, u = this.u3;
     const A = between ? this.anchorPrev : this.anchorNow;
-    const max = this.chain.maxAngle;
+    const max = this.chain.maxAngleRad;
     // The share of a step since the last one.
     const share = between ? Math.min(1, Math.max(0, this.acc / this.h)) : 0;
     let most = 0;

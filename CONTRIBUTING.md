@@ -22,21 +22,22 @@ The `dev` service installs the dependencies and serves every example at <http://
 
 ## Checks
 
-Run these in the container before you open a pull request. CI runs the same checks on every pull request ([checks.yml](.github/workflows/checks.yml)).
+Run these in the container before you open a pull request, and say in the pull request what you ran. No workflow runs them on a pull request or a push; the same list ([checks.yml](.github/workflows/checks.yml)) runs on GitHub only before a release is published.
 
 ```sh
 docker compose exec -T dev sh -c 'cd /app && pnpm typecheck'          # types of the engine and the examples; no error
 docker compose exec -T dev sh -c 'cd /app && pnpm check:layers'       # layers: 0 violation(s)
-docker compose exec -T dev sh -c 'cd /app && pnpm check:layers:test'  # ok: known-bad fixture fails with all 16 expected findings
-docker compose exec -T dev sh -c 'cd /app && pnpm test:golden'        # golden: 72 of 72 …, then golden: 25 of 25 generators unchanged
+docker compose exec -T dev sh -c 'cd /app && pnpm check:layers:test'  # ok: known-bad fixture fails with all … expected findings
+docker compose exec -T dev sh -c 'cd /app && pnpm test:golden'        # golden: N of N generators unchanged, twice (engine set, then examples set)
 docker compose exec -T dev sh -c 'cd /app && pnpm check:docs'         # docs: … 0 finding(s)
-docker compose exec -T dev sh -c 'cd /app && pnpm check:mesh'         # check:mesh: 27/27 ok in … ms
-docker compose exec -T dev sh -c 'cd /app && pnpm check:motion'       # motion: 26 of 26 scenarios ok, … ms
+docker compose exec -T dev sh -c 'cd /app && pnpm check:mesh'         # check:mesh: N/N ok in … ms
+docker compose exec -T dev sh -c 'cd /app && pnpm check:motion'       # motion: N of N scenarios ok, … ms
 docker compose exec -T dev sh -c 'cd /app && pnpm check:walk'         # walk: N of N scenarios ok, … ms
 docker compose exec -T dev sh -c 'cd /app && pnpm check:follow'       # N/N follow cases passed in … ms
 docker compose exec -T dev sh -c 'cd /app && pnpm check:streaming'    # streaming: N of N cases ok, … ms
 docker compose exec -T dev sh -c 'cd /app && pnpm check:post'         # post: all N passed
 docker compose exec -T dev sh -c 'cd /app && pnpm check:render'       # render: N of N cases ok
+docker compose exec -T dev sh -c 'cd /app && pnpm check:runtime'      # runtime: N of N cases ok
 docker compose exec -T dev sh -c 'cd /app && pnpm test:marks'         # marks: N of N cases ok
 docker compose exec -T dev sh -c 'cd /app && pnpm check:pack'         # ok: the packed package installs, loads and type-checks
 ```

@@ -43,7 +43,7 @@
 //   shell and the cloud shadows alike; key K and `__wh.setDeck(on)` take it away and bring it back; the views
 //   `deck-above`, `deck-edge`, `deck-below` and `deck-far` show it. deck=fog lays a sea fog from the water up to 500 m
 //   there instead (weather.ts `planetSeaFog`; view `deck-fog`, from 110 m inside it).
-//   seaorder=after draws the near sea after the clouds (`engine.moveCloudsBefore(seaNear)`), the order once advised
+//   seaorder=after draws the near sea after the clouds (`engine.add(engine.cloudVolume, { before: seaNear })`), the order once advised
 //   for water: the water then covers a cloud sheet below the eye (see `deck=fog`). Kept to show the difference.
 //   movie=1 plays the movie (movie.ts) once the page has loaded; bars=0 leaves out its letterbox bars.
 //   time: the animation time in seconds, held there (it places the clouds).
@@ -64,12 +64,15 @@
 import { definePalette } from 'wallhammer-web';
 import type { DepthMode, Vec3, View } from 'wallhammer-web/base';
 import { FreeRig } from 'wallhammer-web/camera';
-import { DEFAULT_WEATHER, atmosphereFor, cloudFieldSlot, cloudRegionWeight, sphereSunDirection } from 'wallhammer-web/env';
-import type { Material } from 'wallhammer-web/render';
-import { bindFreeInput, workersAvailable } from 'wallhammer-web/platform';
+import { atmosphereFor, cloudFieldSlot, cloudRegionWeight, sphereSunDirection } from 'wallhammer-web/env';
+import type { Material, ShadowState } from 'wallhammer-web/render';
+import { bindFreeInput, bindKeys, pageParams, workersAvailable } from 'wallhammer-web/platform';
+import type { MarkingApi } from 'wallhammer-web/platform';
 import { GeneratorCellProvider, SolidIndex, streamingProjectionScale } from 'wallhammer-web/world';
 import type { CellProvider, StreamingConfig } from 'wallhammer-web/world';
 import { CloudShellLayer, StreamedWorld, WorkerCellProvider, createEngine, streamSolids, viewerTickets } from 'wallhammer-web/runtime';
+import { exposeScriptApi } from 'wallhammer-web/tools';
+import type { ScriptView } from 'wallhammer-web/tools';
 import { DEFAULT_FLIGHT, flightDuration, flightPose, wholeSphereHeight } from './flight.ts';
 import type { FlightPlan } from './flight.ts';
 import { flightStreaming } from './flight-check.ts';
@@ -84,8 +87,9 @@ import { PlanetWalk, drawnGroundRadius } from './walk.ts';
 import { NO_CLOUD_FIELD, PLANET_WIND, planetCloudField, planetDeck, planetSeaFog, planetWeatherAt } from './weather.ts';
 import { AIR_HEIGHT_M, DEFAULT_SEED, HORIZON_RADIUS_M, MIN_SPLIT_EDGES, OBJECT_LEVEL, OBJECT_SOLIDS, RADIUS_M, SELECTION, SHAPE, directionAt, findSeaPlaces, findSplitCrest, findStart, findWalkStart, groundHeight, latLonOf, planetCellGenerator, planetCellOptions, planetCellQuery, surfaceHeight } from './world.ts';
 
-const q = new URLSearchParams(location.hash.slice(1));
-const num = (k: string, d: number): number => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
+// The parameters of the URL hash, read once at the start (`q.text(name)`: the raw text or null, `q.given(name)`).
+const q = pageParams({});
+const num = (k: string, d: number): number => (q.given(k) && Number.isFinite(Number(q.text(k))) ? Number(q.text(k)) : d);
 const seed = Math.round(num('seed', DEFAULT_SEED));
 const DEG = Math.PI / 180;
 const FOV_DEG = 50;
@@ -95,18 +99,18 @@ const DAY_OF_YEAR = 172;
 const BUDGET = { frameMs: 8, gpuMb: 600 } as const;
 const MB = 1048576;
 
-const atmOn = q.get('atm') !== '0';
+const atmOn = q.text('atm') !== '0';
 const airHeightM = Math.max(1000, num('air', AIR_HEIGHT_M));
-const depth: DepthMode = q.get('depth') === 'logarithmic' ? 'logarithmic' : 'reversed';
-const horizonOn = q.get('horizon') !== '0';
+const depth: DepthMode = q.text('depth') === 'logarithmic' ? 'logarithmic' : 'reversed';
+const horizonOn = q.text('horizon') !== '0';
 const gpuCeilingMb = Math.max(0, num('gpu', 560));
 /** The flight: the top lies a quarter above the least height that shows the whole sphere with its air. */
 const topM = Math.max(1000, num('top', 1.25 * wholeSphereHeight(RADIUS_M, atmOn ? airHeightM : 0, FOV_DEG)));
 const climbS = Math.max(5, num('flyS', DEFAULT_FLIGHT.climbS));
 /** The strips (strips.ts): on unless `strip=0`. */
-const stripOn = q.get('strip') !== '0';
+const stripOn = q.text('strip') !== '0';
 /** `split=` and `extra=`: options of the cells (world.ts); a worker gets them in its URL. */
-const cellOptions = planetCellOptions(q);
+const cellOptions = planetCellOptions({ get: q.text, has: q.given });
 const cellQuery = planetCellQuery(cellOptions);
 const withCellQuery = (u: URL): URL => {
   if (cellQuery) u.search = cellQuery;
@@ -114,14 +118,14 @@ const withCellQuery = (u: URL): URL => {
 };
 const strips = stripOn ? planetStrips(seed) : null;
 /** The clouds (weather.ts): on unless `clouds=0`; `vol=0` keeps the cloud shell alone, without the volumetric clouds. */
-const cloudsOn = q.get('clouds') !== '0';
-const volumeOn = cloudsOn && q.get('vol') !== '0';
+const cloudsOn = q.text('clouds') !== '0';
+const volumeOn = cloudsOn && q.text('vol') !== '0';
 /** `cover=`: one cloud cover for the whole planet in place of the profile and its patches, null without it. */
-const forcedCover = q.has('cover') ? Math.min(1, Math.max(0, num('cover', 0))) : null;
+const forcedCover = q.given('cover') ? Math.min(1, Math.max(0, num('cover', 0))) : null;
 /** `deck=1`: the cover by place carries regions (made so when the slot is made), here one low deck over the coast. */
-const deckOn = cloudsOn && (q.get('deck') === '1' || q.get('deck') === 'fog');
+const deckOn = cloudsOn && (q.text('deck') === '1' || q.text('deck') === 'fog');
 const deckPlace = deckOn ? findSeaPlaces(seed).shallow : null;
-const deck = deckPlace ? (q.get('deck') === 'fog' ? planetSeaFog : planetDeck)(directionAt(deckPlace.latDeg, deckPlace.lonDeg)) : null;
+const deck = deckPlace ? (q.text('deck') === 'fog' ? planetSeaFog : planetDeck)(directionAt(deckPlace.latDeg, deckPlace.lonDeg)) : null;
 /** Whether the deck is shown (key K, `__wh.setDeck`). */
 let showDeck = deck !== null;
 
@@ -175,7 +179,7 @@ const stripEnd = (line: number): number => {
 // --- Start view ------------------------------------------------------------------------------------------------------
 // Without a place in the URL: low land with something to look at, found from the seed; with the strips a point of the
 // main line 300 m from its start, looking along it.
-const placed = q.has('lat') && q.has('lon');
+const placed = q.given('lat') && q.given('lon');
 /**
  * The start of a bare `walk=1` (and of the `walk` view): land with trees, rocks and relief round it, away from the
  * strips, facing the ground that rises most (world.ts, `findWalkStart`), at the first hour of the page's day when the
@@ -215,7 +219,7 @@ function walkStart(): { lat: number; lon: number; hour: number; toward: [number,
 }
 /** The view behind the walker at its start: pitch and boom. */
 const WALK_START_VIEW = { pitchDeg: 8, distance: 6.5 };
-const walkBare = q.get('walk') === '1' && !placed;
+const walkBare = q.text('walk') === '1' && !placed;
 const walkAt = walkBare ? walkStart() : null;
 const found = placed || strips || walkAt ? null : findStart(seed);
 const onStrip = !placed && strips && !walkAt ? latLonOf(stripPoint(0, 300)) : null;
@@ -230,23 +234,22 @@ const startHour = num('hour', walkAt ? walkAt.hour : ((((onStrip ? 12 : 8.5) - s
 // --- Engine ----------------------------------------------------------------------------------------------------------
 // The camera takes up from the shape and keeps itself above the surface; its speed follows its height.
 const rig = new FreeRig(
-  { fovYDeg: FOV_DEG, maxPitchDeg: 90, minClearance: 2, minSpeed: 5, maxSpeed: 40_000 },
-  { shape: SHAPE, heightAbove },
-  { position: above(directionAt(startLat, startLon), num('alt', DEFAULT_FLIGHT.lowM)), yawDeg: num('yaw', 0), pitchDeg: num('pitch', DEFAULT_FLIGHT.lowPitchDeg) },
+  { fovYDeg: FOV_DEG, maxPitchDeg: 90, minClearanceM: 2, minSpeedMps: 5, maxSpeedMps: 40_000 },
+  { shape: SHAPE, heightAbove, state: { position: above(directionAt(startLat, startLon), num('alt', DEFAULT_FLIGHT.lowM)), yawDeg: num('yaw', 0), pitchDeg: num('pitch', DEFAULT_FLIGHT.lowPitchDeg) } },
 );
-if (found && !q.has('yaw')) {
+if (found && !q.given('yaw')) {
   rig.lookAt(above(found.toward, 0));
   rig.setState({ pitchDeg: num('pitch', DEFAULT_FLIGHT.lowPitchDeg) });
 }
 if (walkAt) {
   rig.setState({ position: above(directionAt(walkAt.lat, walkAt.lon), 2) });
-  if (!q.has('yaw')) rig.lookAt(above(walkAt.toward, 0));
+  if (!q.given('yaw')) rig.lookAt(above(walkAt.toward, 0));
 }
 if (onStrip) {
   rig.setState({ position: above(stripPoint(0, 300), num('alt', 3)) });
   // Along the line, at its centre 60 m ahead.
-  if (!q.has('yaw')) rig.lookAt(above(stripPoint(0, 360), 0));
-  if (q.has('pitch')) rig.setState({ pitchDeg: num('pitch', 0) });
+  if (!q.given('yaw')) rig.lookAt(above(stripPoint(0, 360), 0));
+  if (q.given('pitch')) rig.setState({ pitchDeg: num('pitch', 0) });
 }
 
 /** Times of a frame, smoothed: the main thread's part (streaming step and draw calls) and the time between frames. */
@@ -295,21 +298,20 @@ const engine = createEngine({
   palette: definePalette({ sky: '#05070c' }),
   background: [0.02, 0.027, 0.047],
   // `radialUp`: up points away from the sphere's centre in every shader that asks for it.
-  renderer: { shadowSoftnessM: 1.2, shadowDistanceM: 4000, shadowMapSize: 4096, depth, radialUp: SHAPE.radial },
+  renderer: { shadows: { softnessM: 1.2, distanceM: 4000, mapSizePx: 4096 }, depth, radialUp: SHAPE.radial },
   environment: { mode: 'day', site: { latitudeDeg: startLat, longitudeDeg: startLon, dayOfYear: DAY_OF_YEAR, utcOffsetHours: 0 }, hour: startHour, hoursPerSecond: 0.5, weather: {}, wind: { ...PLANET_WIND }, clouds: { sizeM: 2400 } },
   // The default air of the engine fitted to this small sphere; the ground sphere is the `radialUp` one.
-  ...(atmOn ? { atmosphere: { ...atmosphereFor(RADIUS_M, airHeightM), reference: q.get('atm') === 'ref' } } : {}),
+  ...(atmOn ? { atmosphere: { ...atmosphereFor(RADIUS_M, airHeightM), reference: q.text('atm') === 'ref' } } : {}),
   onFrame: () => meter.end(performance.now()),
 });
 const { renderer, env } = engine;
-env.day.pause();
 // `time=`: the animation time held at a value (a mark's view puts the clouds back where they were).
-if (q.has('time')) (env.time.pause(), env.time.set(Math.max(0, num('time', 0))));
+if (q.given('time')) engine.setTime(Math.max(0, num('time', 0)));
 // With radial up the fog layer is given as heights above the base sphere.
 env.fogLayer = { bottomY: 0, topY: 1500 };
 
 // --- Streaming -------------------------------------------------------------------------------------------------------
-const src = q.get('src') ?? (workersAvailable() ? 'workers' : 'main');
+const src = q.text('src') ?? (workersAvailable() ? 'workers' : 'main');
 const onMain = src === 'main' || !workersAvailable();
 const provider: CellProvider = stripOn
   ? onMain
@@ -322,7 +324,7 @@ const provider: CellProvider = stripOn
 // headless check of the flight (flight-check.ts) runs on the same configuration.
 const streaming = flightStreaming(Math.max(64, Math.round(num('cells', SELECTION.maxCells))));
 const config: StreamingConfig = { ...streaming, screenError: { ...streaming.screenError!, maxErrorPx: Math.max(0.25, num('px', SELECTION.maxErrorPx)) } };
-const [terrain, object, tree, water] = [terrainMaterial(cellOptions.extra, cellOptions.normals, q.get('canopy') === 'cover'), OBJECT_MATERIAL, TREE_MATERIAL, WATER_MATERIAL].map((m) => renderer.material(m)) as [Material, Material, Material, Material];
+const [terrain, object, tree, water] = [terrainMaterial(cellOptions.extra, cellOptions.normals, q.text('canopy') === 'cover'), OBJECT_MATERIAL, TREE_MATERIAL, WATER_MATERIAL].map((m) => renderer.material(m)) as [Material, Material, Material, Material];
 /** Where a tree changes to its coarse mesh: at 700 m a crown is 10 to 15 pixels wide on a screen 900 pixels high. */
 const TREE_FINE_M = 700;
 /** The thinned trees of level 7 reach about 5 km from the eye (world.ts, `THIN_RANK`). */
@@ -339,11 +341,11 @@ const world = new StreamedWorld({
   ...(gpuCeilingMb > 0 ? { gpuCeilingBytes: gpuCeilingMb * MB } : {}),
   materials: stripOn ? { terrain, object, tree, water, strip: renderer.material(STRIP_MATERIAL) } : { terrain, object, tree, water },
   archetypes: {
-    tree: { material: 'tree', lods: [{ mesh: treeMesh(true), maxDistance: TREE_FINE_M }, { mesh: treeMesh(false), maxDistance: TREE_FAR_M }] },
-    broadleaf: { material: 'tree', lods: [{ mesh: broadleafMesh(true), maxDistance: TREE_FINE_M }, { mesh: broadleafMesh(false), maxDistance: TREE_FAR_M }] },
-    'flat-crown': { material: 'tree', lods: [{ mesh: flatCrownMesh(true), maxDistance: TREE_FINE_M }, { mesh: flatCrownMesh(false), maxDistance: TREE_FAR_M }] },
-    shrub: { material: 'object', lods: [{ mesh: shrubMesh(true), maxDistance: 120 }, { mesh: shrubMesh(false), maxDistance: 900 }] },
-    rock: { material: 'object', lods: [{ mesh: rockMesh(true), maxDistance: 140 }, { mesh: rockMesh(false), maxDistance: 2600 }] },
+    tree: { material: 'tree', lods: [{ mesh: treeMesh(true), maxDistanceM: TREE_FINE_M }, { mesh: treeMesh(false), maxDistanceM: TREE_FAR_M }] },
+    broadleaf: { material: 'tree', lods: [{ mesh: broadleafMesh(true), maxDistanceM: TREE_FINE_M }, { mesh: broadleafMesh(false), maxDistanceM: TREE_FAR_M }] },
+    'flat-crown': { material: 'tree', lods: [{ mesh: flatCrownMesh(true), maxDistanceM: TREE_FINE_M }, { mesh: flatCrownMesh(false), maxDistanceM: TREE_FAR_M }] },
+    shrub: { material: 'object', lods: [{ mesh: shrubMesh(true), maxDistanceM: 120 }, { mesh: shrubMesh(false), maxDistanceM: 900 }] },
+    rock: { material: 'object', lods: [{ mesh: rockMesh(true), maxDistanceM: 140 }, { mesh: rockMesh(false), maxDistanceM: 2600 }] },
   },
   uploadMsPerFrame: 3,
   blockingMsPerFrame: 6,
@@ -352,13 +354,13 @@ const world = new StreamedWorld({
 engine.add(world);
 /** The near surface of the sea round the eye, moved by the waves; drawn after the cells and below the clouds (sea.ts). */
 const seaNear = new SeaSurfaceLayer(renderer);
-engine.addBelowClouds(seaNear);
+engine.add(seaNear);
 /** The light shafts while the eye is under the water, over the cells and the near surface (sea.ts). */
 const seaShafts = new SeaShaftsLayer(renderer);
 engine.add(seaShafts);
 /** Under the water: the backdrop at the distance where the water hides everything, drawn before the cells (sea.ts). */
 const seaBackdrop = new SeaBackdrop(renderer);
-renderer.addBefore(seaBackdrop, world);
+engine.add(seaBackdrop, { before: world });
 /** The waterline across the lens while the eye is at the surface; added last, after the clouds (sea.ts). */
 const seaLens = new SeaLensLayer(renderer);
 /**
@@ -399,7 +401,7 @@ function rideSea(): void {
 /**
  * The far clouds: a shell over the sphere from the same cover by place. With the volumetric clouds it is their far
  * layer (`CloudVolumeLayer.shell`): it draws their clouds beyond 20–40 km and all of them from 15–30 km up. Added
- * after the world; `engine.add` keeps the volume and the rain after it.
+ * after the world, before the volume and the rain (the stage `'clouds'` and the precipitation come after the world).
  */
 const cloudShell = cloudsOn ? new CloudShellLayer(renderer, engine.link) : null;
 if (cloudShell) {
@@ -407,8 +409,8 @@ if (cloudShell) {
   engine.add(cloudShell);
   if (engine.cloudVolume) engine.cloudVolume.shell = cloudShell;
 }
-if (q.get('seaorder') === 'after') engine.moveCloudsBefore(seaNear);
-renderer.add(seaLens);
+if (q.text('seaorder') === 'after' && engine.cloudVolume) engine.add(engine.cloudVolume, { before: seaNear });
+engine.add(seaLens, { stage: 'overlay' });
 let showClouds = cloudsOn;
 let showLevels = num('levels', 0) === 1;
 const applyUniforms = (): void => void (world.uniforms = { u_showLevels: { float: showLevels ? 1 : 0 }, u_coverLevel: { float: OBJECT_LEVEL } });
@@ -463,7 +465,7 @@ let report: FlightReport | null = null;
 /** Times between the frames of the flight, counted in steps of a quarter of a millisecond; the last holds all longer ones. */
 const GAP_STEP_MS = 0.25;
 const gapCounts = new Uint32Array(400);
-let pendingFlight = q.get('fly') === '1';
+let pendingFlight = q.text('fly') === '1';
 /** Result of the last measurement with key B, in ms. */
 let benchMs = 0;
 
@@ -558,7 +560,7 @@ function syncWeather(eye: Vec3, sunDir: Vec3): void {
       volume.enabled = false;
       volume.shell = null;
     }
-    env.weather = { ...DEFAULT_WEATHER };
+    env.setWeather('clear');
     weatherHere = null;
     return;
   }
@@ -610,9 +612,9 @@ const meetStart = walkStart();
 const meetDir = directionAt(meetStart.lat, meetStart.lon);
 const c0 = SHAPE.centerM;
 const meet = { feet: [c0[0] + meetDir[0] * RADIUS_M, c0[1] + meetDir[1] * RADIUS_M, c0[2] + meetDir[2] * RADIUS_M], toward: meetStart.toward };
-const walk = new PlanetWalk({ renderer, canvas: engine.canvas, heightAt: floorAt, split: cellOptions.split, fovDeg: FOV_DEG, onChange: () => engine.invalidate(), solids, meet, profile: moveProfile(q.get('profile')) });
+const walk = new PlanetWalk({ renderer, canvas: engine.canvas, heightAt: floorAt, split: cellOptions.split, fovYDeg: FOV_DEG, onChange: () => engine.invalidate(), solids, meet, profile: moveProfile(q.text('profile')) });
 /** `groups=1`: the groups round the eye (group-layer.ts), on the triangles the cells draw at the finest level. */
-const groupGround = q.get('groups') === '1' ? drawnGroundRadius(floorAt, cellOptions.split).radiusAt : null;
+const groupGround = q.text('groups') === '1' ? drawnGroundRadius(floorAt, cellOptions.split).radiusAt : null;
 const groups = groupGround ? new GroupLayer(renderer, seed, (x, y, z) => groupGround(x / RADIUS_M, y / RADIUS_M, z / RADIUS_M) - RADIUS_M) : null;
 /** The free camera's heading as a direction in the horizon (its view with the pitch left out). */
 function freeHeading(): Vec3 {
@@ -628,22 +630,22 @@ function freeHeading(): Vec3 {
  */
 /** The shadow map's fit while walking, and the page's own while it is away. */
 const WALK_SHADOWS = { softnessM: 0.12, distanceM: 60 };
-let shadowsBeforeWalk: { softnessM: number; distanceM: number } | null = null;
+let shadowsBeforeWalk: ShadowState | null = null;
 function setWalk(on: boolean, pitchDeg?: number, distance?: number): void {
   if (on === walk.active) return;
   if (on) {
     if (flight) stopFlight(false);
     if (moviePlayer.active) moviePlayer.stop();
-    if (distance !== undefined) walk.rig.distance = Math.min(walk.rig.setup.maxDistance, Math.max(0, distance));
+    if (distance !== undefined) walk.rig.distance = Math.min(walk.rig.setup.maxDistanceM, Math.max(0, distance));
     walk.enter(rig.position, freeHeading(), pitchDeg ?? walk.rig.pitchDeg);
     engine.setView(walk.view);
     // Shadows sized for a figure: the page's shadow map spreads over 4 km with a 1.2 m penumbra, which leaves a body
     // of 1.75 m only a smudge. While walking it covers the near 60 m with a sharp edge; leaving puts it back.
-    shadowsBeforeWalk = renderer.shadowFit;
-    renderer.setShadowFit(WALK_SHADOWS);
+    shadowsBeforeWalk = renderer.shadows;
+    renderer.setShadows(WALK_SHADOWS);
   } else {
     walk.exit();
-    if (shadowsBeforeWalk) renderer.setShadowFit(shadowsBeforeWalk);
+    if (shadowsBeforeWalk) renderer.setShadows(shadowsBeforeWalk);
     shadowsBeforeWalk = null;
     mirrorWalk();
     engine.setView(rig);
@@ -665,11 +667,11 @@ let measuring = false;
 /** Pixels one radian covers, never less than what splits a cell at `MIN_SPLIT_EDGES` edges (the blend needs the room). */
 function ticketPixels(): number {
   const se = config.screenError!;
-  return streamingProjectionScale(engine.canvas.clientHeight || engine.canvas.height, FOV_DEG * DEG, MIN_SPLIT_EDGES, se.maxErrorPx, se.errorPerEdge);
+  return streamingProjectionScale({ viewportHeightPx: engine.canvas.clientHeight || engine.canvas.height, fovYRad: FOV_DEG * DEG, minSplitEdges: MIN_SPLIT_EDGES, maxErrorPx: se.maxErrorPx, errorPerEdge: se.errorPerEdge });
 }
 // Before the streaming step: move, then hand the camera to the world. The rig's position is in world metres and its
 // `origin` follows the render origin.
-renderer.beforeFrame.unshift(() => {
+renderer.onBeforeFrame(() => {
   const now = performance.now();
   // The frame before this one is complete now: its times belong to the flight's report.
   if (!measuring) {
@@ -713,7 +715,7 @@ renderer.beforeFrame.unshift(() => {
   syncSea(eye);
   world.setEye(eye);
   world.setTickets(viewerTickets({ eye, altitude: rig.clearance, forward: rig.axes().forward, velocity: rig.velocity, pixelsPerRadian: ticketPixels() }));
-});
+}, { early: true });
 
 /** Jumps to `alt` metres above the surface under the camera, looking `pitchDeg` below the horizon. */
 function jump(alt: number, pitchDeg: number): void {
@@ -764,10 +766,7 @@ const KEYS: Record<string, () => void> = {
   KeyX: () => void (walk.active && walk.act('sit')),
   KeyP: () => void (walk.active && walk.setProfile(nextMoveProfile(walk.profile.name))),
 };
-window.addEventListener('keydown', (e) => {
-  const k = KEYS[e.code];
-  if (k && !e.repeat) (k(), engine.invalidate());
-});
+bindKeys(window, KEYS, { afterKey: () => engine.invalidate() });
 // The movie (movie.ts): its places and shots are planned from the seed at the first start. `movie=1` starts it.
 const moviePlayer = new MoviePlayer({
   plan: () =>
@@ -784,17 +783,15 @@ const moviePlayer = new MoviePlayer({
     rig.setState({ position: f.eye });
     rig.lookAt([f.eye[0] + f.look[0] * 1000, f.eye[1] + f.look[1] * 1000, f.eye[2] + f.look[2] * 1000]);
     rig.velocity = velocity;
-    env.day.pause();
-    env.day.set(((f.hour % 24) + 24) % 24);
-    env.time.pause();
-    env.time.set(f.timeS);
+    engine.setTimeOfDay(((f.hour % 24) + 24) % 24);
+    engine.setTime(f.timeS);
   },
   settled: () => world.settled && !world.busy,
   onStart: () => (setWalk(false), stopFlight(false)),
   panels: [hud, panel],
-  bars: q.get('bars') !== '0',
+  bars: q.text('bars') !== '0',
 });
-if (q.get('movie') === '1') moviePlayer.start();
+if (q.text('movie') === '1') moviePlayer.start();
 // A hidden page gets no frames: the time it was hidden is not the time of a frame.
 document.addEventListener('visibilitychange', () => (meter.previousAt = 0));
 
@@ -873,9 +870,9 @@ function viewHash(exact = false): string {
   const [lat, lon] = latLonOf(SHAPE.directionOf(feet ?? rig.position));
   const v = walk.active ? { yawDeg: walk.view.heading / DEG, pitchDeg: walk.rig.pitchDeg } : rig.state();
   const walking = walk.active ? `&walk=1&dist=${walk.rig.distance.toFixed(exact ? 3 : 1)}${walk.profile.name !== 'default' ? `&profile=${walk.profile.name}` : ''}` : '';
-  const keep = ['flyS', 'top', 'air', 'px', 'cells', 'gpu', 'clouds', 'vol', 'cover', 'deck', 'seaorder', 'split', 'extra', ...(exact ? [] : ['marks'])].filter((k) => q.has(k)).map((k) => `&${k}=${q.get(k)}`).join('');
+  const keep = ['flyS', 'top', 'air', 'px', 'cells', 'gpu', 'clouds', 'vol', 'cover', 'deck', 'seaorder', 'split', 'extra', ...(exact ? [] : ['marks'])].filter((k) => q.given(k)).map((k) => `&${k}=${q.text(k)}`).join('');
   const [dp, da, dv, dh] = exact ? [6, 2, 3, 4] : [4, 1, 1, 2];
-  return `seed=${seed}&lat=${lat.toFixed(dp)}&lon=${lon.toFixed(dp)}&alt=${aboveSurface(feet ?? rig.position).toFixed(da)}&yaw=${v.yawDeg.toFixed(dv)}&pitch=${v.pitchDeg.toFixed(dv)}&hour=${env.day.time.toFixed(dh)}${exact ? `&time=${env.time.time.toFixed(2)}` : ''}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${q.has('depth') ? `&depth=${depth}` : ''}${horizonOn ? '' : '&horizon=0'}${atmOn ? (air?.reference ? '&atm=ref' : '') : '&atm=0'}${stripOn ? '' : '&strip=0'}${walking}${keep}`;
+  return `seed=${seed}&lat=${lat.toFixed(dp)}&lon=${lon.toFixed(dp)}&alt=${aboveSurface(feet ?? rig.position).toFixed(da)}&yaw=${v.yawDeg.toFixed(dv)}&pitch=${v.pitchDeg.toFixed(dv)}&hour=${env.day.time.toFixed(dh)}${exact ? `&time=${env.time.time.toFixed(2)}` : ''}${src !== 'workers' ? `&src=${src}` : ''}${showLevels ? '&levels=1' : ''}${q.given('depth') ? `&depth=${depth}` : ''}${horizonOn ? '' : '&horizon=0'}${atmOn ? (air?.reference ? '&atm=ref' : '') : '&atm=0'}${stripOn ? '' : '&strip=0'}${walking}${keep}`;
 }
 
 let lastHash = '';
@@ -893,7 +890,8 @@ setInterval(() => {
 }, 250);
 
 // --- Script interface (tools/shot/shot.mjs) --------------------------------------------------------------------------
-interface ViewSpec {
+/** A view of the page's own as `__wh.setView` takes it: a place on the planet, the free rig's angles and more. */
+interface ViewSpec extends ScriptView {
   name?: string;
   lat?: number;
   lon?: number;
@@ -913,8 +911,10 @@ interface ViewSpec {
   /** Walks there: on the ground under the place, facing `toward` (or the view's heading), the view behind at this pitch and boom. */
   walk?: { pitchDeg: number; distance: number };
 }
+/** A named view of `__wh.presets()`. */
+type Preset = ViewSpec & { name: string };
 /** The views along the strips: from orbit, over the edge of the cube, along the main line, at its node. */
-function stripPresets(): ViewSpec[] {
+function stripPresets(): Preset[] {
   if (!strips) return [];
   // The local noon of each place: the line may lie in a winter half of the sphere.
   const at = (line: number, m: number): { lat: number; lon: number; hour: number } => {
@@ -939,7 +939,7 @@ function stripPresets(): ViewSpec[] {
  * low land from 8 km and from below, and rain (or snow) under a deck. Found on a fixed lattice of directions.
  */
 const CLOUD_VIEW_TIME_S = 600;
-function cloudPresets(): ViewSpec[] {
+function cloudPresets(): Preset[] {
   if (!cloudsOn) return [];
   const N = 1500;
   const golden = Math.PI * (3 - Math.sqrt(5));
@@ -972,7 +972,7 @@ function cloudPresets(): ViewSpec[] {
  * at the moving surface there, 3 m down over its floor 5–10 m deep looking toward the rising floor, 4 m down looking
  * up toward the sun at the surface and its window, and 8 m over a floor 70–120 m deep. `height` is metres above the water.
  */
-function seaPresets(): ViewSpec[] {
+function seaPresets(): Preset[] {
   const { shallow, deep } = findSeaPlaces(seed);
   const at = (p: { latDeg: number; lonDeg: number }): { lat: number; lon: number; hour: number } => ({ lat: p.latDeg, lon: p.lonDeg, hour: (((11 - p.lonDeg / 15) % 24) + 24) % 24 });
   // A point a little toward the sun from a place, at the hour `at` gives it.
@@ -1001,7 +1001,7 @@ function seaPresets(): ViewSpec[] {
  * 2.5 km over its edge looking across it, from 150 m under it looking up at its base, from 20 km at a slant, and from
  * 110 m over the middle (inside the sea fog of `deck=fog`).
  */
-function deckPresets(): ViewSpec[] {
+function deckPresets(): Preset[] {
   if (!deckPlace) return [];
   const d = directionAt(deckPlace.latDeg, deckPlace.lonDeg);
   const hour = (((11 - deckPlace.lonDeg / 15) % 24) + 24) % 24;
@@ -1032,8 +1032,8 @@ function applyView(v: ViewSpec): void {
     rig.lookAt(above(v.toward, 0));
     if (v.pitchDeg !== undefined) rig.setState({ pitchDeg: v.pitchDeg });
   }
-  if (v.hour !== undefined) (env.day.pause(), env.day.set(v.hour));
-  if (v.time !== undefined) (env.time.pause(), env.time.set(v.time));
+  if (v.hour !== undefined) engine.setTimeOfDay(v.hour);
+  if (v.time !== undefined) engine.setTime(v.time);
   showLevels = v.levels ?? false;
   applyUniforms();
   const p = rig.position;
@@ -1041,7 +1041,7 @@ function applyView(v: ViewSpec): void {
   if (v.walk) setWalk(true, v.walk.pitchDeg, v.walk.distance);
 }
 /** The walk's view: the start of a bare `walk=1`, walking. */
-function walkPreset(): ViewSpec {
+function walkPreset(): Preset {
   const w = walkStart();
   return { name: 'walk', lat: w.lat, lon: w.lon, height: 2, hour: w.hour, toward: w.toward, pitchDeg: 0, walk: WALK_START_VIEW };
 }
@@ -1051,8 +1051,8 @@ function walkPreset(): ViewSpec {
  * hour of the page's day when the sun stands 35–55° high behind or beside the eye, so the flank is lit. Open it once
  * with and once without `split=shorter`. Found once, on first use (about a second); none on a world without land.
  */
-let splitCrestOf: ViewSpec | null | undefined;
-function splitCrestPresets(): ViewSpec[] {
+let splitCrestOf: Preset | null | undefined;
+function splitCrestPresets(): Preset[] {
   if (splitCrestOf === undefined) {
     const c = findSplitCrest(seed);
     if (!c) splitCrestOf = null;
@@ -1080,177 +1080,183 @@ function splitCrestPresets(): ViewSpec[] {
   }
   return splitCrestOf ? [splitCrestOf] : [];
 }
-const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
-/** Renders frames until the streaming has settled (every wanted cell drawn, nothing in flight). */
-async function settle(limit = 6000): Promise<boolean> {
-  for (let i = 0; i < limit; i++) {
-    engine.renderNow();
-    if (world.settled && !world.busy) {
-      engine.renderNow();
-      return true;
-    }
-    await tick();
-  }
-  return false;
-}
-(window as unknown as { __wh: unknown }).__wh = {
-  kind: 'free',
-  ready: new Promise<void>((resolve) => requestAnimationFrame(() => (engine.renderNow(), resolve()))),
-  presets: (): ViewSpec[] => [
-    { name: 'planet-surface', lat: startLat, lon: startLon, height: DEFAULT_FLIGHT.lowM, pitchDeg: DEFAULT_FLIGHT.lowPitchDeg },
-    { name: 'planet-low', lat: startLat, lon: startLon, height: 900, pitchDeg: 12 },
-    { name: 'planet-limb', lat: startLat, lon: startLon, height: 20_000, pitchDeg: 28 },
-    { name: 'planet-whole', lat: startLat, lon: startLon, height: topM, pitchDeg: 90 },
-    ...stripPresets(),
-    ...cloudPresets(),
-    ...seaPresets(),
-    ...deckPresets(),
-    walkPreset(),
-    ...splitCrestPresets(),
-  ],
-  setView: (v: ViewSpec): void => {
-    scripted = true;
-    stopFlight(false);
-    applyView(v);
-    panel.classList.toggle('hidden', !v.overlay);
-    engine.renderNow();
-  },
-  getView: () => ({ ...rig.state(), height: aboveSurface(rig.position) }),
-  /** The walk mode (key G): on or off; on drops to the ground under the camera, `pitchDeg` and `distance` set the view. */
-  setWalk: (on: boolean, pitchDeg?: number, distance?: number): void => (setWalk(on, pitchDeg, distance), engine.renderNow()),
-  /**
-   * Walks for `seconds` in fixed frames of `dt` with the given controls (forward and right −1 to 1 in the view's frame),
-   * as the keys would, then draws. For headless checks; the clock does not walk the body while a script drives it.
-   */
-  walkFor: (seconds: number, forward = 1, right = 0, run = false, dt = 1 / 60): void => {
-    scripted = true;
-    if (!walk.active) setWalk(true);
-    walk.drive(seconds, forward, right, run, dt);
-    engine.renderNow();
-  },
-  /**
-   * An act of the walker as its key would ask for it (starts walking if needed): 'wave' (T), 'greet' (E the first
-   * time: greet, then pass the box), 'give' (E later: pass the box), 'read' (J), 'sit' (X). Returns what came of it;
-   * `walkFor` plays it.
-   */
-  walkAct: (name: 'wave' | 'greet' | 'give' | 'read' | 'sit'): string => {
-    scripted = true;
-    if (!walk.active) setWalk(true);
-    const r = name === 'greet' ? walk.act('meet') : walk.act(name);
-    engine.renderNow();
-    return r;
-  },
-  /** The walker and its view: feet, height above the drawn ground, recharts, the boom, the cost of the ground; `acts`: the acts' state. */
-  walkState: () => walk.report(),
-  /** The walker's movement profile ('default', 'heavy', 'light'); with a name, switches to it first. Returns the name. */
-  walkProfile: (name?: string): string => {
-    if (name !== undefined) walk.setProfile(moveProfile(name));
-    engine.renderNow();
-    return walk.profile.name;
-  },
-  /**
-   * The trees and rocks within `radius` metres (default 10) of the walker's feet, or of the camera when not walking,
-   * nearest first, with the index's totals and the solids in the walker's current chart.
-   */
-  solidsNear: (radius = 10) => ({
-    ...walk.solidsNear(radius, walk.active ? undefined : [rig.position[0], rig.position[1], rig.position[2]]),
-    indexed: solids.solidCount,
-    cells: solids.cellCount,
-    inChart: walk.feed?.count ?? 0,
-  }),
-  /** The URL hash of the current view (what the page writes to the address bar). */
-  hash: viewHash,
-  settled: async (): Promise<boolean> => {
-    const ok = await settle();
-    hud.textContent = hudText();
-    panel.textContent = panelText();
-    return ok;
-  },
-  isSettled: (): boolean => world.settled && !world.busy,
-  setTimeOfDay: (h: number) => (env.day.pause(), env.day.set(h), engine.renderNow()),
-  setTime: (s: number) => (env.time.pause(), env.time.set(s), engine.renderNow()),
-  setTick: (): void => {},
-  stats: () => ({ ...renderer.lastStats, renderer: engine.device.name, seed, streaming: world.stats(), provider: provider.name, memory: engine.device.memory(), frame: { cpuMs: meter.cpuMs, intervalMs: meter.intervalMs } }),
-  overlay: panelText,
-  hud: hudText,
-  /** The flight: seconds from start to landing, start and stop by the clock, or a pose at a time set by the script. */
-  flightSeconds: (): number => flightDuration({ ...DEFAULT_FLIGHT, highM: topM, climbS }),
-  startFlight: (): void => void startFlight(),
-  stopFlight: (): void => stopFlight(false),
-  setFlight: (t: number): void => {
-    scripted = true;
-    // A flight in progress keeps its plan and its start (the clock stops); without one the flight starts where the
-    // camera stands.
-    const f = flight ?? startFlight(true);
-    f.held = true;
-    f.t = Math.max(0, t);
-    engine.renderNow();
-  },
-  flightReport: (): FlightReport | null => (report ? { ...report } : null),
-  measureFrame,
-  /** The air in the reference quality (true) or from its tables (false). */
-  setAirReference: (on: boolean): void => (setAirReference(on), engine.renderNow()),
-  /** The clouds shown (true) or hidden (false), as key C; nothing without them (`clouds=0`). */
-  setClouds: (on: boolean): void => ((showClouds = cloudsOn && on), engine.renderNow()),
-  /** The low deck of `deck=1` (weather.ts `planetDeck`), null without it, and whether it is shown. */
-  deck: () => (deck ? { ...deck, shown: showDeck, lat: deckPlace!.latDeg, lon: deckPlace!.lonDeg } : null),
-  /** The deck shown (true) or taken away (false), as key K; nothing without `deck=1`. */
-  setDeck: (on: boolean): void => ((showDeck = deck !== null && on), engine.renderNow()),
-  /** The frame's weather (faded with height) and the weather under the eye before the fades. */
-  weather: () => ({ frame: { ...env.weather }, here: weatherHere ? { ...weatherHere } : null }),
-  /** The movie (movie.ts): seconds of one pass, its shots, start and stop by the clock (key M). */
-  movieLength: (): number => moviePlayer.seconds,
-  movieShots: () => moviePlayer.plan.shots.map((s) => ({ key: s.key, seconds: s.seconds, lat: s.place[0], lon: s.place[1] })),
-  startMovie: (t = 0): void => moviePlayer.start(t),
-  stopMovie: (): void => moviePlayer.stop(),
-  /**
-   * The frame of the movie at time `t` for a capture: camera, hour and animation time set, the clock held, then frames
-   * rendered until the streaming has settled and `warm` more at the same pose (the volumetric clouds average their
-   * samples over frames). Resolves with the shot, the time into it and the share of black of the fades.
-   */
-  movieFrame: async (t: number, warm = 32): Promise<{ shot: string; u: number; dark: number; settled: boolean }> => {
-    scripted = true;
-    const f = moviePlayer.hold(t);
-    const ok = await settle();
-    for (let i = 0; i < warm; i++) engine.renderNow();
-    return { shot: moviePlayer.plan.shots[f.shot]!.key, u: f.u, dark: f.dark, settled: ok };
-  },
-};
+/**
+ * Renders frames until the streaming has settled (every wanted cell drawn, nothing in flight), as the engine's `settle`: no program still compiling, one more frame after that (it draws
+ * the last uploads and makes the programs they need), and no longer than `timeoutMs` (false then).
+ */
+const settle = (timeoutMs = 120_000): Promise<boolean> => engine.settle({ until: () => world.settled && !world.busy, timeoutMs });
 // `view=<name>`: start in a view of the presets.
-const startView = q.has('view') ? (q.get('view') === 'walk' ? walkPreset() : [...stripPresets(), ...cloudPresets(), ...seaPresets(), ...deckPresets(), ...(q.get('view') === 'split-crest' ? splitCrestPresets() : [])].find((v) => v.name === q.get('view'))) : undefined;
+const startView = q.given('view') ? (q.text('view') === 'walk' ? walkPreset() : [...stripPresets(), ...cloudPresets(), ...seaPresets(), ...deckPresets(), ...(q.text('view') === 'split-crest' ? splitCrestPresets() : [])].find((v) => v.name === q.text('view'))) : undefined;
 if (startView) applyView(startView);
 // `walk=1`: walking on the ground under the start place.
 // A bare `walk=1` (no lat and lon) starts at `walkStart` with its view unless pitch and dist are given.
-if (q.get('walk') === '1') setWalk(true, q.has('pitch') ? num('pitch', 12) : walkBare ? WALK_START_VIEW.pitchDeg : undefined, q.has('dist') ? num('dist', 6) : walkBare ? WALK_START_VIEW.distance : undefined);
+if (q.text('walk') === '1') setWalk(true, q.given('pitch') ? num('pitch', 12) : walkBare ? WALK_START_VIEW.pitchDeg : undefined, q.given('dist') ? num('dist', 6) : walkBare ? WALK_START_VIEW.distance : undefined);
 // Marks (marks.ts, key N): notes pinned to points of the planet, kept by the dev server's store. Only in the dev server:
-// the static build drops this branch and the module with it.
-if (import.meta.env.DEV) {
-  void import('./marks.ts').then(({ installMarks }) =>
-    installMarks({
-      canvas: engine.canvas,
-      rig,
-      walkView: () => (walk.active ? walk.view : null),
-      seed,
-      params: q,
-      endpoint: `${import.meta.env.BASE_URL}__marks`,
-      groundAt,
-      floorAt,
-      free: () => !flight && !moviePlayer.active,
-      exactHash: () => viewHash(true),
-      hour: () => env.day.time,
-      timeS: () => env.time.time,
-      gotoHash: (hash) => {
-        const h = new URLSearchParams(hash);
-        const n = (k: string): number | undefined => (h.has(k) && Number.isFinite(Number(h.get(k))) ? Number(h.get(k)) : undefined);
-        stopFlight(false);
-        if (moviePlayer.active) moviePlayer.stop();
-        applyView({ lat: n('lat'), lon: n('lon'), height: n('alt'), yawDeg: n('yaw'), pitchDeg: n('pitch'), hour: n('hour'), time: n('time') });
-        if (h.get('walk') === '1') setWalk(true, n('pitch'), n('dist'));
+// the static build drops this branch and the module with it. The script interface waits for them (`__wh.marks`).
+const marksLoaded: Promise<MarkingApi | null> = import.meta.env.DEV
+  ? import('./marks.ts').then(({ installMarks }) =>
+      installMarks({
+        canvas: engine.canvas,
+        rig,
+        walkView: () => (walk.active ? walk.view : null),
+        seed,
+        params: { get: q.text, has: q.given },
+        endpoint: `${import.meta.env.BASE_URL}__marks`,
+        groundAt,
+        floorAt,
+        free: () => !flight && !moviePlayer.active,
+        exactHash: () => viewHash(true),
+        hour: () => env.day.time,
+        timeS: () => env.time.time,
+        gotoHash: (hash) => {
+          const h = new URLSearchParams(hash);
+          const n = (k: string): number | undefined => (h.has(k) && Number.isFinite(Number(h.get(k))) ? Number(h.get(k)) : undefined);
+          stopFlight(false);
+          if (moviePlayer.active) moviePlayer.stop();
+          applyView({ lat: n('lat'), lon: n('lon'), height: n('alt'), yawDeg: n('yaw'), pitchDeg: n('pitch'), hour: n('hour'), time: n('time') });
+          if (h.get('walk') === '1') setWalk(true, n('pitch'), n('dist'));
+        },
+        renderNow: () => engine.renderNow(),
+        invalidate: () => engine.invalidate(),
+        onFrame: (f) => renderer.onBeforeFrame(f),
+      }),
+    )
+  : Promise.resolve(null);
+
+/** The script interface (`window.__wh`, the engine's `exposeScriptApi`), made last, once the marks are there. */
+function exposeScript(marks: MarkingApi | null): void {
+  exposeScriptApi(engine, {
+    presets: (): Preset[] =>
+      [
+        { name: 'planet-surface', lat: startLat, lon: startLon, height: DEFAULT_FLIGHT.lowM, pitchDeg: DEFAULT_FLIGHT.lowPitchDeg },
+        { name: 'planet-low', lat: startLat, lon: startLon, height: 900, pitchDeg: 12 },
+        { name: 'planet-limb', lat: startLat, lon: startLon, height: 20_000, pitchDeg: 28 },
+        { name: 'planet-whole', lat: startLat, lon: startLon, height: topM, pitchDeg: 90 },
+        ...stripPresets(),
+        ...cloudPresets(),
+        ...seaPresets(),
+        ...deckPresets(),
+        walkPreset(),
+        ...splitCrestPresets(),
+      ],
+    applyView: (v) => {
+      scripted = true;
+      stopFlight(false);
+      applyView(v as ViewSpec);
+      panel.classList.toggle('hidden', !(v as ViewSpec).overlay);
+      return true;
+    },
+    viewFields: () => ({ height: aboveSurface(rig.position) }),
+    settled: () => world.settled && !world.busy,
+    hash: viewHash,
+    stats: () => ({ seed, streaming: world.stats(), provider: provider.name, frame: { cpuMs: meter.cpuMs, intervalMs: meter.intervalMs } }),
+    marks,
+    commands: {
+      settled: {
+        run: async (timeoutMs?: number): Promise<boolean> => {
+          const ok = await settle(timeoutMs);
+          hud.textContent = hudText();
+          panel.textContent = panelText();
+          return ok;
+        },
+        description: 'Renders until every wanted cell of the view is drawn, nothing is in flight and no program is compiling (the line and the panel then show its numbers); resolves true when settled, false after timeoutMs.',
+        args: 'timeoutMs = 120000',
       },
-      renderNow: () => engine.renderNow(),
-      invalidate: () => engine.invalidate(),
-      onFrame: (f) => void renderer.beforeFrame.push(f),
-    }),
-  );
+      // The frames of a measurement stay out of the flight's frame times: the page's own measurement.
+      measureFrame: { run: measureFrame, description: 'Milliseconds of one frame of the current view with the graphics work finished, averaged over the frames (kept out of the flight report). Blocks.', args: 'frames = 30' },
+      benchmark: { run: measureFrame, description: 'The same as measureFrame.', args: 'frames = 30' },
+      setWalk: {
+        run: (on: boolean, pitchDeg?: number, distance?: number): void => (setWalk(on, pitchDeg, distance), engine.renderNow()),
+        description: 'The walk mode (key G): on drops to the ground under the camera, pitchDeg and distance set the view; off back to the free camera.',
+        args: 'on, pitchDeg?, distance?',
+      },
+      walkFor: {
+        run: (seconds: number, forward = 1, right = 0, run = false, dt = 1 / 60): void => {
+          scripted = true;
+          if (!walk.active) setWalk(true);
+          walk.drive(seconds, forward, right, run, dt);
+          engine.renderNow();
+        },
+        description: "Walks for seconds in fixed frames of dt with the given controls (forward and right −1 to 1 in the view's frame), as the keys would, then draws. The clock does not walk the body while a script drives it.",
+        args: 'seconds, forward = 1, right = 0, run = false, dt = 1/60',
+      },
+      walkAct: {
+        run: (name: 'wave' | 'greet' | 'give' | 'read' | 'sit'): string => {
+          scripted = true;
+          if (!walk.active) setWalk(true);
+          const r = name === 'greet' ? walk.act('meet') : walk.act(name);
+          engine.renderNow();
+          return r;
+        },
+        description: "An act of the walker as its key would ask for it (starts walking if needed): 'wave' (T), 'greet' (E the first time), 'give' (E later), 'read' (J), 'sit' (X). Returns what came of it; walkFor plays it.",
+        args: 'name',
+      },
+      walkState: { run: () => walk.report(), description: "The walker and its view: feet, height above the drawn ground, recharts, the boom, the cost of the ground; acts: the acts' state." },
+      walkProfile: {
+        run: (name?: string): string => {
+          if (name !== undefined) walk.setProfile(moveProfile(name));
+          engine.renderNow();
+          return walk.profile.name;
+        },
+        description: "The walker's movement profile ('default', 'heavy', 'light'); with a name, switches to it first. Returns the name.",
+        args: 'name?',
+      },
+      solidsNear: {
+        run: (radius = 10) => ({
+          ...walk.solidsNear(radius, walk.active ? undefined : [rig.position[0], rig.position[1], rig.position[2]]),
+          indexed: solids.solidCount,
+          cells: solids.cellCount,
+          inChart: walk.feed?.count ?? 0,
+        }),
+        description: "The plants and rocks within radius metres of the walker's feet (of the camera when not walking), nearest first, with the index's totals and the solids in the walker's current chart.",
+        args: 'radius = 10',
+      },
+      overlay: { run: panelText, description: 'The text of the panel.' },
+      hud: { run: hudText, description: 'The text of the line at the top.' },
+      flightSeconds: { run: (): number => flightDuration({ ...DEFAULT_FLIGHT, highM: topM, climbS }), description: 'Seconds of the flight from start to landing.' },
+      startFlight: { run: (): void => void startFlight(), description: 'Starts the flight by the clock (key F).' },
+      stopFlight: { run: (): void => stopFlight(false), description: 'Stops the flight.' },
+      setFlight: {
+        run: (t: number): void => {
+          scripted = true;
+          // A flight in progress keeps its plan and its start (the clock stops); without one the flight starts where the
+          // camera stands.
+          const f = flight ?? startFlight(true);
+          f.held = true;
+          f.t = Math.max(0, t);
+          engine.renderNow();
+        },
+        description: 'Holds the flight at t seconds and draws (a flight in progress keeps its plan; without one it starts where the camera stands).',
+        args: 't',
+      },
+      flightReport: { run: (): FlightReport | null => (report ? { ...report } : null), description: 'The report of the last flight: frame times, the refresh interval, the frame at the landing; null before one.' },
+      setAirReference: { run: (on: boolean): void => (setAirReference(on), engine.renderNow()), description: 'The air in the reference quality (true) or from its tables (false); draws.', args: 'on' },
+      setClouds: { run: (on: boolean): void => ((showClouds = cloudsOn && on), engine.renderNow()), description: 'Shows (true) or hides (false) the clouds, as key C; nothing without them (clouds=0).', args: 'on' },
+      deck: { run: () => (deck ? { ...deck, shown: showDeck, lat: deckPlace!.latDeg, lon: deckPlace!.lonDeg } : null), description: 'The low deck of deck=1 and whether it is shown; null without it.' },
+      setDeck: { run: (on: boolean): void => ((showDeck = deck !== null && on), engine.renderNow()), description: 'Shows (true) or takes away (false) the deck, as key K; nothing without deck=1.', args: 'on' },
+      weather: { run: () => ({ frame: { ...env.weather }, here: weatherHere ? { ...weatherHere } : null }), description: "The frame's weather (faded with height) and the weather under the eye before the fades." },
+      movieLength: { run: (): number => moviePlayer.seconds, description: 'Seconds of one pass of the movie (movie.ts).' },
+      movieShots: { run: () => moviePlayer.plan.shots.map((s) => ({ key: s.key, seconds: s.seconds, lat: s.place[0], lon: s.place[1] })), description: 'The shots of the movie: key, seconds and place.' },
+      startMovie: { run: (t = 0): void => moviePlayer.start(t), description: 'Plays the movie by the clock from t seconds (key M).', args: 't = 0' },
+      stopMovie: { run: (): void => moviePlayer.stop(), description: 'Stops the movie.' },
+      movieFrame: {
+        run: async (t: number, warm = 32): Promise<{ shot: string; u: number; dark: number; settled: boolean }> => {
+          scripted = true;
+          const f = moviePlayer.hold(t);
+          const ok = await settle();
+          for (let i = 0; i < warm; i++) engine.renderNow();
+          return { shot: moviePlayer.plan.shots[f.shot]!.key, u: f.u, dark: f.dark, settled: ok };
+        },
+        description: 'The frame of the movie at t for a capture: camera, hour and animation time set and held, rendered until the streaming settled and warm more frames (the clouds average over frames). Resolves with the shot, the time into it, the share of black of the fades and whether it settled.',
+        args: 't, warm = 32',
+      },
+    },
+  });
 }
+void marksLoaded
+  .catch((e: unknown) => {
+    console.error(e);
+    return null;
+  })
+  .then(exposeScript);
 engine.start();

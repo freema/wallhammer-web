@@ -2,7 +2,7 @@
 //
 // `WalkBody`: one figure of the shared pathfinder kind posed in the walker's chart, where +y is up. Its gait
 // (`FigureGait` of examples/shared) is the engine's `MotionGraph` over the figure's own motions; `fitToGround` puts the
-// feet on the chart's collision world (`groundAt`: the drawn ground and the tops of rocks), lowers the pelvis by the
+// feet on the chart's collision world (`groundBelow`: the drawn ground and the tops of rocks), lowers the pelvis by the
 // deepest drop and tilts the soles with the slope. Then its gaze and arms (`FigureActs`: the engine's `ChainAim` and
 // `TwoBoneReach`) and its sockets. The solved bones are stood on the sphere with the chart's frame at the feet
 // (`frameAt`, relative to the render origin).
@@ -44,7 +44,7 @@ import { Pose, solvePose } from 'wallhammer-web/motion';
  * figure's gait, a walk of 1.0 m and a run of 2.3 m a pass, a run-up, braking and a running turn in an arc) at the
  * figures' height. `PlanetWalk.setProfile` retunes it.
  */
-export const WALK_SETUP: Partial<WalkerSetup> = { height: 1.75, ...MOVE_PROFILES.default.walker };
+export const WALK_SETUP: Partial<WalkerSetup> = { heightM: 1.75, ...MOVE_PROFILES.default.walker };
 /** Height of the figures, m. */
 const FIGURE_HEIGHT_M = 1.75;
 /** Height of the eyes over the feet, m. */
@@ -92,7 +92,7 @@ export class WalkBody {
   readonly ground = {
     heightAt: (x: number, z: number): number => {
       const w = this.walker!;
-      return w.world.groundAt(x, z, this.at[1]!, w.setup.maxStepUp);
+      return w.world.groundBelow(x, this.at[1]!, z, w.setup.maxStepUpM);
     },
   };
 
@@ -113,7 +113,7 @@ export class WalkBody {
 
   private makeGait(p: MoveProfile): FigureGait {
     const w = p.walker;
-    return new FigureGait(this.kind, { walkSpeed: w.walkSpeed, runSpeed: w.runSpeed, scale: this.scale, seed: this.seed, acts: true, strideScale: p.gait.strideScale, lean: p.gait.lean, lag: true });
+    return new FigureGait(this.kind, { walkSpeedMps: w.walkSpeedMps, runSpeedMps: w.runSpeedMps, scale: this.scale, seed: this.seed, acts: true, strideScale: p.gait.strideScale, lean: p.gait.lean, lag: true });
   }
 
   /** A new gait for another movement profile; it starts standing (the page retunes the walker). */
@@ -696,7 +696,7 @@ export class WalkScene {
     const hp = w.renderChartPosition(this.heroAt);
     const op = this.otherAt;
     w.toChart(this.otherFeet(), op, Infinity);
-    op[1] = w.world.groundAt(op[0]!, op[2]!, op[1]! + 0.5, w.setup.maxStepUp);
+    op[1] = w.world.groundBelow(op[0]!, op[1]! + 0.5, op[2]!, w.setup.maxStepUpM);
     // The second figure's heading: its own facing, or (meeting) toward the walker.
     const f = w.chart.vectorFromWorld(op[0]!, op[2]!, this.otherFacing[0], this.otherFacing[1], this.otherFacing[2], this.t3);
     this.otherYaw = Math.atan2(-f[0]!, -f[2]!);
@@ -750,7 +750,7 @@ export class WalkScene {
       if (b.acts.gaze!.weight <= 0) continue;
       const c = b.kind.gaze!;
       aimAngles(b.chartBones, b.root, c, b.acts.gaze!.target, this.a);
-      const over = Math.max(Math.abs(this.a.faceYaw) - c.maxYaw, this.a.facePitch - c.maxUp, -this.a.facePitch - c.maxDown);
+      const over = Math.max(Math.abs(this.a.faceYaw) - c.maxYawRad, this.a.facePitch - c.maxUpRad, -this.a.facePitch - c.maxDownRad);
       this.gazeOver = Math.max(this.gazeOver, over);
     }
     // The props.

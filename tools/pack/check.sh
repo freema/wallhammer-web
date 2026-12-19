@@ -5,8 +5,11 @@
 #   - finds the files a user needs (the README, the licence, the agent pages docs/agents.md and docs/cookbook.md that
 #     the Claude Code plugin points to),
 #   - runs the package's `bin` (`wallhammer-marks list`) on an empty folder,
-#   - type-checks a small program against the packed declarations (module resolution `nodenext`), the Node-only entry
-#     `wallhammer-web/marks-store` included (without Node's or Vite's types).
+#   - type-checks a small program against the packed declarations (module resolution `nodenext`), the Node-only entries
+#     `wallhammer-web/marks-store` and `wallhammer-web/vite` included (without Node's or Vite's types),
+#   - compares the entries with docs/entries.json of the tarball (every export listed, nothing else) and runs the
+#     build plugin of `wallhammer-web/vite` on its cases (worker-urls-cases.mjs: worker URLs in code, in strings and
+#     in comments, a name of its own, path separators).
 # Needs the network for the package's own dependency. Run in the dev container: pnpm check:pack
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -20,7 +23,7 @@ FILES=$(tar -tzf "$TARBALL" | wc -l | tr -d ' ')
 BYTES=$(wc -c < "$TARBALL" | tr -d ' ')
 echo "pack: $(basename "$TARBALL"), $FILES files, $BYTES bytes"
 if tar -tzf "$TARBALL" | grep -q '^package/src/'; then echo "pack: FAIL the tarball contains src/"; exit 1; fi
-for f in package/LICENSE package/README.md package/dist/index.js package/dist/index.d.ts package/dist/marks-store/cli.js package/docs/agents.md package/docs/cookbook.md; do
+for f in package/LICENSE package/README.md package/dist/index.js package/dist/index.d.ts package/dist/marks-store/cli.js package/dist/vite/index.js package/dist/vite/index.d.ts package/docs/agents.md package/docs/cookbook.md package/docs/entries.json; do
   tar -tzf "$TARBALL" | grep -qx "$f" || { echo "pack: FAIL the tarball lacks $f"; exit 1; }
 done
 
@@ -39,6 +42,7 @@ echo "$OUT" | grep -q '^No marks yet' || { echo "pack: FAIL wallhammer-marks lis
 [ "$(node_modules/.bin/wallhammer-marks list --json --dir "$WORK/marks")" = "[]" ] || { echo "pack: FAIL wallhammer-marks list --json on an empty folder"; exit 1; }
 echo "bin: wallhammer-marks list runs from dist on an empty folder"
 
+cp "$ROOT/tools/pack/worker-urls-cases.mjs" .
 cat > smoke.mjs <<'JS'
 import fs from 'node:fs';
 const pkg = JSON.parse(fs.readFileSync('node_modules/wallhammer-web/package.json', 'utf8'));
@@ -53,11 +57,23 @@ for (const key of Object.keys(pkg.exports)) {
 const { marksStore } = await import('wallhammer-web/marks-store');
 const plugin = marksStore({ dir: '.marks' });
 if (plugin.apply !== 'serve' || typeof plugin.configureServer !== 'function') throw new Error('marksStore is not a dev-server plugin');
+// The entries manifest lists exactly the exports, and the pure ones load without a DOM (they just did, in Node).
+const manifest = JSON.parse(fs.readFileSync('node_modules/wallhammer-web/docs/entries.json', 'utf8'));
+const listed = manifest.entries.map((e) => e.import).sort().join(' ');
+const exported = Object.keys(pkg.exports).map((k) => (k === '.' ? pkg.name : `${pkg.name}/${k.slice(2)}`)).sort().join(' ');
+if (listed !== exported) throw new Error(`docs/entries.json lists [${listed}], the package exports [${exported}]`);
+// The build plugin rewrites a worker URL whose file exists and leaves alone another, the same text in a string or a
+// comment, and a module under node_modules (tools/pack/worker-urls-cases.mjs).
+const { workerUrls, newFiles } = await import('wallhammer-web/vite');
+const { runWorkerUrlCases } = await import('./worker-urls-cases.mjs');
+const urlProblems = runWorkerUrlCases(workerUrls, process.cwd());
+if (urlProblems.length) throw new Error(`workerUrls: ${urlProblems.join('; ')}`);
+if (newFiles().apply !== 'serve') throw new Error('newFiles is not a dev-server plugin');
 const { HeightField } = await import('wallhammer-web/gen-core');
 const { CollisionWorld } = await import('wallhammer-web/world');
-const field = new HeightField(4, 3, 3, Float32Array.from({ length: 9 }, (_, i) => i));
+const field = new HeightField({ stepM: 4, cols: 3, rows: 3, heights: Float32Array.from({ length: 9 }, (_, i) => i) });
 const world = new CollisionWorld({ heightAt: (x, z) => field.heightAt(x, z) });
-if (typeof world.groundAt !== 'function') throw new Error('CollisionWorld has no groundAt');
+if (typeof world.groundBelow !== 'function') throw new Error('CollisionWorld has no groundBelow');
 console.log(`smoke: ${Object.keys(pkg.exports).length} entries imported in Node ${process.version}, ${names} exported names (package ${pkg.name}@${pkg.version})`);
 JS
 node smoke.mjs
@@ -70,15 +86,18 @@ import { Simulation } from 'wallhammer-web/sim';
 import * as engine from 'wallhammer-web';
 import { marksStore } from 'wallhammer-web/marks-store';
 import type { MarksStorePlugin } from 'wallhammer-web/marks-store';
+import { newFiles, workerUrls } from 'wallhammer-web/vite';
+import type { NewFilesPlugin, WorkerUrlsPlugin } from 'wallhammer-web/vite';
 import { installMarking } from 'wallhammer-web/platform';
 import type { Mark } from 'wallhammer-web/base';
 
-const field: HeightField = new HeightField(4, 3, 3, new Float32Array(9));
+const field: HeightField = new HeightField({ stepM: 4, cols: 3, rows: 3, heights: new Float32Array(9) });
 const world = new CollisionWorld({ heightAt: (x: number, z: number) => field.heightAt(x, z) });
 export type { MeshData };
 const plugin: MarksStorePlugin = marksStore({ dir: '.marks' });
 export type { Mark };
-export { world, Walker, Simulation, engine, plugin, installMarking };
+const vitePlugins: [WorkerUrlsPlugin, NewFilesPlugin] = [workerUrls(), newFiles({ enabled: true, watch: [] })];
+export { world, Walker, Simulation, engine, plugin, installMarking, vitePlugins };
 TS
 cat > tsconfig.json <<'JSON'
 { "compilerOptions": { "target": "ES2022", "module": "nodenext", "moduleResolution": "nodenext", "strict": true, "noEmit": true, "skipLibCheck": false, "lib": ["ES2022", "DOM", "DOM.Iterable"], "types": [] }, "files": ["types.ts"] }

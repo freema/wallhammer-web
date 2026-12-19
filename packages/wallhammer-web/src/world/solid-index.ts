@@ -15,6 +15,7 @@
 // of runtime does it for a `StreamedWorld`, for one level of its quadtree).
 
 import type { InstanceSolid } from '../base/data.ts';
+import type { Disposer } from '../base/dispose.ts';
 import { detSinCos } from '../base/trig.ts';
 import { squareToUp, upFrame } from '../base/up.ts';
 import type { CellContent, CellId, WorldPos, WorldShape } from '../gen-core/cell.ts';
@@ -206,7 +207,7 @@ export class SolidIndex {
    * Calls `listener` whenever a cell's solids enter or leave the index. Returns the function that stops it. A listener
    * added or stopped while the listeners are being told takes effect from the next notification.
    */
-  listen(listener: SolidCellListener): () => void {
+  listen(listener: SolidCellListener): Disposer {
     this.listeners = [...this.listeners, listener];
     return () => {
       const i = this.listeners.indexOf(listener);

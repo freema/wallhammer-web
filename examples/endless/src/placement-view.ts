@@ -12,7 +12,7 @@ export interface PlacementView {
   /** The registered mesh (one level of detail). */
   readonly mesh: MeshData;
   /** For `StreamedWorldOptions.archetypes`. */
-  readonly archetypes: Record<string, { material: string; lods: { mesh: MeshData; maxDistance: number }[] }>;
+  readonly archetypes: Record<string, { material: string; lods: { mesh: MeshData; maxDistanceM: number }[] }>;
   /** Counts the uploads of the registered mesh by `renderer`; called before the world uploads anything. */
   countUploads(renderer: Renderer): void;
   /** Counts the rows of the world's resident cells. */
@@ -41,7 +41,7 @@ export function placementView(): PlacementView {
   };
   return {
     mesh,
-    archetypes: { [PLACEMENT_ARCHETYPE]: { material: 'placement', lods: [{ mesh, maxDistance: PLACEMENT_MAX_DISTANCE_M }] } },
+    archetypes: { [PLACEMENT_ARCHETYPE]: { material: 'placement', lods: [{ mesh, maxDistanceM: PLACEMENT_MAX_DISTANCE_M }] } },
     countUploads(renderer) {
       const create = renderer.createMesh.bind(renderer);
       renderer.createMesh = (data, material, instances) => {

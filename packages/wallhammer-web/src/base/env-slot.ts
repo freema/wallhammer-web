@@ -44,7 +44,7 @@ export interface FrameEnvironment {
   /** Wind: unit direction it blows toward (x, z), speed in m/s, gusts. */
   windX: number;
   windZ: number;
-  windSpeedMs: number;
+  windSpeedMps: number;
   gustLengthM: number;
   gustSpeed: number;
   /** Clouds: pattern offset in metres, darkening, size and noise thresholds. */
@@ -111,5 +111,7 @@ export interface EnvSlot<P = unknown, V = unknown> {
   compute(env: FrameEnvironment, params: P): V;
   lanes(values: V): readonly number[];
   readonly glsl?: string;
+  /** The shader includes `glsl` calls into (for example `['noise']`), written before it where a source lacks them. */
+  readonly glslNeeds?: readonly string[];
   shadowKey?(values: V): string;
 }

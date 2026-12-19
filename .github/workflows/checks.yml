@@ -46,24 +46,6 @@ jobs:
       # The neon city's own headless check (determinism, seams, ground gaps, bounds, lanes); about 5 s.
       - run: pnpm --filter wallhammer-example-neon-city verify
 
-  # The shader check (README.md, section "Shader check"): every program the example pages make is compiled and linked
-  # in headless Chromium on the software renderer. It runs as on a developer's machine, through docker-compose.yml:
-  # `shaders` builds its image and the dev image, starts `dev` (which installs the dependencies and serves the
-  # examples) and waits until it is healthy. A job of its own, so the other checks do not wait for it; three to
-  # four minutes of pages after the images and the install. `--variants` adds the pages and hashes of
-  # tools/shot/shader-variants.mjs, whose programs the default pages do not make.
-  shaders:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-      # The containers run as uid 1000 and pnpm sets the mode of the package's bin file in the mounted tree, which only
-      # the file's owner may do; the runner checks the tree out under another uid.
-      - run: sudo chown -R 1000:1000 .
-      - run: docker compose run --rm shaders --variants
-      - if: failure()
-        run: docker compose logs --tail 200 dev
-      - if: always()
-        run: docker compose down
-      - if: always()
-        run: sudo chown -R "$(id -u):$(id -g)" .
+  # The shader check (README.md, section "Shader check") is not run here: it needs a browser per example page and
+  # takes many times longer on a runner's software renderer than on a developer's machine, where it is run before
+  # every release (`docker compose run --rm shaders --variants`).

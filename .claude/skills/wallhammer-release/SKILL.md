@@ -18,7 +18,7 @@ Publishing is npm trusted publishing (OIDC) from `.github/workflows/publish.yml`
    git pull --ff-only                                         # up to date with origin/main
    ```
 
-2. **All checks, locally**, `check:pack` and the shader check included (skill `wallhammer-verify`). No workflow checks a push to `main`, so this run is the only one before the release; `publish.yml` runs the checks again before it publishes. Report the result before going on.
+2. **All checks, locally**, `check:pack` and the shader check included (skill `wallhammer-verify`). No workflow checks a push to `main`, so this run is the only one before the release; `publish.yml` runs the checks again before it publishes, all but the shader check: that one runs only here. Report the result before going on.
 
 3. **Set the version** `X.Y.Z` (from `OLD`):
    - `"version"` in `packages/wallhammer-web/package.json` and in the root `package.json` (kept equal);

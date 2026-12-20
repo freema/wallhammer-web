@@ -29,13 +29,33 @@ export const SHADOW_AREAS_MAX = 4;
  */
 export const SHADOW_HORIZON_UNIT = TEXTURE_UNITS.shadowHorizon;
 
-/** Floats the shadow areas add to the end of the Frame block. */
-export function shadowAreaFloats(areas: number): number {
-  return areas * 24 + 20;
+/**
+ * Texture unit of the shadow map of the light direction before the last step, read while an area fades from it
+ * (`ShadowOptions.lightFadeS`; `TEXTURE_UNITS.shadowMapPrev` of base).
+ */
+export const SHADOW_PREV_UNIT = TEXTURE_UNITS.shadowMapPrev;
+
+/** Floats the shadow areas add to the end of the Frame block; `fade`: with the members of the light fade. */
+export function shadowAreaFloats(areas: number, fade = false): number {
+  return areas * 24 + 20 + (fade ? areas * 20 : 0);
 }
 
-/** Members the shadow areas add to the end of the Frame block, in upload order. */
-export function shadowAreaMembers(areas: number): string {
+/** Members the light fade adds after those of the shadow areas (`ShadowOptions.lightFadeS`). */
+function shadowFadeMembers(areas: number): string {
+  return /* glsl */ `  mat4 u_shadowPrevArea[${areas}];  // u_shadowArea of the light direction before the area's last step
+  vec4 u_shadowPrevPart[${areas}];  // u_shadowPart of that direction's map; u_shadowReach[i].w is its share in the blend (0: no fade)
+`;
+}
+
+/**
+ * Members the shadow areas add to the end of the Frame block, in upload order; `fade`: with those of the light fade,
+ * whose weight is `u_shadowReach[i].w`.
+ */
+export function shadowAreaMembers(areas: number, fade = false): string {
+  return shadowAreaMembersBase(areas) + (fade ? shadowFadeMembers(areas) : '');
+}
+
+function shadowAreaMembersBase(areas: number): string {
   return /* glsl */ `  mat4 u_shadowArea[${areas}];   // render space to an area: xy 0–1 across the area, z depth 0–1 from the light
   vec4 u_shadowPart[${areas}];   // xy where the area starts in the map (uv), z its share of the map edge, w filter radius (uv)
   vec4 u_shadowReach[${areas}];  // x reach from the focus (m), y 1 / width of the blend band (1/m), z metres per texel
@@ -47,10 +67,11 @@ export function shadowAreaMembers(areas: number): string {
 `;
 }
 
-/** Lookup functions of the shadow areas; follows the header (the Frame block) in every program of such a mode. */
-export const SHADOW_AREAS_GLSL = /* glsl */ `
+const AREAS_HEAD = /* glsl */ `
 uniform highp sampler2D u_shadowHorizonMap;
+`;
 
+const AREA_SOFT = /* glsl */ `
 // Share of the light that reaches a point according to area i of the map: 0 shadow, 1 lit.
 float whShadowArea(sampler2DShadow map, int i, vec3 worldPos, vec3 n, float normalOffsetTexels) {
   vec4 part = u_shadowPart[i];
@@ -75,7 +96,9 @@ float whShadowArea(sampler2DShadow map, int i, vec3 worldPos, vec3 n, float norm
   }
   return sum * (1.0 / 16.0);
 }
+`;
 
+const AREAS_FAR = /* glsl */ `
 // Beyond the reach of the map: what the material knows itself (baked, 1 = lit) times the scene's light horizon, a
 // coarse texture of the height below which a point is hidden from the light. Without that texture just baked.
 float whShadowFar(vec3 worldPos, float baked) {
@@ -92,7 +115,9 @@ float whShadowFar(vec3 worldPos, float baked) {
   float t = clamp((worldPos.y - top) * y.z + 1.0, 0.0, 1.0);
   return baked * t * t * (3.0 - 2.0 * t);
 }
+`;
 
+const AREA_SHARP = /* glsl */ `
 // whShadowArea with a hard edge: one depth comparison at the centre of the map texel under the point, no softening.
 float whShadowAreaSharp(sampler2DShadow map, int i, vec3 worldPos, vec3 n, float normalOffsetTexels) {
   vec4 part = u_shadowPart[i];
@@ -108,7 +133,9 @@ float whShadowAreaSharp(sampler2DShadow map, int i, vec3 worldPos, vec3 n, float
   uv = (floor(uv / u_view.w) + 0.5) * u_view.w;
   return texture(map, vec3(uv, s.z));
 }
+`;
 
+const AREAS_CHOICE = /* glsl */ `
 // Share of the light that reaches a point, 0–1. The finest area whose reach around the focus holds the point answers;
 // in the outer band of its reach it blends into the next area, the last one into the far term. The reach is measured
 // from the focus of the frame, not from where the area happens to lie, so nothing jumps when an area moves.
@@ -157,3 +184,78 @@ float whShadowSharp(sampler2DShadow map, vec3 worldPos, vec3 n, float normalOffs
   return whShadowFar(worldPos, baked);
 }
 `;
+
+/** Lookup functions of the shadow areas; follows the header (the Frame block) in every program of such a mode. */
+export const SHADOW_AREAS_GLSL = AREAS_HEAD + AREA_SOFT + AREAS_FAR + AREA_SHARP + AREAS_CHOICE;
+
+// --- Light fade -------------------------------------------------------------------------------------------------------
+// With `ShadowOptions.lightFadeS` an area that takes a new light direction keeps the map of the direction before in a
+// second depth texture and blends from it to the new one. The two area lookups below replace those above: outside a
+// fade (`u_shadowReach[i].w` is 0) they make the same one lookup, in a fade a second one in the map before, with that
+// map's own matrix and part. A point the map before does not hold (the area moved on since) takes the new map alone.
+
+const FADE_HEAD = /* glsl */ `
+uniform highp sampler2DShadow u_shadowPrevMap;
+
+// The 4 × 4 filtered lookup of an area at s (xy 0–1 across the area, z depth from the light) in its part of a map.
+float whShadowTaps(sampler2DShadow map, vec4 part, vec3 s) {
+  if (s.z >= 1.0) return 1.0;
+#if WH_SHADOW_AREAS == 1
+  vec2 uv = s.xy + part.xy;
+#else
+  float edge = (1.5 * part.w + u_view.w) / part.z;
+  vec2 uv = part.xy + clamp(s.xy, vec2(edge), vec2(1.0 - edge)) * part.z;
+#endif
+  float sum = 0.0;
+  for (int j = 0; j < 4; j++) {
+    for (int k = 0; k < 4; k++) {
+      vec2 o = (vec2(float(k), float(j)) - 1.5) * part.w;
+      sum += texture(map, vec3(uv + o, s.z));
+    }
+  }
+  return sum * (1.0 / 16.0);
+}
+
+// One comparison at the centre of the map texel under s.
+float whShadowTap(sampler2DShadow map, vec4 part, vec3 s) {
+  if (s.z >= 1.0) return 1.0;
+#if WH_SHADOW_AREAS == 1
+  vec2 uv = s.xy + part.xy;
+#else
+  float edge = u_view.w / part.z;
+  vec2 uv = part.xy + clamp(s.xy, vec2(edge), vec2(1.0 - edge)) * part.z;
+#endif
+  uv = (floor(uv / u_view.w) + 0.5) * u_view.w;
+  return texture(map, vec3(uv, s.z));
+}
+
+// Share of the light that reaches a point according to area i: its map, and in a fade the map of the light direction
+// before, by the weight of that one.
+float whShadowArea(sampler2DShadow map, int i, vec3 worldPos, vec3 n, float normalOffsetTexels) {
+  vec4 p = vec4(worldPos + n * (u_shadowReach[i].z * normalOffsetTexels), 1.0);
+  float lit = whShadowTaps(map, u_shadowPart[i], (u_shadowArea[i] * p).xyz);
+  float before = u_shadowReach[i].w;
+  if (before > 0.0) {
+    vec3 q = (u_shadowPrevArea[i] * p).xyz;
+    if (q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0) lit = mix(lit, whShadowTaps(u_shadowPrevMap, u_shadowPrevPart[i], q), before);
+  }
+  return lit;
+}
+`;
+
+const FADE_SHARP = /* glsl */ `
+// whShadowArea with a hard edge: one depth comparison per map, no softening.
+float whShadowAreaSharp(sampler2DShadow map, int i, vec3 worldPos, vec3 n, float normalOffsetTexels) {
+  vec4 p = vec4(worldPos + n * (u_shadowReach[i].z * normalOffsetTexels), 1.0);
+  float lit = whShadowTap(map, u_shadowPart[i], (u_shadowArea[i] * p).xyz);
+  float before = u_shadowReach[i].w;
+  if (before > 0.0) {
+    vec3 q = (u_shadowPrevArea[i] * p).xyz;
+    if (q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0) lit = mix(lit, whShadowTap(u_shadowPrevMap, u_shadowPrevPart[i], q), before);
+  }
+  return lit;
+}
+`;
+
+/** `SHADOW_AREAS_GLSL` with the light fade: the lookup functions of a renderer made with `ShadowOptions.lightFadeS`. */
+export const SHADOW_AREAS_FADE_GLSL = AREAS_HEAD + FADE_HEAD + AREAS_FAR + FADE_SHARP + AREAS_CHOICE;

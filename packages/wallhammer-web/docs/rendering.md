@@ -105,8 +105,9 @@ A unit holds a 2D, a 3D and a cube texture side by side. A program must not read
 | 13 | Nobody (`spare`): the engine's layers select it after their binds, because a texture made or uploaded lands on the selected unit. | Keep it empty. |
 | 14 | The atmosphere's tables (`atmosphereTables`). | Held for the colour pass, with `atmosphere`. |
 | 15 | The light horizon (`shadowHorizon`). | Held during the main passes in the area shadow modes (a placeholder without a horizon). |
+| 16 | The shadow map of the light direction before the last step (`shadowMapPrev`). | Held during the main passes by a renderer made with `shadows.lightFadeS` (outside a fade the shadow map itself). |
 
-- `HELD_TEXTURE_UNITS` lists 0, 12, 14 and 15. Holds are released at the start of every frame; a hold is `Device.holdTexture(unit, texture)`.
+- `HELD_TEXTURE_UNITS` lists 0, 12, 14, 15 and 16. Holds are released at the start of every frame; a hold is `Device.holdTexture(unit, texture)`.
 - `layerTextureUnit(i)` maps the whole numbers 0–10 to units 1–11 and throws for anything else. Keep a `MeshLayer`'s texture list within the same limit.
 - The renderer checks the held units after every layer's `prepare` and `draw`. Where a layer left another 2D texture on one, it binds the held texture back and warns once per layer name and unit (`renderer.heldClashes`). With `heldUnits: 'throw'` (option or property) it throws. Only binds made through the device are followed.
 - In `present` the copy to the canvas uses unit 0 for the picture and bloom unit 1 for its levels.
@@ -257,7 +258,7 @@ Members of `Frame`, in order:
 2. the `afterLight` slot members: `u_sunColor`, `u_ambient`, `u_skyFill`, `u_bounce`, `u_warmTint`;
 3. `u_view`, `u_camRight` (w: pixel growth), `u_camUp` (w: logarithmic depth scale, else 0), `u_camForward` (w: reference depth);
 4. the `afterView` slot members: `u_time`, `u_wind`, `u_gust`, `u_cloud`, `u_cloudEdge`, `u_weather`, `u_fogColor`, `u_snow`, `u_fogShape` and those of your slots ([lanes](environment.md#the-frame-block));
-5. in a shadow mode other than `'single'`: `u_shadowArea[n]`, `u_shadowPart[n]`, `u_shadowReach[n]`, `u_shadowFocus`, `u_shadowRight`, `u_shadowUp`, `u_shadowHorizon`, `u_shadowHorizonY`. The header defines `WH_SHADOW_AREAS` as their number. Materials read them through `sunVisibility`;
+5. in a shadow mode other than `'single'`: `u_shadowArea[n]`, `u_shadowPart[n]`, `u_shadowReach[n]`, `u_shadowFocus`, `u_shadowRight`, `u_shadowUp`, `u_shadowHorizon`, `u_shadowHorizonY`, and in a renderer made with `shadows.lightFadeS` `u_shadowPrevArea[n]`, `u_shadowPrevPart[n]` (the fade's weight is `u_shadowReach[i].w`). The header defines `WH_SHADOW_AREAS` as their number. Materials read them through `sunVisibility`;
 6. with `radialUp`: `u_upCenter`, the last member.
 
 `assembleFrameBlock(slots).glsl` is the generated text.
@@ -282,33 +283,89 @@ Options, `renderer: { shadows: { … } }` (`ShadowOptions`):
 
 | Field | Default | Unit | Meaning |
 | --- | --- | --- | --- |
+| `kind` | none | – | `'off'`, `'blob'`, `'static'` or `'full'` ([Shadow kinds](#shadow-kinds)). Fixed. Without it the other options alone decide, as before. |
 | `mode` | `'single'` | – | Layout of the map ([Shadow modes](#shadow-modes)). Fixed at construction. |
 | `mapSizePx` | 4096 | texels | Edge of the shadow map texture. Fixed. |
 | `softnessM` | 0.9 | m | Penumbra width, limited by the map's resolution. |
 | `distanceM` | Infinity | m | Perspective views: how far from the eye shadows reach. |
-| `reachM`, `cascades`, `firstReachM` | by mode | m, count, m | The area modes' reach and count. Fixed. |
+| `reachM`, `cascades`, `firstReachM` | by mode | m, count, m | The area modes' reach and count. `cascades` is fixed; `reachM` and `firstReachM` are fixed in `'snapped'` and may change in `'cascades'` (`setShadows`: an eye that climbs high over the ground needs areas that reach the ground). |
 | `reuse` | false | – | [Keep the map between frames](#kept-shadow-maps-reuse). Fixed. |
 | `penumbraTexels` | 4.5 | texels | Texels the penumbra covers at least. Sizes the map in `'single'` and `'snapped'`; no effect in `'cascades'`. |
 | `minMapPx` | 512 | texels | Smallest part of the map a fit uses, at most `mapSizePx`. `'single'` only. |
 | `polygonOffset` | [2, 4] | factor, units | Depth offset of the shadow pass. |
+| `lightStepDeg` | 0 | degrees | The map follows the light in steps of this size ([A light that moves](#a-light-that-moves)). 0 to 10; 0: every change. |
+| `lightStepTexels`, `lightStepHeightM` | 0 (kinds `'static'`, `'full'`: 0.35), 10 | texels, m | Area modes: each area follows the light by itself, in steps of this many of its texels. 0 to 8; 0: off. |
+| `lightFadeS` | 0 (kinds `'static'`, `'full'`: 0.25) | s | Area modes: an area that takes a new light direction blends from the map of the direction before over this time ([A light that moves](#a-light-that-moves)). 0 to 5; 0: off. Whether it is above 0 is fixed. |
 
-- `renderer.setShadows({ softnessM?, distanceM?, penumbraTexels?, minMapPx?, polygonOffset? })` changes the fields that are not fixed and draws the shadows again. `renderer.shadows` reads every setting in effect; hand it back to `setShadows` to restore a look.
-- A new value for a fixed field throws an `Error`. An invalid value throws a `RangeError`, in `setShadows` (before the fixed fields are compared) and in the constructor: a length that is not positive, a `mapSizePx` or `minMapPx` that is not a positive integer, a `polygonOffset` that is not two finite numbers, a `mode` that is not one of the three, a `reuse` that is not a boolean, a number written as a string. A `setShadows` that throws changes nothing.
+- `renderer.setShadows({ softnessM?, distanceM?, penumbraTexels?, minMapPx?, polygonOffset?, lightStepDeg?, lightStepTexels?, lightStepHeightM?, lightFadeS?, reachM?, firstReachM? })` (the two reaches in the mode `'cascades'` only; every area is then drawn again with texels of another size, so change them in held steps, not every frame) changes the fields that are not fixed and draws the shadows again. `renderer.shadows` reads every setting in effect; hand it back to `setShadows` to restore a look.
+- A new value for a fixed field throws an `Error`. An invalid value throws a `RangeError`, in `setShadows` (before the fixed fields are compared) and in the constructor: a length that is not positive, a `mapSizePx` or `minMapPx` that is not a positive integer, a `polygonOffset` that is not two finite numbers, a `mode` that is not one of the three, a `reuse` that is not a boolean, a `lightStepDeg` outside 0 to 10, a `lightFadeS` outside 0 to 5, a number written as a string. A `lightFadeS` above 0 for a renderer made without one throws an `Error`. A `setShadows` that throws changes nothing.
 - Change the fit in held steps, never every frame: each call redraws the whole map and moves its texels, so shadow edges swim.
 
-Counters in `FrameStats`: `shadowTriangles` and `shadowDrawCalls` (everything drawn into the map), `dynamicShadowTriangles` and `dynamicShadowDrawCalls` (the dynamic part), `shadowUpdates` (parts drawn), `shadowTexels` (texels of the fits, rectangles and areas drawn; a dynamic-only redraw reports one update and 0 texels), `shadowMapPx`.
+Counters in `FrameStats`: `shadowTriangles` and `shadowDrawCalls` (everything drawn into the map), `dynamicShadowTriangles` and `dynamicShadowDrawCalls` (the dynamic part, in a light fade drawn into both maps), `shadowUpdates` (parts drawn), `shadowTexels` (texels of the fits, rectangles and areas drawn; a dynamic-only redraw reports one update and 0 texels), `shadowFades` (areas in a light fade), `shadowMapPx`.
+
+### Shadow kinds
+
+`shadows.kind` picks one of four kinds of shadow, from none to the most complete. Each holds still on its own, so an application maps them to the machine's strength. `renderer.shadowKind` reads it (null without a kind).
+
+| Kind | What is drawn | Cost | Moving casters |
+| --- | --- | --- | --- |
+| `'off'` | No shadow map; every surface is lit. | None (a 16 px map is cleared once). | No shadow. |
+| `'blob'` | No shadow map. A `BlobShadowLayer` draws a soft dark disc on the ground under each caster it was given. | Two triangles per disc. | A disc. |
+| `'static'` | Areas round the view (`'cascades'`, default 2) with the static casters only, kept and following the light in small steps. | The static casters of an area when it steps. | A disc from a `BlobShadowLayer`; layers with `shadowCasters: 'dynamic'` are left out of the map. |
+| `'full'` | Areas round the eye (`'cascades'`, default 4): the static casters kept, the dynamic ones drawn over them. | As `'static'`, plus the dynamic casters per area in the frames they move. | Their true shadow. |
+
+- `'static'` and `'full'` take the mode `'cascades'` (or `'snapped'` when `mode` says so; `'single'` throws a `RangeError`), `lightStepTexels: 0.35` and `lightFadeS: 0.25` unless given: each area follows a moving light in small steps and blends from one step to the next ([A light that moves](#a-light-that-moves)). `'off'` and `'blob'` accept no mode but `'single'`.
+- The programs of `'off'` and `'blob'` still read the (empty) map: the lookup is not compiled out.
+
+`BlobShadowLayer` (`new BlobShadowLayer(renderer, { capacity?, show?, coverM? })`, `layer.set(blobs)`): each `BlobShadow` is `{ position, normal?, radiusM, strength?, heightM?, moving? }` in render space. The disc fades and widens with `heightM` and is gone at four radii. `show: 'auto'` (default) draws all discs in the kind `'blob'`, the `moving` ones in `'static'` and none otherwise; `'always'` and `'never'` override it.
+
+- **On a slope.** A disc lies across `normal`, the ground's normal at `position` (any length), and across the local up without one. On ground that is not level give the normal: a disc across the up floats on the downhill side and sinks into the uphill one by the radius times the sine of the slope. A disc is flat, so give it the place of the feet, not of the body, and on ground of large facets the normal of the facet under the feet. `blobShadowCorner(blob, up, corner)` is the vertex shader's twin on the CPU (where a corner of the disc's square lies); `BLOB_SHADOW_LIFT_M` (3 cm) is the lift off the ground.
+- **Under grass.** Blades that stand over the ground hide a disc that lies on it. With `coverM` the disc takes the depth of a point that much nearer the eye, so whatever stands up to about that high over it is darkened with it. Add the layer after the ground and what grows on it and before the casters themselves, which are then drawn over their discs and stay bright.
+- **Order.** After the ground, before anything that blends over it (water).
+
+```ts
+import { BlobShadowLayer } from 'wallhammer-web/render';
+import type { Renderer } from 'wallhammer-web/render';
+declare const renderer: Renderer;
+
+const blobs = new BlobShadowLayer(renderer);
+renderer.add(blobs);
+blobs.set([{ position: [4, 0, 2], radiusM: 0.6, moving: true }, { position: [10, 0, -3], radiusM: 2.5 }]);
+```
+
+### A light that moves
+
+A shadow map is drawn for one direction of the light. When `renderer.lightDirection` changes (compared in steps of 0.0001), the map is drawn again, every area and every static caster. A sun that runs through a day changes it in almost every frame.
+
+- **`lightStepDeg`.** With a step, the map is drawn for a held direction and follows the light only when the two are at least the step apart. Between two steps a still scene draws no shadow pass and its shadows do not change at all. The surfaces are still lit from `lightDirection` itself, so a shadow lags its light by less than one step, and at a step every shadow moves at once by up to `height of the caster × step in radians ÷ sin² of the light's elevation` (a 10 m tree under a sun 30° high and a step of 0.1°: 7 cm). Choose the step so that this jump stays under the penumbra (`softnessM`). In the mode `'single'` there is no blend between two steps; in the modes with areas `lightFadeS` blends them. A light that jumps farther than a step is followed in the same frame. `setShadows` starts a new step.
+- **`lightStepTexels`** (modes `'snapped'` and `'cascades'`; replaces `lightStepDeg` there). Each area holds its own direction and follows the light when the tip of a shadow cast from `lightStepHeightM` over the ground would have moved by this many of the area's texels (the tip moves by the height times the turn over the squared sine of the light's height; with `radialUp` the up at the eye counts). A fine near area therefore follows often, and it is small; a coarse far area follows seldom. With 0.35 a step is a fraction of the areas' filter, so a shadow glides with its light. The areas no longer step in the same frame. Under a low light the steps get short: at 16° a near area with 13 cm texels follows a sun of 0.125°/s six times a second. Which area answers for a point is decided on the first area's plane; the planes differ by less than a step.
+- **`lightFadeS`** (modes `'snapped'` and `'cascades'`). Without it an area that takes a new direction shows all of the change in one frame: every shadow edge in it hops by up to its step, and thin casters far away (a trunk narrower than a far area's texel) land on other texels. With it the area first copies its part of the map into a second map (the map before) and then blends from that one to the newly drawn one, the weight of the map before falling from 1 to 0 in even steps over `lightFadeS` seconds.
+  - **A step during a fade waits.** An area in a fade does not follow the light. When the fade ends, the area takes the light's direction of that frame in one step and starts the next fade from what it shows. Under a light that moves all the time a fine area therefore goes from one fade into the next: its shadows move evenly, up to two fades behind the light, and the area is drawn once per fade. Nothing is started anew and nothing is skipped.
+  - **Each area by itself.** The fade of one area neither draws nor fades another.
+  - **Moving casters.** With layers of dynamic casters, the static casters of the map before are kept too, and in every frame of a fade in which the dynamic casters changed they are drawn over both maps, each with that map's own light. A moving caster so has one shadow in both and leaves no trace of where it was.
+  - **What it costs.** Memory: one more depth texture of the map's size (`mapSizePx`², 4 bytes a texel: 64 MB at 4096, 4 MB at 1024), two with dynamic layers; they are made at the first fade. At a step: one copy of the area's part of the map (two with dynamic layers), besides the area's own draw. In a frame of a fade: for the points of an area in a fade a second lookup of the same filter with its own matrix; with dynamic layers that changed, one more copy of the area's part and the dynamic casters drawn once more per area in a fade. Outside a fade the programs make the one lookup of a renderer without it and test one number of the Frame block per area (`u_shadowReach[i].w`). Under a light that moves all the time the finest area is in a fade most of the time, the coarse ones seldom.
+  - **Fixed when the renderer is made.** Only a renderer made with `lightFadeS` above 0 has the second lookup in its programs, its members in the Frame block and unit 16 held. `setShadows` changes the length or sets it to 0 (a fade that runs ends at once); a renderer made without it refuses a value above 0.
+  - **The clock.** The renderer measures the time between its frames itself. A run that must repeat frame for frame sets `renderer.fadeTimeS` (seconds) before every frame; a clock that goes back passes no time. `renderer.shadowFade` reads the weights per area, `renderer.shadowFading` whether a fade runs; an `Engine` keeps drawing frames while one does.
+  - **What ends a fade at once.** `setShadows`, a restored graphics context and the first dynamic layer coming or the last one going (the map before was made with other casters). A redraw of the map for another reason (`invalidateShadows`, a changed depth range) leaves a fade running: the map before keeps its own matrix.
+  - **Limits.** A point that the area did not cover before the step (the eye moved more than a quarter of a block during the fade) takes the new map alone. A light that jumps far (a set time of day) is blended as well: its shadows dissolve over one fade instead of moving. The mode `'single'` has no fade.
+- **What still moves.** A fade spreads a step over its frames; it does not remove the difference between two maps. A step much wider than the areas' filter (a fast light, or a light low over the horizon, where a step of the light moves a shadow far) shows as two faint edges that cross over, not as one edge that glides.
+- **The texel grid turns about the view.** The map's texels lie on a grid on the light's plane. When the light turns, the grid turns about the focus of the view (the eye, or the middle of an orthographic view's footprint), so a shadow edge near the camera moves by the turn times its distance from the focus: millimetres for one change of the direction. The world origin may be anywhere, also a planet's centre 100 km below the scene. With a fixed light the grid is counted from the world origin, as before.
+- **The fitted map keeps its size.** In `'single'` with a perspective view, the fitted square keeps its size while the view needs no more than it and at least 70 % of it, so a camera that turns does not change the size of the texels in every frame. A view that needs more takes 10 % spare. `setShadows` fits anew.
+- In `'cascades'` the areas depend on the eye's place alone: a camera that turns in place draws nothing.
+
+`tools/render/shadow-steady-cases.ts` (`pnpm check:render shadow-steady`) checks each of these without a GPU (the fade: `shadow-steady-light-fade`). The page `examples/minimal-3d/shadow-steady.html` shows them and `node tools/shot/shadow-flicker.mjs` measures the flicker in its picture.
 
 ### Moving casters
 
 A layer whose casters move has `shadowCasters: 'dynamic'` and `shadowDirty()`, which the renderer asks once per frame: true when what the layer casts changed since it was last drawn into the map. Set `shadowCasters` before the layer is added. If it changes later, call `invalidateShadows()`.
 
-In the mode `'single'`, with at least one dynamic layer:
+In every mode, with at least one dynamic layer:
 
-- A second depth target of the same size keeps the static casters only. It is drawn on a full refit, and with `reuse` also in the parts a named change covers. The first dynamic layer coming and the last one going cause a refit.
+- A second depth target of the same size keeps the static casters only. It is drawn on a full refit, with `reuse` also in the parts a named change covers, and in the modes `'snapped'` and `'cascades'` wherever an area draws its blocks. The first dynamic layer coming and the last one going draw everything again.
 - In a frame where it was drawn, or where a dynamic layer's `shadowDirty()` or `cullStale()` is true, its depth is copied into the sampled map (`Device.copyDepth`) and the dynamic layers are drawn over it. Each dynamic layer's `cull` runs with the light's volume, then the view's; static layers are not culled again.
 - A frame where nothing moved draws no shadow pass.
 
-The modes `'snapped'` and `'cascades'` keep no static map: a dynamic layer's `shadowDirty()` redraws all areas, at the cost of the whole scene in that frame.
+In the modes `'snapped'` and `'cascades'` the dynamic layers are drawn over every area in such a frame (each layer's `cull` runs once per area with that area's volume), so a figure that walks costs its own triangles in each area, not the scene's. Up to 0.12.0 these modes kept no static map and a dirty dynamic layer redrew all areas with every caster.
 
 ### Kept shadow maps (`reuse`)
 
@@ -688,7 +745,8 @@ An `InstanceSet` is one mesh in its own coordinates and `capacity` records of `I
 
 - `InstanceSetLayer` uploads dirty sets at the start of the next frame (an `onBeforeFrame` hook; `dispose()` removes it) and draws each visible set with one instanced draw, in the shadow pass too when it casts.
 - The material's vertex shader adds `INSTANCE_SET_GLSL`: the attributes `i_m0`, `i_m1`, `i_m2`, `i_extra` and `instanceLinear()`, `instancePoint(p)`, `instanceNormal(n)`. `instanceSetAttribs(first)` gives their locations after the mesh's own. `litMaterial({ instanced: true })` does all of it.
-- **Shadows.** The layer is a dynamic caster. `shadowDirty()` is true when a casting set was uploaded, added, removed, shown or hidden. In `'single'` the renderer then draws the dynamic layers over the kept static map; the area modes redraw their areas. A layer without a shadow pass or without casting sets never reports dirty, but adding the first dynamic layer or removing the last still refits the map once.
+- **Shadows.** The layer is a dynamic caster. `shadowDirty()` is true when a casting set was uploaded, added, removed, shown or hidden. The renderer then draws the dynamic layers over the kept static map, in every shadow mode. A layer without a shadow pass or without casting sets never reports dirty, but adding the first dynamic layer or removing the last still refits the map once.
+- **Sets that stand.** `new InstanceSetLayer(renderer, { material, shadowCasters: 'static' })` is a layer of static casters (a quay, a cairn, a jetty): its sets are part of the kept map, also in the shadow kind `'static'`, which leaves a dynamic layer out. It never reports dirty, so an upload after a moved render origin draws no shadow. Adding or removing a casting set draws the shadows again; when a casting set is moved, shown, hidden, emptied or filled, call `renderer.invalidateShadows()`. Keep what moves in a dynamic layer of its own.
 - **Sharing.** One set may be added to several layers of one renderer (a fill and an outline with `cull: 'front'`). They share the GPU instance buffer: the first layer to upload clears `dirty`. The buffer is deleted when the last layer removes the set.
 - The layer does not cull. `FrameStats.instancesVisible` sums the records of visible sets at the last view cull, once per layer.
 

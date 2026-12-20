@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.12.1
+
+### Added
+
+- `ShadowOptions.lightStepDeg` (default 0, also in `setShadows` and `Renderer.shadows`): the shadow map is drawn for a held light direction that follows `Renderer.lightDirection` in steps of this many degrees. Under a light that moves all the time (a sun over a day) a still scene then draws its shadow map once per step, not once per frame, and its shadows do not change between steps. Surfaces are lit from the light's own direction. No blend between steps in the mode `'single'`.
+- The modes `'snapped'` and `'cascades'` keep a map of the static casters when a layer has `shadowCasters: 'dynamic'`, as `'single'` does: a frame whose dynamic casters changed copies it and draws the dynamic layers over every area. Before, such a frame drew every caster of the scene into every area.
+- `ShadowOptions.kind` (`ShadowKind`: `'off'`, `'blob'`, `'static'`, `'full'`) and `Renderer.shadowKind`: four kinds of shadow for machines of different strength. `'off'` and `'blob'` draw no shadow map; `'static'` keeps a map of the static casters only; `'full'` is `'cascades'` with the static casters kept and the dynamic ones drawn over them. Without `kind` nothing changes.
+- `BlobShadowLayer` (render; `BlobShadow`, `BlobShadowOptions`, `BLOB_SHADOW_MATERIAL`, `blobShadowsShown`, `packBlobShadows`): soft dark discs on the ground under casters. By default it draws all its discs in the kind `'blob'`, the moving ones in `'static'` and none otherwise.
+- `BlobShadow.normal` (the ground's normal: a disc lies on a slope instead of floating and sinking), `BlobShadowOptions.coverM` (grass and low things over a disc are darkened with it instead of hiding it), `blobShadowCorner` (the vertex shader's twin on the CPU), `BLOB_SHADOW_FLOATS`, `BLOB_SHADOW_LIFT_M`.
+- `InstanceSetLayerOptions.shadowCasters: 'static'`: an instance set layer of casters that stand, part of the kept shadow map (also in the kind `'static'`); it never reports dirty, the application calls `invalidateShadows` when one of them changes.
+- `Renderer.setShadows` takes `reachM` and `firstReachM` in the mode `'cascades'` (`ShadowSettings`): the areas' reaches can follow the eye's height in held steps.
+- `ShadowOptions.lightStepTexels` and `lightStepHeightM` (modes `'snapped'` and `'cascades'`, also in `setShadows`; default 0, kinds `'static'` and `'full'` 0.35): each area follows the light by itself in steps of a fraction of its own texels, so a shadow glides with a moving light, a fine near area is drawn often and a coarse far one seldom.
+- `ShadowOptions.lightFadeS` (modes `'snapped'` and `'cascades'`, default 0, kinds `'static'` and `'full'` 0.25; its length also in `setShadows`), `Renderer.fadeTimeS`, `shadowFade`, `shadowFading`, `FrameStats.shadowFades`, `SHADOW_PREV_UNIT`, `TEXTURE_UNITS.shadowMapPrev` (unit 16, now in `HELD_TEXTURE_UNITS`), `Device.copyDepthRect`: an area that takes a new light direction keeps the map of the direction before in a second depth texture and blends from it to the new one, so its shadows do not hop at a step. Dynamic casters are drawn into both maps. A step that falls due during a fade waits for its end. Outside a fade the programs make one lookup, as before; a renderer made without it is unchanged (its programs, its Frame block, its held units). An `Engine` keeps drawing frames while a fade runs.
+- `examples/minimal-3d/shadow-steady.html`, `tools/shot/shadow-flicker.mjs` and the cases `shadow-steady-*` of `check:render`: a small scene 100 km from the world origin under a moving sun with every kind of shadow, the measurement of the flicker and of the jumps in its picture, and the checks of the fit without a GPU.
+
+### Changed
+
+- When the light direction changes, the shadow map's texel grid turns about the focus of the view (the eye, or the middle of an orthographic footprint), not about the world origin. In a scene far from the origin (a planet whose centre is the origin) one change of the direction moved every shadow edge to another place between texels and thin casters dropped out of the map for a frame; now an edge near the camera moves by millimetres. A renderer whose light never changes draws exactly what it drew before.
+- Mode `'single'`, perspective views: the fitted map keeps its size while the view needs between 70 % and 100 % of it, so a camera that turns no longer changes the size of the shadow texels from frame to frame. A view that needs more takes 10 % spare; `setShadows` fits anew. The map may therefore cover up to 43 % more ground per side than the tightest fit.
+
 ## 0.12.0
 
 ### Added

@@ -14,6 +14,8 @@
 // The page's parameters (page-params-cases.ts: odd addresses read as by hand, values and their types).
 // The picture and shader tools' decisions that need no browser (shot-plan-cases.ts: the order of a view and the
 // clocks, views a page lacks, the pages of a shader run against shader-counts.json).
+// Shadows that hold still (shadow-steady-cases.ts: the texel grid under a turning light, the light's steps, a turning
+// camera, moving casters over a kept map in the modes with areas).
 // A filter that selects no case is a failure, not a pass.
 
 import type { Result } from './result.ts';
@@ -30,8 +32,9 @@ import { SCRIPT_CASES } from './script-cases.ts';
 import { HELPER_CASES } from './helper-cases.ts';
 import { PAGE_PARAMS_CASES } from './page-params-cases.ts';
 import { SHOT_PLAN_CASES } from './shot-plan-cases.ts';
+import { SHADOW_STEADY_CASES } from './shadow-steady-cases.ts';
 
-const CASES: [string, () => Result | Promise<Result>][] = [...CLOUD_GRID_CASES, ...UNIT_CASES, ...NOISE_CASES, ...LIGHT_CASES, ...CLOUD_REGION_CASES, ...GPU_CASES, ...SHADER_CHECK_CASES, ...SCRIPT_CASES, ...HELPER_CASES, ...PAGE_PARAMS_CASES, ...SHOT_PLAN_CASES, ['mesh-lod-group', meshLodGroup]];
+const CASES: [string, () => Result | Promise<Result>][] = [...CLOUD_GRID_CASES, ...UNIT_CASES, ...NOISE_CASES, ...LIGHT_CASES, ...CLOUD_REGION_CASES, ...GPU_CASES, ...SHADER_CHECK_CASES, ...SCRIPT_CASES, ...HELPER_CASES, ...PAGE_PARAMS_CASES, ...SHOT_PLAN_CASES, ...SHADOW_STEADY_CASES, ['mesh-lod-group', meshLodGroup]];
 
 const filter = process.argv[2] ?? '';
 const chosen = CASES.filter(([n]) => n.includes(filter));

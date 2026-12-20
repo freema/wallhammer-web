@@ -3,7 +3,7 @@
 // from outside, drawn in registration order in every pass. The shadow map is refitted only when the view, the light
 // direction or `shadowKeyExtra` changes, so a static frame is a single pass. Layers whose casters move
 // (`shadowCasters: 'dynamic'`) are drawn over a kept copy of the static casters' depth in the frames where they
-// changed (`shadowDirty`), so a moving part costs its own triangles, not the whole scene's (mode `'single'`).
+// changed (`shadowDirty`), so a moving part costs its own triangles, not the whole scene's (in every shadow mode).
 //
 // Depth. The shadow pass always draws standard depth into its depth target. The main passes (`color`, `data`,
 // `overlay`) follow the renderer's depth mode (`RendererOptions.depth`, default `'standard'`): the device owns the
@@ -16,6 +16,11 @@
 // grid, following a focus in whole blocks and redrawn only where they newly cover something, or as a whole when the
 // light or the scene changes. Beyond their reach the lookup falls back to a term baked by the material or to the
 // scene's light horizon texture (`shadowHorizon`). The lookup lives in the program header (shadow-glsl.ts).
+//
+// Light fade (`ShadowOptions.lightFadeS`, the modes with areas). An area that takes a new light direction copies its
+// part of the map into a second map first and blends from that one to the new one over the fade's time, so its
+// shadows do not hop at a step. The second map is read only by the areas in a fade (`u_shadowReach[i].w`); the
+// dynamic casters are drawn into both. A step that falls due during a fade waits for its end.
 
 import type { Disposer } from '../base/dispose.ts';
 import { cross, dot, normalize, orthoMatrix } from '../base/math.ts';
@@ -30,7 +35,7 @@ import { LOCAL_UP_DEFINE, LOCAL_UP_FLOATS, LOCAL_UP_GLSL, LOCAL_UP_MEMBER, LOG_D
 import type { RadialUp } from '../base/up.ts';
 import { LAYER_TEXTURE_UNITS, TEXTURE_UNITS, heldTextureUnitName } from '../base/texture-units.ts';
 import type { FrameSlotSizes, FrameSlotsGlsl } from './glsl.ts';
-import { DEPTH_FS, DEPTH_VS, SHADOW_AREAS_GLSL, SHADOW_AREAS_MAX, SHADOW_HORIZON_UNIT, shadowAreaFloats, shadowAreaMembers } from './shadow-glsl.ts';
+import { DEPTH_FS, DEPTH_VS, SHADOW_AREAS_FADE_GLSL, SHADOW_AREAS_GLSL, SHADOW_AREAS_MAX, SHADOW_HORIZON_UNIT, SHADOW_PREV_UNIT, shadowAreaFloats, shadowAreaMembers } from './shadow-glsl.ts';
 import { AREA_BLOCKS, AREA_REACH_BLOCKS, areaBlockRects, followFocus, ladderStep, lightFrame, newShadowArea } from './shadow-areas.ts';
 import { KEPT_COARSER_STEPS, KEPT_DEPTH_STEP_M, KEPT_TILES, KEPT_WHOLE_SHARE, keptSize, keptStep, markBox, markRect, marked, maskRects } from './shadow-reuse.ts';
 import type { AreaRect, ShadowArea } from './shadow-areas.ts';
@@ -60,10 +65,10 @@ export interface Layer {
   name?: string;
   /**
    * `'dynamic'`: this layer's shadow casters move; they are redrawn over the kept static shadow map. Default
-   * `'static'`. With at least one dynamic layer the shadow mode `'single'` keeps a second depth map with the static
+   * `'static'`. With at least one dynamic layer the renderer keeps a second depth map with the static
    * casters only and, in a frame where a dynamic layer reports `shadowDirty`, copies it into the map that is sampled
    * and draws only the dynamic layers over it. Around that draw a dynamic layer's `cull` is called with the light's
-   * volume and then with the view's, as at a refit. The other shadow modes redraw the whole map instead.
+   * volume (in the modes with areas once per area) and then with the view's, as at a refit.
    */
   shadowCasters?: 'static' | 'dynamic';
   /**
@@ -128,8 +133,29 @@ export interface RenderProbe {
  */
 export type ShadowMode = 'single' | 'snapped' | 'cascades';
 
-/** The shadow map's settings (`RendererOptions.shadows`). `softnessM`, `distanceM`, `penumbraTexels`, `minMapPx` and `polygonOffset` can change while running (`Renderer.setShadows`); the rest is fixed when the renderer is made. */
+/**
+ * What kind of shadows a renderer draws, from none to the most complete; each holds still on its own, so an
+ * application picks one by the machine (`ShadowOptions.kind`).
+ *  - `'off'`: no shadow map is drawn; every surface is lit.
+ *  - `'blob'`: no shadow map either; the casters that ask for one get a soft dark disc on the ground
+ *    (`BlobShadowLayer`). Nothing in it can flicker and it costs next to nothing.
+ *  - `'static'`: a kept map of the static casters round the view (areas on the world's texel grid, default two),
+ *    which follows the light in steps smaller than its filter (`lightStepTexels`); layers with
+ *    `shadowCasters: 'dynamic'` are not drawn into it (they get discs from a `BlobShadowLayer`).
+ *  - `'full'`: areas round the eye (`'cascades'`, default four) with the static casters kept and the dynamic ones
+ *    drawn over them, each area following the light in steps smaller than its filter.
+ */
+export type ShadowKind = 'off' | 'blob' | 'static' | 'full';
+
+/** The shadow map's settings (`RendererOptions.shadows`). `softnessM`, `distanceM`, `penumbraTexels`, `minMapPx`, `polygonOffset`, `lightStepDeg`, `lightStepTexels`, `lightStepHeightM`, the length of `lightFadeS` and, in the mode `'cascades'`, `reachM` and `firstReachM` can change while running (`Renderer.setShadows`); the rest is fixed when the renderer is made. */
 export interface ShadowOptions {
+  /**
+   * The kind of shadows (`ShadowKind`). Without it the renderer does what `mode` and the other options say, as
+   * before. With it: `'off'` and `'blob'` draw no map (`mode` must be left out or `'single'`); `'static'` and
+   * `'full'` use the mode `'cascades'` (or `'snapped'` when `mode` says so; `'single'` throws) and
+   * `lightStepTexels` 0.35 and `lightFadeS` 0.25 unless given. Fixed when the renderer is made.
+   */
+  kind?: ShadowKind;
   /** Layout of the map. Default `'single'`. */
   mode?: ShadowMode;
   /** Penumbra width in metres. Limited by the shadow map resolution. Default 0.9. */
@@ -176,13 +202,47 @@ export interface ShadowOptions {
   minMapPx?: number;
   /** Depth offset of the shadow pass, `[factor, units]` scaled by the surface slope, so a surface does not shadow itself. Default `[2, 4]`. */
   polygonOffset?: readonly [number, number];
+  /**
+   * The shadow map is drawn for a light direction that is held and follows `Renderer.lightDirection` in steps of
+   * this many degrees: while the light is within a step of the held direction no map is drawn anew for it, and a
+   * still scene's shadows do not change at all. For a light that moves all the time (a sun over a day). The surfaces
+   * are still lit from the light's own direction, so a shadow lags its light by less than a step. A light that jumps
+   * farther than a step is followed in the same frame. Default 0: every change of the direction (in steps of 1e-4)
+   * draws the map again. 0 to 10.
+   */
+  lightStepDeg?: number;
+  /**
+   * Modes `'snapped'` and `'cascades'`: each area follows the light by itself, when a shadow in it would have moved
+   * by this many of the area's texels: the shadow of a caster `lightStepHeightM` high (its tip moves by the height
+   * times the turn over the squared sine of the light's height over the ground). With 0.25 to 0.5 a step stays
+   * under the areas' filter, so a shadow glides with its light and never jumps, while a fine near area is drawn often
+   * (it is small) and a coarse far one seldom. Replaces `lightStepDeg` in these modes. Default 0: off
+   * (`kind` `'static'` and `'full'`: 0.35). 0 to 8.
+   */
+  lightStepTexels?: number;
+  /** The caster height `lightStepTexels` counts with, metres. Default 10. */
+  lightStepHeightM?: number;
+  /**
+   * Modes `'snapped'` and `'cascades'`: an area that takes a new light direction (`lightStepTexels`, `lightStepDeg`,
+   * or every change of the light without them) blends its shadows from the map of the direction before to the new
+   * one over this many seconds, instead of changing them in one frame. The map before is kept in a second depth
+   * texture of the same size (a third with layers of dynamic casters, which are drawn into both maps so that their
+   * shadows do not leave a trace), and a point of an area in a fade costs a second lookup; outside a fade the lookup
+   * is the one of a renderer without it. An area in a fade does not follow the light: a step that falls due waits for
+   * the end of the fade and then takes the light's direction of that frame, so under a light that moves all the time
+   * a fine area goes from one fade into the next and its shadows glide. Whether it is above 0 is fixed when the
+   * renderer is made (only then do the programs carry the second lookup); `setShadows` changes its length or sets
+   * it to 0. The clock is `Renderer.fadeTimeS`. No effect in the mode `'single'`. Default 0: off (`kind` `'static'`
+   * and `'full'`: 0.25). 0 to 5.
+   */
+  lightFadeS?: number;
 }
 
 /** The part of `ShadowOptions` that `Renderer.setShadows` changes while running. */
-export type ShadowSettings = Pick<ShadowOptions, 'softnessM' | 'distanceM' | 'penumbraTexels' | 'minMapPx' | 'polygonOffset'>;
+export type ShadowSettings = Pick<ShadowOptions, 'softnessM' | 'distanceM' | 'penumbraTexels' | 'minMapPx' | 'polygonOffset' | 'lightStepDeg' | 'lightStepTexels' | 'lightStepHeightM' | 'lightFadeS' | 'reachM' | 'firstReachM'>;
 
 /** `Renderer.shadows`: every shadow setting in effect. */
-export type ShadowState = Readonly<Required<Omit<ShadowOptions, 'reachM' | 'cascades' | 'firstReachM'>>> & { readonly reachM?: number; readonly cascades?: number; readonly firstReachM?: number };
+export type ShadowState = Readonly<Required<Omit<ShadowOptions, 'reachM' | 'cascades' | 'firstReachM' | 'kind'>>> & { readonly reachM?: number; readonly cascades?: number; readonly firstReachM?: number; readonly kind?: ShadowKind };
 
 
 /**
@@ -304,6 +364,8 @@ export interface FrameStats {
   shadowUpdates: number;
   /** Texels of the shadow map drawn in this frame with static casters (a whole map, areas, strips or kept parts). */
   shadowTexels: number;
+  /** Shadow areas that blend from the map of the light direction before in this frame (`ShadowOptions.lightFadeS`). */
+  shadowFades: number;
 }
 
 /** A compiled material: a program per pass, its attribute locations and draw state. */
@@ -337,16 +399,101 @@ export class Material {
 
 /** Step by which the shadow map viewport size changes. Keeps the texel size constant when panning. */
 const SHADOW_SIZE_STEP_M = 16;
+/**
+ * Mode `'single'`, perspective views: the map's size is kept while the view needs no more than it and at least this
+ * share of it, so a camera that turns (its footprint on the light's plane grows and shrinks by about a third) does
+ * not change the size of the texels in every frame. A size that must grow takes `SHADOW_SIZE_SPARE` more than needed.
+ */
+const SHADOW_SIZE_KEEP = 0.7;
+const SHADOW_SIZE_SPARE = 0.1;
 /** Default depth offset of the shadow pass (`ShadowOptions.polygonOffset`). */
 const SHADOW_OFFSET: readonly [number, number] = Object.freeze([2.0, 4.0] as const);
 /** `ShadowOptions` that `Renderer.setShadows` refuses: fixed when the renderer is made. */
-const SHADOW_BUILD_KEYS: readonly (keyof ShadowOptions)[] = ['mode', 'mapSizePx', 'reachM', 'cascades', 'firstReachM', 'reuse'];
+const SHADOW_BUILD_KEYS: readonly (keyof ShadowOptions)[] = ['kind', 'mode', 'mapSizePx', 'reachM', 'cascades', 'firstReachM', 'reuse'];
 
 /** Shadow areas: share of an area's reach over which it blends into the next area, and the last one into the far term. */
 const AREA_BLEND = 0.15;
 const AREA_BLEND_LAST = 0.25;
 /** Shadow areas: the depth range along the light follows the scene extent in steps of this many metres. */
 const AREA_DEPTH_STEP_M = 16;
+
+/** The texel grid's shift on the light's plane (`Renderer.gridShift`). */
+interface GridShift {
+  set: boolean;
+  right: [number, number, number];
+  up: [number, number, number];
+  x: number;
+  y: number;
+}
+
+const newGridShift = (): GridShift => ({ set: false, right: [0, 0, 0], up: [0, 0, 0], x: 0, y: 0 });
+
+/**
+ * The light one shadow area is drawn for. Each area holds its own direction and follows the renderer's light by
+ * itself (`ShadowOptions.lightStepTexels`, `lightStepDeg`), so the areas need not be drawn anew in the same frame.
+ */
+interface AreaLight {
+  /** False until the area has taken a direction (and after `setShadows`). */
+  held: boolean;
+  dir: [number, number, number];
+  lightKey: string;
+  frame: OrthoFrame;
+  grid: GridShift;
+  /** Light, `shadowKeyExtra` and depth range the area's content was drawn for. */
+  key: string;
+  /** Of the current frame: the render origin along the plane's axes, the depth range's centre and half extent. */
+  ox: number;
+  oy: number;
+  cz: number;
+  halfD: number;
+  /** The depth range along the light the area's content is drawn for, metres from the world origin. */
+  zMin: number;
+  zMax: number;
+  /**
+   * Light fade: the share of the map before in the area's shadows, 1 in the frame of the step and 0 at the end of
+   * the fade (and outside one).
+   */
+  fade: number;
+  /** Set in the frame a fade starts, until the area's part of the map is copied into the map before. */
+  fadeStart: boolean;
+  /** What the map before holds for this area (read while `fade` is above 0). */
+  prev: AreaBefore;
+}
+
+/** An area as it was drawn for the light direction before its last step: what the map before holds of it. */
+interface AreaBefore {
+  frame: OrthoFrame;
+  /** The texel grid's shift on that light's plane. */
+  gridX: number;
+  gridY: number;
+  /** Where the area lay. */
+  area: ShadowArea;
+  zMin: number;
+  zMax: number;
+  /** Of the current frame, as in `AreaLight`. */
+  ox: number;
+  oy: number;
+  cz: number;
+  halfD: number;
+}
+
+const newAreaLight = (): AreaLight => ({
+  held: false,
+  dir: [0, 1, 0],
+  lightKey: '',
+  frame: lightFrame([0, 1, 0]),
+  grid: newGridShift(),
+  key: '',
+  ox: 0,
+  oy: 0,
+  cz: 0,
+  halfD: 0,
+  zMin: 0,
+  zMax: 0,
+  fade: 0,
+  fadeStart: false,
+  prev: { frame: lightFrame([0, 1, 0]), gridX: 0, gridY: 0, area: newShadowArea(), zMin: 0, zMax: 0, ox: 0, oy: 0, cz: 0, halfD: 0 },
+});
 
 /** State of the shadow modes that keep areas in the map (`'snapped'`, `'cascades'`). */
 interface AreaState {
@@ -361,22 +508,21 @@ interface AreaState {
   step: number;
   /** View key at the last view culling. */
   viewKey: string;
+  /** Per area: the light it is drawn for and its place on the light's plane. */
+  lights: AreaLight[];
   /** What the areas add to the end of the Frame block. */
   tail: Float32Array;
   /** Bound in place of a light horizon texture while there is none. */
   noHorizon: Texture;
+  /** The light fade is built in: the programs carry the second lookup and the Frame block its members. */
+  fade: boolean;
+  /** The fade's clock at the last frame, seconds; null before the first. */
+  clock: number | null;
 }
 
 /** What one frame does with the shadow areas. */
 interface AreaPlan {
-  frame: OrthoFrame;
-  /** Coordinates of the render origin along the light plane's axes and along the light, metres from the world origin. */
-  ox: number;
-  oy: number;
-  /** Centre and half extent of the depth range along the light, in render space. */
-  cz: number;
-  halfD: number;
-  /** Rectangles to draw, per area. */
+  /** Rectangles to draw, per area (each area's plane and depth range are in `AreaState.lights`). */
   draws: { area: number; rects: AreaRect[] }[];
   /** The view's own culled sets must be made anew. */
   viewStale: boolean;
@@ -448,6 +594,7 @@ const BASE_STATE: Readonly<Required<DrawState>> = Object.freeze({
 });
 /** The shadow modes there are (`ShadowMode`). */
 const SHADOW_MODES: readonly ShadowMode[] = ['single', 'snapped', 'cascades'];
+const SHADOW_KINDS: readonly ShadowKind[] = ['off', 'blob', 'static', 'full'];
 
 /**
  * Checks shadow settings, for the constructor and `Renderer.setShadows` alike; throws a `RangeError` naming the first
@@ -463,6 +610,10 @@ function checkShadowOptions(o: ShadowOptions, who: string): void {
   const num = (v: unknown): v is number => typeof v === 'number';
   const mode: unknown = o.mode;
   if (mode !== undefined && !SHADOW_MODES.includes(mode as ShadowMode)) bad('mode', mode, SHADOW_MODES.map(m => `'${m}'`).join(', ').replace(/, ([^,]*)$/, ' or $1'));
+  const kind: unknown = o.kind;
+  if (kind !== undefined && !SHADOW_KINDS.includes(kind as ShadowKind)) bad('kind', kind, "'off', 'blob', 'static' or 'full'");
+  if ((kind === 'off' || kind === 'blob') && mode !== undefined && mode !== 'single') bad('mode', mode, `left out or 'single' with kind '${kind}'`);
+  if ((kind === 'static' || kind === 'full') && mode === 'single') bad('mode', mode, `'cascades' or 'snapped' with kind '${kind}'`);
   const reuse: unknown = o.reuse;
   if (reuse !== undefined && typeof reuse !== 'boolean') bad('reuse', reuse, 'true or false');
   for (const name of ['softnessM', 'penumbraTexels', 'reachM', 'firstReachM'] as const) {
@@ -477,6 +628,14 @@ function checkShadowOptions(o: ShadowOptions, who: string): void {
   }
   const cascades: unknown = o.cascades;
   if (cascades !== undefined && !Number.isFinite(cascades)) bad('cascades', cascades, 'a finite number');
+  const lightStepTexels: unknown = o.lightStepTexels;
+  if (lightStepTexels !== undefined && !(num(lightStepTexels) && lightStepTexels >= 0 && lightStepTexels <= 8)) bad('lightStepTexels', lightStepTexels, 'a number from 0 to 8');
+  const lightStepHeightM: unknown = o.lightStepHeightM;
+  if (lightStepHeightM !== undefined && !(num(lightStepHeightM) && lightStepHeightM > 0 && Number.isFinite(lightStepHeightM))) bad('lightStepHeightM', lightStepHeightM, 'a positive finite number');
+  const lightStepDeg: unknown = o.lightStepDeg;
+  if (lightStepDeg !== undefined && !(num(lightStepDeg) && lightStepDeg >= 0 && lightStepDeg <= 10)) bad('lightStepDeg', lightStepDeg, 'a number from 0 to 10');
+  const lightFadeS: unknown = o.lightFadeS;
+  if (lightFadeS !== undefined && !(num(lightFadeS) && lightFadeS >= 0 && lightFadeS <= 5)) bad('lightFadeS', lightFadeS, 'a number from 0 to 5');
   const p = o.polygonOffset as readonly unknown[] | undefined;
   if (p !== undefined && !(Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))) bad('polygonOffset', p, 'two finite numbers [factor, units]');
 }
@@ -528,7 +687,7 @@ export class Renderer {
   }
   private readonly includeTexts = new Map<string, string>();
   private readonly includeEntries = new Map<string, IncludeEntry>();
-  lastStats: FrameStats = { triangles: 0, drawCalls: 0, shadowTriangles: 0, shadowDrawCalls: 0, dynamicShadowTriangles: 0, dynamicShadowDrawCalls: 0, cpuMs: 0, shadowMapPx: 0, instancesVisible: 0, shadowUpdates: 0, shadowTexels: 0 };
+  lastStats: FrameStats = { triangles: 0, drawCalls: 0, shadowTriangles: 0, shadowDrawCalls: 0, dynamicShadowTriangles: 0, dynamicShadowDrawCalls: 0, cpuMs: 0, shadowMapPx: 0, instancesVisible: 0, shadowUpdates: 0, shadowTexels: 0, shadowFades: 0 };
   /** The depth mode of the main passes in effect (after the fallback from `'reversed'` to `'logarithmic'`). */
   readonly depthMode: DepthMode;
   /** Reversed and logarithmic depth with a perspective view: distance of the near plane in metres. */
@@ -577,8 +736,45 @@ export class Renderer {
   /** The radial up this renderer was made with, or null when up is +y. */
   readonly radialUp: RadialUp | null;
 
-  /** Mode `'single'` with dynamic casters: the depth map that holds only the static casters; made with the first dynamic layer. */
+  /** With dynamic casters: the depth map that holds only the static casters; made with the first dynamic layer. */
   private staticShadow: DepthTarget | null = null;
+  /** `ShadowOptions.lightStepDeg` in radians, and the direction toward the light the shadow map is drawn for. */
+  private shadowLightStepRad: number;
+  private readonly shadowLight: [number, number, number] = [0, 1, 0];
+  private shadowLightHeld = false;
+  /**
+   * The grid of the shadow map's texels on the light's plane: counted from the world origin, plus this shift. When
+   * the light turns, the shift is chosen so that the focus of the view keeps its place on the grid (the grid turns
+   * about the focus, not about the world origin): a small turn of the light then moves a texel near the view by the
+   * turn times its distance from the focus, however far the world origin is.
+   */
+  private readonly grid: GridShift = newGridShift();
+  /** `ShadowOptions.kind`, or null when the renderer was made without one. */
+  readonly shadowKind: ShadowKind | null;
+  /** Kinds `'off'` and `'blob'`: no caster is drawn into the map; it is cleared once. */
+  private readonly noShadowMap: boolean;
+  private noShadowMapCleared = false;
+  /** False in the kind `'static'`: layers with `shadowCasters: 'dynamic'` are left out of the map. */
+  private readonly mapDynamic: boolean;
+  /** `ShadowOptions.lightStepTexels` and `lightStepHeightM`. */
+  private lightStepTexels: number;
+  private lightStepHeightM: number;
+  /** `ShadowOptions.lightFadeS`: 0 in the mode `'single'` and in a renderer made without it. */
+  private lightFadeS: number;
+  /**
+   * The clock of the light fade (`ShadowOptions.lightFadeS`), seconds. Null (default): the time between frames is
+   * measured by the renderer itself. A run that must repeat (a tool that plays its frames one by one) sets it before
+   * every frame to the time of that frame; a clock that goes back passes no time.
+   */
+  fadeTimeS: number | null = null;
+  /** Light fade: the map of the light direction before (what the main passes read of it), made with the first fade. */
+  private prevShadow: DepthTarget | null = null;
+  /** With dynamic casters: the static casters of the map before, which the dynamic ones are drawn over. */
+  private prevStatic: DepthTarget | null = null;
+  /** The maps hold nothing to fade from (a restored context, the first or the last dynamic layer): fades end in the next frame and none starts in it. */
+  private fadeReset = false;
+  /** Mode `'single'`, perspective views: the size the last fit took, metres (0: none yet). */
+  private fitSizeM = 0;
   /** Whether the last frame had a dynamic layer. */
   private hadDynamic = false;
   /** Mode `'single'`: what the kept map was fitted to (view key, light direction in 1e-4 steps, `shadowKeyExtra`). */
@@ -610,11 +806,21 @@ export class Renderer {
     this.device = device;
     const shadows = options.shadows ?? {};
     checkShadowOptions(shadows, 'Renderer');
+    const kind = shadows.kind ?? null;
+    this.shadowKind = kind;
+    this.noShadowMap = kind === 'off' || kind === 'blob';
+    this.mapDynamic = kind !== 'static';
+    this.lightStepTexels = shadows.lightStepTexels ?? (kind === 'static' || kind === 'full' ? 0.35 : 0);
+    this.lightStepHeightM = shadows.lightStepHeightM ?? 10;
+    const mode = shadows.mode ?? (kind === 'static' || kind === 'full' ? 'cascades' : 'single');
+    this.lightFadeS = mode === 'single' ? 0 : (shadows.lightFadeS ?? (kind === 'static' || kind === 'full' ? 0.25 : 0));
     this.shadowSoftnessM = shadows.softnessM ?? 0.9;
-    this.shadowMapSize = shadows.mapSizePx ?? 4096;
+    // Without a map to draw the texture is as small as it may be.
+    this.shadowMapSize = this.noShadowMap ? 16 : (shadows.mapSizePx ?? 4096);
     this.shadowDistanceM = shadows.distanceM ?? Infinity;
     this.penumbraTexels = shadows.penumbraTexels ?? 4.5;
-    this.shadowMinPx = shadows.minMapPx ?? 512;
+    this.shadowMinPx = this.noShadowMap ? 16 : (shadows.minMapPx ?? 512);
+    this.shadowLightStepRad = ((shadows.lightStepDeg ?? 0) * Math.PI) / 180;
     this.shadowState = shadowDrawState(shadows.polygonOffset ?? SHADOW_OFFSET);
     this.depthMode = options.depth !== undefined ? device.setDepthMode(options.depth) : device.depthMode;
     if (options.samples !== undefined) device.setMainSamples(options.samples);
@@ -629,8 +835,8 @@ export class Renderer {
     this.depthNearM = options.depthNearM ?? 0.1;
     this.heldUnits = options.heldUnits ?? 'restore';
     const slots = options.frameSlots ?? { afterLight: 0, afterView: 0, glsl: { afterLight: '', afterView: '' } };
-    this.shadowMode = shadows.mode ?? 'single';
-    this.shadowReuse = shadows.reuse ?? false;
+    this.shadowMode = mode;
+    this.shadowReuse = (shadows.reuse ?? false) && !this.noShadowMap;
     if (this.shadowReuse && this.shadowMode === 'single') this.kept = newKeptSingle();
     // Local up: with `radialUp` one more member closes the Frame block; without it the header text is unchanged.
     this.radialUp = options.radialUp ?? null;
@@ -643,27 +849,33 @@ export class Renderer {
     } else {
       // One area fills the map and is addressed around its edges; several share it in a 2 × 2 grid of parts.
       const o = shadows;
-      const count = this.shadowMode === 'snapped' ? 1 : Math.max(2, Math.min(SHADOW_AREAS_MAX, Math.round(o.cascades ?? SHADOW_AREAS_MAX)));
+      const count = this.shadowMode === 'snapped' ? 1 : Math.max(2, Math.min(SHADOW_AREAS_MAX, Math.round(o.cascades ?? (kind === 'static' ? 2 : SHADOW_AREAS_MAX))));
       const px = Math.max(AREA_BLOCKS, Math.floor(this.shadowMapSize / (count === 1 ? 1 : 2) / AREA_BLOCKS) * AREA_BLOCKS);
       this.shadowMapSize = count === 1 ? px : px * 2;
       const reachM = o.reachM ?? (this.shadowMode === 'snapped' ? 2048 : Number.isFinite(this.shadowDistanceM) ? this.shadowDistanceM : 4000);
       const firstReachM = Math.min(Math.max(1, o.firstReachM ?? 48), reachM);
+      // The light fade: a second lookup in the programs and its members in the Frame block, only when asked for.
+      const fade = this.lightFadeS > 0;
       this.areaState = {
         mode: this.shadowMode,
         areas: Array.from({ length: count }, newShadowArea),
+        lights: Array.from({ length: count }, newAreaLight),
         px,
         blockPx: px / AREA_BLOCKS,
         reachM,
         firstReachM,
         step: -1,
         viewKey: '',
-        tail: new Float32Array(shadowAreaFloats(count)),
+        tail: new Float32Array(shadowAreaFloats(count, fade)),
         noHorizon: device.pixelTexture([0, 0, 0, 0]),
+        fade,
+        clock: null,
       };
-      const header = shaderHeader(slots.glsl, this.depthMode, { defines: `#define WH_SHADOW_AREAS ${count}\n` + upDefines, frameTail: shadowAreaMembers(count) + upMember });
-      this.defineInclude('header', header + LOCAL_UP_GLSL + PIXEL_SIZE_GLSL + SHADOW_AREAS_GLSL);
-      this.frameData = new Float32Array(frameBlockFloats(slots) + shadowAreaFloats(count) + upFloats);
+      const header = shaderHeader(slots.glsl, this.depthMode, { defines: `#define WH_SHADOW_AREAS ${count}\n` + upDefines, frameTail: shadowAreaMembers(count, fade) + upMember });
+      this.defineInclude('header', header + LOCAL_UP_GLSL + PIXEL_SIZE_GLSL + (fade ? SHADOW_AREAS_FADE_GLSL : SHADOW_AREAS_GLSL));
+      this.frameData = new Float32Array(frameBlockFloats(slots) + shadowAreaFloats(count, fade) + upFloats);
       device.fixSampler('u_shadowHorizonMap', SHADOW_HORIZON_UNIT);
+      if (fade) device.fixSampler('u_shadowPrevMap', SHADOW_PREV_UNIT);
     }
     this.defineInclude('noise', NOISE);
     // Light past white: something only with bloom on a half-float target; a material that adds it changes nothing else.
@@ -673,7 +885,11 @@ export class Renderer {
     device.uniformBlock(UBO_BINDING.Palette, options.palette, false);
     this.shadowTarget = device.depthTarget(this.shadowMapSize, this.areaState?.areas.length === 1);
     // After a context loss the shadow map is empty: draw it again.
-    device.onRestored(() => this.invalidateShadows());
+    device.onRestored(() => {
+      this.noShadowMapCleared = false;
+      this.fadeReset = true;
+      this.invalidateShadows();
+    });
     const self = this;
     this.ctx = {
       device,
@@ -854,9 +1070,11 @@ export class Renderer {
    * Changes shadow settings while running and draws the shadows again: the penumbra width (`softnessM`), in mode
    * `'single'` how far from the eye shadows reach (`distanceM`; Infinity: the whole scene), and `penumbraTexels`,
    * `minMapPx`, `polygonOffset`. A short reach with a small softness gives sharp shadows of small things near the eye
-   * (a figure seen from close by); `shadows` read before the change puts the look back. In the modes with areas the
-   * reach stays as built (`ShadowOptions.reachM`). Throws on a new value for a setting fixed at construction (`mode`,
-   * `mapSizePx`, `reachM`, `cascades`, `firstReachM`, `reuse`; their present values, as `shadows` returns them, pass) and,
+   * (a figure seen from close by); `shadows` read before the change puts the look back. In the mode `'cascades'`
+   * `reachM` and `firstReachM` change the areas' reaches (an eye that climbs high over the ground needs its areas to
+   * reach the ground; every area is drawn again with new texels, so change them in held steps); in `'snapped'` the
+   * reach stays as built. Throws on a new value for a setting fixed at construction (`mode`, `mapSizePx`, `cascades`,
+   * `reuse`, and outside `'cascades'` `reachM` and `firstReachM`; their present values, as `shadows` returns them, pass) and,
    * with a `RangeError`, on a value the constructor refuses too (a length that is not positive, a `minMapPx` that is
    * not a positive integer, a `polygonOffset` that is not two finite numbers). A call that throws changes nothing.
    *
@@ -869,12 +1087,35 @@ export class Renderer {
     // first, so a value that is not valid is a RangeError also in a field that is fixed.
     checkShadowOptions(o, 'Renderer.setShadows');
     const now = this.shadows;
-    for (const key of SHADOW_BUILD_KEYS) if ((o as ShadowOptions)[key] !== undefined && (o as ShadowOptions)[key] !== now[key]) throw new Error(`Renderer.setShadows: '${key}' is fixed when the renderer is made (RendererOptions.shadows)`);
+    // The mode 'cascades' takes new reaches while running: its areas are laid out from them in every frame.
+    const reaches = this.shadowMode === 'cascades';
+    for (const key of SHADOW_BUILD_KEYS) if (!(reaches && (key === 'reachM' || key === 'firstReachM')) && (o as ShadowOptions)[key] !== undefined && (o as ShadowOptions)[key] !== now[key]) throw new Error(`Renderer.setShadows: '${key}' is fixed when the renderer is made (RendererOptions.shadows)`);
+    if (o.lightFadeS !== undefined && o.lightFadeS > 0 && !this.areaState?.fade) throw new Error("Renderer.setShadows: 'lightFadeS' above 0 needs a renderer made with it, in a mode with areas (RendererOptions.shadows)");
     if (o.softnessM !== undefined) this.shadowSoftnessM = o.softnessM;
     if (o.distanceM !== undefined) this.shadowDistanceM = o.distanceM;
     if (o.penumbraTexels !== undefined) this.penumbraTexels = o.penumbraTexels;
     if (o.minMapPx !== undefined) this.shadowMinPx = o.minMapPx;
+    if (o.lightStepDeg !== undefined) this.shadowLightStepRad = (o.lightStepDeg * Math.PI) / 180;
+    if (o.lightStepTexels !== undefined) this.lightStepTexels = o.lightStepTexels;
+    if (o.lightStepHeightM !== undefined) this.lightStepHeightM = o.lightStepHeightM;
+    if (o.lightFadeS !== undefined) this.lightFadeS = o.lightFadeS;
+    if (reaches && this.areaState) {
+      const st = this.areaState;
+      if (o.reachM !== undefined) st.reachM = o.reachM;
+      if (o.firstReachM !== undefined || o.reachM !== undefined) st.firstReachM = Math.min(Math.max(1, o.firstReachM ?? st.firstReachM), st.reachM);
+    }
     if (o.polygonOffset !== undefined && o.polygonOffset !== this.shadowState.polygonOffset) this.shadowState = shadowDrawState(o.polygonOffset);
+    // The next fit takes the size and the light direction of its own frame.
+    this.fitSizeM = 0;
+    this.shadowLightHeld = false;
+    // Every area takes the light anew, at once: a fade that runs ends here.
+    if (this.areaState) {
+      for (const l of this.areaState.lights) {
+        l.held = false;
+        l.fade = 0;
+        l.fadeStart = false;
+      }
+    }
     this.invalidateShadows();
   }
 
@@ -890,8 +1131,28 @@ export class Renderer {
       penumbraTexels: this.penumbraTexels,
       minMapPx: this.shadowMinPx,
       polygonOffset: this.shadowState.polygonOffset as readonly [number, number],
+      lightStepDeg: (this.shadowLightStepRad * 180) / Math.PI,
+      lightStepTexels: this.lightStepTexels,
+      lightStepHeightM: this.lightStepHeightM,
+      lightFadeS: this.lightFadeS,
+      ...(this.shadowKind ? { kind: this.shadowKind } : {}),
       ...(st ? { reachM: st.reachM, cascades: st.areas.length, firstReachM: st.firstReachM } : {}),
     };
+  }
+
+  /**
+   * Light fade (`ShadowOptions.lightFadeS`): per shadow area the share of the map of the light direction before in
+   * the frame drawn last, 1 in the frame of a step, 0 outside a fade. Empty in the mode `'single'`.
+   */
+  get shadowFade(): readonly number[] {
+    return this.areaState ? this.areaState.lights.map((l) => l.fade) : [];
+  }
+
+  /** Whether a shadow area is in a light fade: the frames that follow still change the picture (`Engine` keeps drawing). */
+  get shadowFading(): boolean {
+    const st = this.areaState;
+    if (st) for (const l of st.lights) if (l.fade > 0) return true;
+    return false;
   }
 
   /**
@@ -903,6 +1164,58 @@ export class Renderer {
   passDrawState(pass: PassName): Readonly<Required<DrawState>> {
     return pass === 'shadow' ? this.shadowState : BASE_STATE;
   }
+  /**
+   * The direction toward the light the shadow map is drawn for in this frame (`ShadowOptions.lightStepDeg`): the
+   * light's own without a step, else the held one while the light is within a step of it.
+   */
+  private shadowLightFor(toLight: Vec3): Vec3 {
+    const step = this.shadowLightStepRad;
+    if (!(step > 0)) return toLight;
+    const h = this.shadowLight;
+    if (this.shadowLightHeld) {
+      const cx = toLight[1] * h[2] - toLight[2] * h[1];
+      const cy = toLight[2] * h[0] - toLight[0] * h[2];
+      const cz = toLight[0] * h[1] - toLight[1] * h[0];
+      if (Math.atan2(Math.hypot(cx, cy, cz), dot(toLight, h)) < step) return h;
+    }
+    h[0] = toLight[0];
+    h[1] = toLight[1];
+    h[2] = toLight[2];
+    this.shadowLightHeld = true;
+    return h;
+  }
+
+  /**
+   * The shift of the texel grid on the light's plane for the axes `frame` (see `grid`). `focus`: the point of the
+   * world (world metres) that keeps its place on the grid when the axes have turned since the last call.
+   */
+  private gridShift(frame: OrthoFrame, focus: () => Vec3, g: GridShift = this.grid): { x: number; y: number } {
+    const r = frame.right;
+    const u = frame.up;
+    if (g.set && r[0] === g.right[0] && r[1] === g.right[1] && r[2] === g.right[2] && u[0] === g.up[0] && u[1] === g.up[1] && u[2] === g.up[2]) return g;
+    if (g.set) {
+      const f = focus();
+      g.x += dot(g.right, f) - dot(r, f);
+      g.y += dot(g.up, f) - dot(u, f);
+    }
+    g.right[0] = r[0];
+    g.right[1] = r[1];
+    g.right[2] = r[2];
+    g.up[0] = u[0];
+    g.up[1] = u[1];
+    g.up[2] = u[2];
+    g.set = true;
+    return g;
+  }
+
+  /** The focus of a view's footprint on the light's plane as a point of the world: the eye, or the middle of the footprint. */
+  private focusOf(frame: OrthoFrame, eye: Vec3 | null, x: number, y: number, z: number): Vec3 {
+    const wo = this.worldOrigin;
+    if (eye) return [eye[0] + wo[0], eye[1] + wo[1], eye[2] + wo[2]];
+    const { right, up, forward } = frame;
+    return [right[0] * x + up[0] * y + forward[0] * z + wo[0], right[1] * x + up[1] * y + forward[1] * z + wo[1], right[2] * x + up[2] * y + forward[2] * z + wo[2]];
+  }
+
   /**
    * Fits the light's orthographic projection to what the view sees: the projection of the visible volume (corner rays cut by
    * the bottom and top of the scene) onto the plane perpendicular to the light, clipped by the scene extent and snapped
@@ -921,7 +1234,8 @@ export class Renderer {
     // A perspective corner ray starts at the eye: where it never reaches a plane (or reaches it behind the eye), it runs
     // on to the far end of the scene (or to `shadowDistanceM`). An orthographic corner ray is a line and is used both ways.
     const perspective = view.pixelGrowth > 0;
-    for (const ray of view.cornerRays(this.rays)) {
+    const rays = view.cornerRays(this.rays);
+    for (const ray of rays) {
       const reach = perspective ? Math.min(farthestCorner(ray.origin, bounds), this.shadowDistanceM) : 0;
       // In perspective the eye itself (the apex of the visible volume) counts too, as the third target with t = 0.
       for (let target = 0; target < (perspective ? 3 : 2); target++) {
@@ -960,7 +1274,14 @@ export class Renderer {
     const minY = Math.max(vMinY, sMinY);
     const maxY = Math.min(vMaxY, sMaxY);
     const span = Math.max(maxX - minX, maxY - minY, SHADOW_SIZE_STEP_M);
-    const size = Math.ceil(span / SHADOW_SIZE_STEP_M) * SHADOW_SIZE_STEP_M + SHADOW_SIZE_STEP_M;
+    let size = Math.ceil(span / SHADOW_SIZE_STEP_M) * SHADOW_SIZE_STEP_M + SHADOW_SIZE_STEP_M;
+    if (perspective) {
+      // The size is held while it fits (`SHADOW_SIZE_KEEP`): a view that turns keeps the size of its texels.
+      const held = this.fitSizeM;
+      if (held > 0 && size <= held && size >= held * SHADOW_SIZE_KEEP) size = held;
+      else if (held > 0 && size > held) size = Math.ceil((size * (1 + SHADOW_SIZE_SPARE)) / SHADOW_SIZE_STEP_M) * SHADOW_SIZE_STEP_M;
+      this.fitSizeM = size;
+    }
     // Resolution: the penumbra should come out at a fixed number of texels, more is not needed.
     const wanted = Math.ceil(size / (this.shadowSoftnessM / this.penumbraTexels));
     this.shadowPx = Math.min(this.shadowMapSize, Math.max(this.shadowMinPx, wanted));
@@ -968,8 +1289,10 @@ export class Renderer {
     this.shadowTexelM = texel;
     const wo = this.worldOrigin;
     const atZero = wo[0] === 0 && wo[1] === 0 && wo[2] === 0;
-    const ox = atZero ? 0 : dot(right, wo);
-    const oy = atZero ? 0 : dot(up, wo);
+    const eye = perspective ? rays[0]!.origin : null;
+    const grid = this.gridShift(frame, () => this.focusOf(frame, eye, (minX + maxX) / 2, (minY + maxY) / 2, (sMinZ + sMaxZ) / 2));
+    const ox = (atZero ? 0 : dot(right, wo)) + grid.x;
+    const oy = (atZero ? 0 : dot(up, wo)) + grid.y;
     const cx = Math.round(((minX + maxX) / 2 + ox) / texel) * texel - ox;
     const cy = Math.round(((minY + maxY) / 2 + oy) / texel) * texel - oy;
     return { frame, cx, cy, cz: (sMinZ + sMaxZ) / 2, half: size / 2, halfD: (sMaxZ - sMinZ) / 2 + 10 };
@@ -1040,75 +1363,143 @@ export class Renderer {
     // that drifts by less than the key resolves must not turn the plane under a map that is kept as it is.
     const lightKey = `${toLight[0].toFixed(4)},${toLight[1].toFixed(4)},${toLight[2].toFixed(4)}`;
     const [kx, ky, kz] = lightKey.split(',').map(Number) as [number, number, number];
-    const frame = lightFrame(kx === 0 && ky === 0 && kz === 0 ? toLight : normalize([kx, ky, kz]));
+    const keyed: Vec3 = kx === 0 && ky === 0 && kz === 0 ? toLight : normalize([kx, ky, kz]);
     const wo = this.worldOrigin;
-    const ox = dot(frame.right, wo);
-    const oy = dot(frame.up, wo);
-    const oz = dot(frame.forward, wo);
-    const fp = this.viewFootprint(view, bounds, frame, st.reachM);
-    // The depth range follows the scene extent in coarse steps, so that it rarely changes (a change redraws the map).
-    const q = AREA_DEPTH_STEP_M;
-    const zMin = Math.floor((fp.minZ + oz) / q) * q - 10;
-    const zMax = Math.ceil((fp.maxZ + oz) / q) * q + 10;
-    const key = `${lightKey}|${this.shadowKeyExtra}|${zMin},${zMax}`;
-    let redraw = key !== this.shadowKey;
-    for (const layer of this.layers) if (layer.cullStale?.()) redraw = true;
-
-    // The focus (render space, in the light's plane) and the block size of every area.
-    const n = st.areas.length;
-    let fx = (fp.minX + fp.maxX) / 2;
-    let fy = (fp.minY + fp.maxY) / 2;
-    const blocks: number[] = [];
-    if (st.mode === 'snapped') {
-      // The finest map has the texel the softness asks for; from there the map grows with the view.
-      const base = (st.px * (this.shadowSoftnessM / this.penumbraTexels)) / AREA_BLOCKS;
-      const top = Math.max(0, Math.floor(2 * Math.log2(st.reachM / (base * AREA_REACH_BLOCKS))));
-      const halfSpan = Math.max(fp.maxX - fp.minX, fp.maxY - fp.minY) / 2;
-      const shown = 1 - AREA_BLEND_LAST;
-      st.step = ladderStep(halfSpan, base, top, shown, redraw && st.step >= 0 ? -1 : st.step);
-      const blockM = base * 2 ** (st.step / 2);
-      // A perspective view that sees more than the map holds keeps the map around the eye.
-      if (fp.eye && halfSpan > blockM * AREA_REACH_BLOCKS * shown) {
-        fx = dot(frame.right, fp.eye);
-        fy = dot(frame.up, fp.eye);
+    // `invalidateShadows` (and a first or last dynamic layer): every area is drawn again.
+    let all = this.shadowKey === '';
+    for (const layer of this.layers) if (layer.shadowCasters !== 'dynamic' && layer.cullStale?.()) all = true;
+    // How far the tip of a shadow moves per radian the light turns, metres (`lightStepTexels`).
+    const stepTexels = this.lightStepTexels;
+    let lever = 0;
+    if (stepTexels > 0) {
+      const c = this.upCenter();
+      let sinH = toLight[1];
+      if (c && view.pixelGrowth > 0) {
+        const e = view.cornerRays(this.rays)[0]!.origin;
+        const l = Math.hypot(e[0] - c[0], e[1] - c[1], e[2] - c[2]) || 1;
+        sinH = (toLight[0] * (e[0] - c[0]) + toLight[1] * (e[1] - c[1]) + toLight[2] * (e[2] - c[2])) / l;
       }
-      blocks.push(blockM);
-    } else {
-      if (fp.eye) {
-        fx = dot(frame.right, fp.eye);
-        fy = dot(frame.up, fp.eye);
-      }
-      for (let i = 0; i < n; i++) blocks.push((st.firstReachM * (st.reachM / st.firstReachM) ** (i / (n - 1))) / AREA_REACH_BLOCKS);
+      const sin = Math.max(Math.abs(sinH), 0.05);
+      lever = this.lightStepHeightM / (sin * sin);
     }
 
+    const n = st.areas.length;
     const draws: AreaPlan['draws'] = [];
     const dirty = this.dirtyBoxes;
-    for (let i = 0; i < n; i++) {
-      const a = st.areas[i]!;
-      let rects = followFocus(a, fx + ox, fy + oy, blocks[i]!, redraw, n === 1);
-      // `reuse`: the blocks that the changed places cover are drawn again too, merged with the strips of the step.
-      if (dirty.length > 0 && !redraw) rects = this.withDirtyBlocks(a, frame, rects);
-      if (rects.length > 0) draws.push({ area: i, rects });
-    }
-    dirty.length = 0;
-    let texels = 0;
-    for (const d of draws) for (const r of d.rects) texels += (r.x1 - r.x0) * (r.y1 - r.y0) * st.blockPx * st.blockPx;
-
-    // The areas' part of the Frame block, in the member order of `shadowAreaMembers`.
-    const cz = (zMin + zMax) / 2 - oz;
-    const halfD = (zMax - zMin) / 2;
     const t = st.tail;
     const mapPx = this.shadowMapSize;
+    const o = n * 24;
+    let anyRedraw = false;
+    // The light fade: the time since the last frame, and whether a fade may start in this one.
+    const fadeS = st.fade ? this.lightFadeS : 0;
+    let passed = 0;
+    if (fadeS > 0) {
+      const now = this.fadeTimeS ?? performance.now() / 1000;
+      passed = st.clock === null ? 0 : Math.max(0, now - st.clock);
+      st.clock = now;
+    } else st.clock = null;
+    const noFade = this.fadeReset;
+    this.fadeReset = false;
     for (let i = 0; i < n; i++) {
       const a = st.areas[i]!;
+      const L = st.lights[i]!;
+      // A fade that runs goes on by the time that passed; it ends at once when there is nothing to fade from.
+      if (L.fade > 0) L.fade = fadeS > 0 && !noFade ? Math.max(0, L.fade - passed / fadeS) : 0;
+      if (L.fade < 1e-6) L.fade = 0;
+      // The area takes the light's direction at first, and then when the light has left its step. An area in a fade
+      // does not follow: its step waits for the end of the fade.
+      const first = !L.held;
+      let follow = first;
+      if (!follow && lightKey !== L.lightKey && L.fade === 0) {
+        const step = stepTexels > 0 ? (stepTexels * ((a.blockM * AREA_BLOCKS) / st.px)) / lever : this.shadowLightStepRad;
+        if (step > 0) {
+          const d = L.dir;
+          const cx = toLight[1] * d[2] - toLight[2] * d[1];
+          const cy = toLight[2] * d[0] - toLight[0] * d[2];
+          const cz = toLight[0] * d[1] - toLight[1] * d[0];
+          follow = Math.atan2(Math.hypot(cx, cy, cz), dot(toLight, d)) >= step;
+        } else follow = true;
+      }
+      if (follow) {
+        if (!first && fadeS > 0 && !noFade && a.blockM > 0) {
+          // What the map holds of this area now is what the fade starts from (`drawAreas` copies it).
+          const P = L.prev;
+          P.frame = L.frame;
+          P.gridX = L.grid.x;
+          P.gridY = L.grid.y;
+          P.area.blockM = a.blockM;
+          P.area.bx = a.bx;
+          P.area.by = a.by;
+          P.area.startX = a.startX;
+          P.area.startY = a.startY;
+          P.zMin = L.zMin;
+          P.zMax = L.zMax;
+          L.fade = 1;
+          L.fadeStart = true;
+        }
+        L.held = true;
+        L.dir = [keyed[0], keyed[1], keyed[2]];
+        L.lightKey = lightKey;
+        L.frame = lightFrame(keyed);
+      }
+      const frame = L.frame;
+      const fp = this.viewFootprint(view, bounds, frame, st.reachM);
+      const grid = this.gridShift(frame, () => this.focusOf(frame, fp.eye, (fp.minX + fp.maxX) / 2, (fp.minY + fp.maxY) / 2, (fp.minZ + fp.maxZ) / 2), L.grid);
+      const ox = dot(frame.right, wo) + grid.x;
+      const oy = dot(frame.up, wo) + grid.y;
+      const oz = dot(frame.forward, wo);
+      // The depth range follows the scene extent in coarse steps, so that it rarely changes (a change redraws the map).
+      const q = AREA_DEPTH_STEP_M;
+      const zMin = Math.floor((fp.minZ + oz) / q) * q - 10;
+      const zMax = Math.ceil((fp.maxZ + oz) / q) * q + 10;
+      const key = `${L.lightKey}|${this.shadowKeyExtra}|${zMin},${zMax}`;
+      const redraw = all || key !== L.key;
+      L.key = key;
+      if (redraw) anyRedraw = true;
+
+      // The focus (render space, in the light's plane) and the block size of the area.
+      let fx = (fp.minX + fp.maxX) / 2;
+      let fy = (fp.minY + fp.maxY) / 2;
+      let blockM: number;
+      if (st.mode === 'snapped') {
+        // The finest map has the texel the softness asks for; from there the map grows with the view.
+        const base = (st.px * (this.shadowSoftnessM / this.penumbraTexels)) / AREA_BLOCKS;
+        const top = Math.max(0, Math.floor(2 * Math.log2(st.reachM / (base * AREA_REACH_BLOCKS))));
+        const halfSpan = Math.max(fp.maxX - fp.minX, fp.maxY - fp.minY) / 2;
+        const shown = 1 - AREA_BLEND_LAST;
+        st.step = ladderStep(halfSpan, base, top, shown, redraw && st.step >= 0 ? -1 : st.step);
+        blockM = base * 2 ** (st.step / 2);
+        // A perspective view that sees more than the map holds keeps the map around the eye.
+        if (fp.eye && halfSpan > blockM * AREA_REACH_BLOCKS * shown) {
+          fx = dot(frame.right, fp.eye);
+          fy = dot(frame.up, fp.eye);
+        }
+      } else {
+        if (fp.eye) {
+          fx = dot(frame.right, fp.eye);
+          fy = dot(frame.up, fp.eye);
+        }
+        blockM = (st.firstReachM * (st.reachM / st.firstReachM) ** (i / (n - 1))) / AREA_REACH_BLOCKS;
+      }
+
+      let rects = followFocus(a, fx + ox, fy + oy, blockM, redraw, n === 1);
+      // `reuse`: the blocks that the changed places cover are drawn again too, merged with the strips of the step.
+      if (dirty.length > 0 && !redraw) rects = this.withDirtyBlocks(a, frame, rects, L.grid);
+      if (rects.length > 0) draws.push({ area: i, rects });
+
+      // The area's part of the Frame block, in the member order of `shadowAreaMembers`.
+      const cz = (zMin + zMax) / 2 - oz;
+      const halfD = (zMax - zMin) / 2;
+      L.ox = ox;
+      L.oy = oy;
+      L.cz = cz;
+      L.halfD = halfD;
+      L.zMin = zMin;
+      L.zMax = zMax;
       const size = a.blockM * AREA_BLOCKS;
       const m = orthoMatrix(frame, a.bx * a.blockM + size / 2 - ox, a.by * a.blockM + size / 2 - oy, cz, size / 2, size / 2, halfD);
       if (i === 0) this.lightSample = m.slice();
-      // From clip space (−1…1) to 0…1 on all three axes.
-      for (let c = 0; c < 16; c += 4) for (let r = 0; r < 3; r++) m[c + r] = m[c + r]! * 0.5;
-      m[12] = m[12]! + 0.5;
-      m[13] = m[13]! + 0.5;
-      m[14] = m[14]! + 0.5;
+      toUnitRange(m);
       t.set(m, i * 16);
       const texel = size / st.px;
       const soft = Math.min(Math.max(0.6, (this.shadowSoftnessM / texel - 1) / 3), 1.3);
@@ -1117,13 +1508,33 @@ export class Renderer {
       t.set([(partX + a.startX * st.blockPx) / mapPx, (partY + a.startY * st.blockPx) / mapPx, st.px / mapPx, soft / mapPx], n * 16 + i * 4);
       const reach = a.blockM * AREA_REACH_BLOCKS;
       const blend = (i === n - 1 ? AREA_BLEND_LAST : AREA_BLEND) * reach;
-      t.set([reach, 1 / blend, texel, 0], n * 20 + i * 4);
-      if (i === 0) this.shadowTexelM = texel;
+      t.set([reach, 1 / blend, texel, L.fade], n * 20 + i * 4);
+      if (L.fade > 0) {
+        // The area as the map before holds it: its own plane, place and depth range, under the render origin of now.
+        const P = L.prev;
+        const b = P.area;
+        P.ox = dot(P.frame.right, wo) + P.gridX;
+        P.oy = dot(P.frame.up, wo) + P.gridY;
+        P.cz = (P.zMin + P.zMax) / 2 - dot(P.frame.forward, wo);
+        P.halfD = (P.zMax - P.zMin) / 2;
+        const sizeB = b.blockM * AREA_BLOCKS;
+        const mb = orthoMatrix(P.frame, b.bx * b.blockM + sizeB / 2 - P.ox, b.by * b.blockM + sizeB / 2 - P.oy, P.cz, sizeB / 2, sizeB / 2, P.halfD);
+        toUnitRange(mb);
+        const softB = Math.min(Math.max(0.6, (this.shadowSoftnessM / (sizeB / st.px) - 1) / 3), 1.3);
+        t.set(mb, o + 20 + i * 16);
+        t.set([(partX + b.startX * st.blockPx) / mapPx, (partY + b.startY * st.blockPx) / mapPx, st.px / mapPx, softB / mapPx], o + 20 + n * 16 + i * 4);
+      }
+      if (i === 0) {
+        this.shadowTexelM = texel;
+        // Which area answers for a point is decided on the first area's plane (the planes differ by less than a step).
+        t.set([fx, fy, 0, 0], o);
+        t.set([frame.right[0], frame.right[1], frame.right[2], 0], o + 4);
+        t.set([frame.up[0], frame.up[1], frame.up[2], 0], o + 8);
+      }
     }
-    const o = n * 24;
-    t.set([fx, fy, 0, 0], o);
-    t.set([frame.right[0], frame.right[1], frame.right[2], 0], o + 4);
-    t.set([frame.up[0], frame.up[1], frame.up[2], 0], o + 8);
+    dirty.length = 0;
+    let texels = 0;
+    for (const d of draws) for (const r of d.rects) texels += (r.x1 - r.x0) * (r.y1 - r.y0) * st.blockPx * st.blockPx;
     const h = this.shadowHorizon;
     if (h) {
       t.set([(wo[0] - h.originX) / h.sizeX, (wo[2] - h.originZ) / h.sizeZ, 1 / h.sizeX, 1 / h.sizeZ], o + 12);
@@ -1131,18 +1542,18 @@ export class Renderer {
     } else t.fill(0, o + 12, o + 20);
     this.shadowPx = mapPx;
     const viewKey = view.key();
-    return { frame, ox, oy, cz, halfD, draws, viewStale: redraw || draws.length > 0 || viewKey !== st.viewKey, key, viewKey, texels };
+    return { draws, viewStale: anyRedraw || draws.length > 0 || viewKey !== st.viewKey, key: 'areas', viewKey, texels };
   }
 
   /** The rectangles of an area to draw: those of its step and the blocks the boxes of `invalidateShadowsIn` touch. */
-  private withDirtyBlocks(a: ShadowArea, frame: OrthoFrame, rects: AreaRect[]): AreaRect[] {
+  private withDirtyBlocks(a: ShadowArea, frame: OrthoFrame, rects: AreaRect[], grid: GridShift): AreaRect[] {
     const N = AREA_BLOCKS;
     const mask = new Uint8Array(N * N);
     for (const r of rects) markRect(mask, N, r);
     if (marked(mask) === N * N) return rects;
     const d = this.dirtyBoxes;
     let fresh = 0;
-    for (let i = 0; i < d.length; i += 6) fresh += markBox(mask, N, frame, a.bx * a.blockM, a.by * a.blockM, a.blockM, [d[i]!, d[i + 1]!, d[i + 2]!], [d[i + 3]!, d[i + 4]!, d[i + 5]!]);
+    for (let i = 0; i < d.length; i += 6) fresh += markBox(mask, N, frame, a.bx * a.blockM - grid.x, a.by * a.blockM - grid.y, a.blockM, [d[i]!, d[i + 1]!, d[i + 2]!], [d[i + 3]!, d[i + 4]!, d[i + 5]!]);
     if (fresh === 0) return rects;
     const out: AreaRect[] = [];
     for (const g of maskRects(mask, N)) out.push(...areaBlockRects(g.x0, g.x1, g.y0, g.y1, a));
@@ -1159,10 +1570,11 @@ export class Renderer {
     const q = [Math.round(toLight[0] * 1e4) / 1e4, Math.round(toLight[1] * 1e4) / 1e4, Math.round(toLight[2] * 1e4) / 1e4] as const;
     const frame = lightKey === k.lightKey && k.valid ? k.frame : lightFrame(q[0] === 0 && q[1] === 0 && q[2] === 0 ? toLight : normalize([q[0], q[1], q[2]]));
     const wo = this.worldOrigin;
-    const ox = dot(frame.right, wo);
-    const oy = dot(frame.up, wo);
-    const oz = dot(frame.forward, wo);
     const fp = this.viewFootprint(view, bounds, frame, this.shadowDistanceM);
+    const grid = this.gridShift(frame, () => this.focusOf(frame, fp.eye, (fp.minX + fp.maxX) / 2, (fp.minY + fp.maxY) / 2, (fp.minZ + fp.maxZ) / 2));
+    const ox = dot(frame.right, wo) + grid.x;
+    const oy = dot(frame.up, wo) + grid.y;
+    const oz = dot(frame.forward, wo);
     const minX = fp.minX + ox;
     const maxX = fp.maxX + ox;
     const minY = fp.minY + oy;
@@ -1233,7 +1645,7 @@ export class Renderer {
       const n = Math.ceil(k.px / cell);
       const mask = k.mask;
       mask.fill(0);
-      for (let i = 0; i < d.length; i += 6) markBox(mask, n, k.frame, k.x0, k.y0, cell * k.texel, [d[i]!, d[i + 1]!, d[i + 2]!], [d[i + 3]!, d[i + 4]!, d[i + 5]!]);
+      for (let i = 0; i < d.length; i += 6) markBox(mask, n, k.frame, k.x0 - this.grid.x, k.y0 - this.grid.y, cell * k.texel, [d[i]!, d[i + 1]!, d[i + 2]!], [d[i + 3]!, d[i + 4]!, d[i + 5]!]);
       if (marked(mask) > KEPT_WHOLE_SHARE * n * n) whole = true;
       else {
         for (const g of maskRects(mask, n)) {
@@ -1286,34 +1698,78 @@ export class Renderer {
   /**
    * Shadow areas, second half of a frame: draws the planned rectangles into the map (each with the casters the
    * light's volume over that rectangle selects), then lets the layers select for the view again.
-   * Returns the number of rectangles drawn.
+   * With dynamic layers (`split`) the rectangles hold the static casters alone and go into a map that is kept; the
+   * sampled map is that map's copy with the dynamic casters drawn over every area, made again in a frame that drew
+   * a rectangle or whose dynamic casters changed (`dynamicDirty`). Returns the number of rectangles drawn.
    */
-  private drawAreas(st: AreaState, plan: AreaPlan, view: View, stats: { tris: number; calls: number }): number {
+  private drawAreas(st: AreaState, plan: AreaPlan, view: View, stats: { tris: number; calls: number }, split: boolean, dynamicDirty: boolean, dynamic: { tris: number; calls: number }): number {
     const device = this.device;
     const n = st.areas.length;
     let drawn = 0;
-    if (plan.draws.length > 0) device.target(this.shadowTarget);
+    const target = split ? (this.staticShadow ??= device.depthTarget(this.shadowMapSize)) : this.shadowTarget;
+    // A fade that starts: what the map holds of the area goes into the map before, ahead of the area's new draw.
+    let fades = 0;
+    for (let i = 0; i < n; i++) {
+      const L = st.lights[i]!;
+      if (L.fade > 0) fades++;
+      if (!L.fadeStart) continue;
+      L.fadeStart = false;
+      const x = n === 1 ? 0 : (i % 2) * st.px;
+      const y = n === 1 ? 0 : Math.floor(i / 2) * st.px;
+      device.copyDepthRect(this.shadowTarget, (this.prevShadow ??= device.depthTarget(this.shadowMapSize, n === 1)), x, y, st.px, st.px);
+      if (split) device.copyDepthRect(target, (this.prevStatic ??= device.depthTarget(this.shadowMapSize)), x, y, st.px, st.px);
+    }
+    if (plan.draws.length > 0) device.target(target);
+    const statics = split || !this.mapDynamic;
     for (const d of plan.draws) {
       const a = st.areas[d.area]!;
+      const L = st.lights[d.area]!;
       const partX = n === 1 ? 0 : (d.area % 2) * st.px;
       const partY = n === 1 ? 0 : Math.floor(d.area / 2) * st.px;
       for (const r of d.rects) {
         const halfW = ((r.x1 - r.x0) * a.blockM) / 2;
         const halfH = ((r.y1 - r.y0) * a.blockM) / 2;
-        const cx = (a.bx + r.x0) * a.blockM + halfW - plan.ox;
-        const cy = (a.by + r.y0) * a.blockM + halfH - plan.oy;
-        this.lightRender = orthoMatrix(plan.frame, cx, cy, plan.cz, halfW, halfH, plan.halfD);
-        const volume: CullVolume = { kind: 'box', axes: plan.frame, cx, cy, halfW, halfH };
-        for (const layer of this.layers) layer.cull?.(volume, 'shadow', view);
+        const cx = (a.bx + r.x0) * a.blockM + halfW - L.ox;
+        const cy = (a.by + r.y0) * a.blockM + halfH - L.oy;
+        this.lightRender = orthoMatrix(L.frame, cx, cy, L.cz, halfW, halfH, L.halfD);
+        const volume: CullVolume = { kind: 'box', axes: L.frame, cx, cy, halfW, halfH };
+        for (const layer of this.layers) if (!statics || layer.shadowCasters !== 'dynamic') layer.cull?.(volume, 'shadow', view);
         const x = partX + r.tx * st.blockPx;
         const y = partY + r.ty * st.blockPx;
         const w = (r.x1 - r.x0) * st.blockPx;
         const hgt = (r.y1 - r.y0) * st.blockPx;
         device.clearDepthRect(x, y, w, hgt);
         device.viewport(x, y, w, hgt);
-        this.drawPass('shadow', view, stats);
+        this.drawPass('shadow', view, stats, statics ? 'static' : 'all');
         drawn++;
       }
+    }
+    let dynamicDrawn = false;
+    if (split && (drawn > 0 || dynamicDirty)) {
+      // The sampled map: the kept static depth, then the dynamic casters over every area.
+      device.target(this.shadowTarget);
+      device.copyDepth(target, this.shadowTarget, this.shadowMapSize);
+      for (let i = 0; i < n; i++) {
+        const L = st.lights[i]!;
+        this.drawDynamicOver(st, i, st.areas[i]!, L.frame, L.ox, L.oy, L.cz, L.halfD, view, dynamic);
+      }
+      // The areas in a fade: the dynamic casters of now over the static ones of the map before too, each with that
+      // map's own plane, so that a moving caster has its one shadow in both maps and leaves no trace in the blend.
+      const before = this.prevShadow;
+      const beforeStatic = this.prevStatic;
+      if (fades > 0 && dynamicDirty && before && beforeStatic) {
+        device.target(before);
+        for (let i = 0; i < n; i++) {
+          const L = st.lights[i]!;
+          if (!(L.fade > 0)) continue;
+          const P = L.prev;
+          device.copyDepthRect(beforeStatic, before, n === 1 ? 0 : (i % 2) * st.px, n === 1 ? 0 : Math.floor(i / 2) * st.px, st.px, st.px);
+          this.drawDynamicOver(st, i, P.area, P.frame, P.ox, P.oy, P.cz, P.halfD, view, dynamic);
+        }
+      }
+      stats.tris += dynamic.tris;
+      stats.calls += dynamic.calls;
+      dynamicDrawn = true;
     }
     this.shadowKey = plan.key;
     if (plan.viewStale) {
@@ -1322,8 +1778,34 @@ export class Renderer {
       for (const layer of this.layers) visible += layer.cull?.(viewVolume, 'view', view) ?? 0;
       this.instancesVisible = visible;
       st.viewKey = plan.viewKey;
+    } else if (dynamicDrawn) {
+      // The dynamic layers were culled for the light: they select for the view again (the static ones kept theirs).
+      const viewVolume = view.cullVolume();
+      for (const layer of this.layers) if (layer.shadowCasters === 'dynamic') layer.cull?.(viewVolume, 'view', view);
     }
-    return drawn;
+    return drawn + (dynamicDrawn ? 1 : 0);
+  }
+
+  /**
+   * The dynamic casters over one whole area of the bound map: the area as it lies (`a`) on the plane `frame`, with
+   * the render origin along the plane (`ox`, `oy`) and the depth range (`cz`, `halfD`) of this frame.
+   */
+  private drawDynamicOver(st: AreaState, i: number, a: ShadowArea, frame: OrthoFrame, ox: number, oy: number, cz: number, halfD: number, view: View, dynamic: { tris: number; calls: number }): void {
+    const device = this.device;
+    const n = st.areas.length;
+    const partX = n === 1 ? 0 : (i % 2) * st.px;
+    const partY = n === 1 ? 0 : Math.floor(i / 2) * st.px;
+    for (const r of areaBlockRects(0, AREA_BLOCKS, 0, AREA_BLOCKS, a)) {
+      const halfW = ((r.x1 - r.x0) * a.blockM) / 2;
+      const halfH = ((r.y1 - r.y0) * a.blockM) / 2;
+      const cx = (a.bx + r.x0) * a.blockM + halfW - ox;
+      const cy = (a.by + r.y0) * a.blockM + halfH - oy;
+      this.lightRender = orthoMatrix(frame, cx, cy, cz, halfW, halfH, halfD);
+      const volume: CullVolume = { kind: 'box', axes: frame, cx, cy, halfW, halfH };
+      for (const layer of this.layers) if (layer.shadowCasters === 'dynamic') layer.cull?.(volume, 'shadow', view);
+      device.viewport(partX + r.tx * st.blockPx, partY + r.ty * st.blockPx, (r.x1 - r.x0) * st.blockPx, (r.y1 - r.y0) * st.blockPx);
+      this.drawPass('shadow', view, dynamic, 'dynamic');
+    }
   }
 
   /**
@@ -1333,6 +1815,8 @@ export class Renderer {
   private drawPass(pass: PassName, view: View, stats: { tris: number; calls: number }, casters: 'all' | 'static' | 'dynamic' = 'all'): void {
     const device = this.device;
     const base = this.passDrawState(pass);
+    // Kinds without a map: the pass that clears it draws no caster.
+    if (pass === 'shadow' && this.noShadowMap) return;
     const ctx = this.ctx;
     ctx.pass = pass;
     ctx.view = view;
@@ -1449,38 +1933,52 @@ export class Renderer {
     let hasDynamic = false;
     let dynamicDirty = false;
     for (const layer of this.layers) {
-      if (layer.shadowCasters !== 'dynamic') continue;
+      // Kinds without a map, and `'static'`, which leaves the dynamic layers out of its map: none is asked.
+      if (layer.shadowCasters !== 'dynamic' || this.noShadowMap || !this.mapDynamic) continue;
       hasDynamic = true;
       if (layer.shadowDirty?.()) dynamicDirty = true;
       if (layer.cullStale?.()) dynamicDirty = true;
     }
 
-    // The shadow modes with areas plan their own updates; the single fitted map below is then skipped. They have no
-    // static map of their own: a dynamic layer's change redraws all of it, as `invalidateShadows` would.
+    // The shadow modes with areas plan their own updates; the single fitted map below is then skipped. With dynamic
+    // layers they keep a map of the static casters, as the single map does: the first dynamic layer coming (that map
+    // is still empty) and the last one going (the sampled map still holds its casters) draw everything again.
     const areaState = this.areaState;
-    if (areaState && dynamicDirty) this.shadowKey = '';
+    if (areaState && hasDynamic !== this.hadDynamic) {
+      this.shadowKey = '';
+      // The map before was made with other casters than the maps of now.
+      this.fadeReset = true;
+    }
     // `reuse`: places named by `invalidateShadowsIn` changed what the layers hold. Their shadow may touch no part of the
     // map (a cell beyond the shadows' reach), but the layers select for the view again in any case, or the colour pass
     // would draw the list from before the change (a cell that arrived missing, one that left still drawn).
     const named = this.dirtyBoxes.length > 0;
+    // The direction the shadow map is drawn for: the light's, or one held in steps (`ShadowOptions.lightStepDeg`).
+    const shadowLight = this.shadowLightFor(toLight);
+    // The areas follow the light each by itself (`planAreas`).
     const plan = areaState ? this.planAreas(areaState, view, bounds, toLight) : null;
     if (plan && named) plan.viewStale = true;
     // Shadows depend on the view, the light direction and whatever the owner adds. Animation time is not in the key.
     // A kept map (`reuse`) does not depend on the view key: it is checked against the view's footprint instead.
     const kept = this.kept;
-    let shadowStale = !plan && (kept ? !this.singleKeyValid : !this.singleKeyHolds(view, toLight));
+    let shadowStale = !plan && (kept ? !this.singleKeyValid : !this.singleKeyHolds(view, shadowLight));
     if (!plan && !shadowStale) for (const layer of this.layers) if (layer.shadowCasters !== 'dynamic' && layer.cullStale?.()) shadowStale = true;
     // The first dynamic layer (the kept static map is still empty) and the last one gone (the sampled map still
     // holds its casters) both need a whole new map.
     if (!plan && hasDynamic !== this.hadDynamic) shadowStale = true;
     this.hadDynamic = hasDynamic;
+    // Without a map (`kind` `'off'`, `'blob'`): one fit whose pass draws no caster clears the map, then nothing.
+    if (this.noShadowMap) {
+      shadowStale = !this.noShadowMapCleared;
+      this.noShadowMapCleared = true;
+    }
     let keptRects: readonly number[] | null = null;
     if (kept) {
-      const k = this.planKept(kept, view, bounds, toLight, shadowStale);
+      const k = this.planKept(kept, view, bounds, shadowLight, shadowStale);
       shadowStale = k.whole;
       keptRects = k.rects;
     } else if (shadowStale) {
-      const fit = this.fitLight(view, bounds, toLight);
+      const fit = this.fitLight(view, bounds, shadowLight);
       this.lightRender = orthoMatrix(fit.frame, fit.cx, fit.cy, fit.cz, fit.half, fit.half, fit.halfD, this.singleRender);
       // Reading matrix: the same projection, just squeezed into the used part of the texture.
       const k = this.shadowPx / mapSize;
@@ -1540,6 +2038,7 @@ export class Renderer {
     dynamic.tris = dynamic.calls = 0;
     let shadowUpdates = 0;
     let shadowTexels = 0;
+    let shadowFades = 0;
     const lightVolume = this.lightVolume;
     const parts = keptRects && keptRects.length > 0 && !shadowStale ? keptRects : null;
     if (!plan && this.lightFit && lightVolume && (shadowStale || parts || (hasDynamic && dynamicDirty))) {
@@ -1583,7 +2082,7 @@ export class Renderer {
         shadow.tris += dynamic.tris;
         shadow.calls += dynamic.calls;
       }
-      if (all) this.keepSingleKey(view, toLight);
+      if (all) this.keepSingleKey(view, shadowLight);
       // For the passes that follow only what is actually in the image.
       const key = view.key();
       const viewMoved = !this.viewVolume || key !== this.viewVolumeKey;
@@ -1619,8 +2118,9 @@ export class Renderer {
       this.instancesVisible = staticVisible + dynamicVisible;
     }
     if (areaState && plan) {
-      shadowUpdates = this.drawAreas(areaState, plan, view, shadow);
+      shadowUpdates = this.drawAreas(areaState, plan, view, shadow, hasDynamic, dynamicDirty, dynamic);
       shadowTexels = plan.texels;
+      for (const l of areaState.lights) if (l.fade > 0) shadowFades++;
     }
 
     // Main passes.
@@ -1632,6 +2132,8 @@ export class Renderer {
     // Held for every layer of the main passes (`TEXTURE_UNITS`): a layer that leaves them is caught (`heldUnits`).
     if (areaState) device.holdTexture(SHADOW_HORIZON_UNIT, this.shadowHorizon?.texture ?? areaState.noHorizon);
     device.holdTexture(SHADOW_MAP_UNIT, this.shadowTarget.texture);
+    // The map before, for the areas in a light fade; no other lookup reads it, so outside a fade the map itself stands in.
+    if (areaState?.fade) device.holdTexture(SHADOW_PREV_UNIT, (this.prevShadow ?? this.shadowTarget).texture);
     if (this.mode === 'data') this.drawPass('data', view, main);
     else {
       this.drawPass('color', view, main);
@@ -1653,6 +2155,7 @@ export class Renderer {
       instancesVisible: this.instancesVisible,
       shadowUpdates,
       shadowTexels,
+      shadowFades,
     };
     return this.lastStats;
   }
@@ -1864,6 +2367,14 @@ export class InstancedLayer implements Layer {
       ctx.count(m.triangles * m.instances);
     }
   }
+}
+
+/** Turns a matrix into clip space (−1…1) into one into 0…1 on all three axes, in place. */
+function toUnitRange(m: Float32Array): void {
+  for (let c = 0; c < 16; c += 4) for (let r = 0; r < 3; r++) m[c + r] = m[c + r]! * 0.5;
+  m[12] = m[12]! + 0.5;
+  m[13] = m[13]! + 0.5;
+  m[14] = m[14]! + 0.5;
 }
 
 /** Writes four floats at `o`. */

@@ -427,6 +427,8 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
           this.undo.push(this.env.onWeatherChange(listener));
         },
       };
+      // A light fade of the shadows changes the picture until it ends, also when nothing else moves.
+      this.undo.push(this.animateWhile(() => this.renderer.shadowFading));
       this.loop = new FrameLoop({
         render: () => {
           if (!advanced) this.frameSeconds = 0;

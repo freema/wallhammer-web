@@ -56,6 +56,23 @@ With shadow reuse enabled, call `renderer.invalidateShadowsIn` for both the prev
 render space before drawing a changed pose. On removal only the previous bounds need invalidation.
 Run `node tools/streaming/check.ts shadow-reuse-moving-caster` from the repository root to check both map modes.
 
+## Steady shadows
+
+Open <http://localhost:5281/minimal-3d/shadow-steady.html>. Boxes, trees and thin posts stand on a flat ground whose
+world origin is 100 km away and the sun moves (`sun=0.125` degrees a second by default). A box drives in a circle, a
+figure walks and reeds sway as dynamic casters. The links under the picture and the key K switch the kind of shadow
+(`?kind=full`, `static`, `blob`, `off`), the older modes with the light's step, the sun's speed and what the camera
+does (stand, turn in place, walk; `fault` swings the light in alternate frames on purpose). The kinds full and static
+blend from one step of the light to the next (`ShadowOptions.lightFadeS`); `&fade=0`, the link "fade off" and the key
+F turn the blend off, so that every step shows at once, and `&fade=0.5` sets its length in seconds.
+
+`node tools/shot/shadow-flicker.mjs` (host, real GPU) plays every phase frame by frame and prints the share of the
+picture that changes and changes back in the next frame, and the jump (how far one frame's change stands out over the
+usual frame: a shadow that steps); `--check` passes when standing under the moving sun stays within its bounds over
+the sun at rest for the kinds full, static and blob, and the planted fault (played with the fade off) fails them.
+`--sheet 24` also saves a sheet of 24 frames in a row with what changed between them, per crop of the picture. The
+pictures and numbers go to `internal/shadow-flicker/`.
+
 ## Files
 
 | File | Contents |

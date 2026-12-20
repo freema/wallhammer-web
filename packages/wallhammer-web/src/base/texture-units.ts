@@ -23,10 +23,15 @@ export const TEXTURE_UNITS = {
   atmosphereTables: 14,
   /** The light horizon: bound by the renderer at the start of the main passes, with a shadow mode that has areas. */
   shadowHorizon: 15,
+  /**
+   * The shadow map of the light direction before the last step: bound by the renderer at the start of the main
+   * passes when the light fade is built in (`ShadowOptions.lightFadeS`); outside a fade the shadow map itself.
+   */
+  shadowMapPrev: 16,
 } as const;
 
-/** The units that hold a texture every later layer reads: the shadow map, the cloud shadow, the tables, the horizon. */
-export const HELD_TEXTURE_UNITS: readonly number[] = [TEXTURE_UNITS.shadowMap, TEXTURE_UNITS.cloudShadow, TEXTURE_UNITS.atmosphereTables, TEXTURE_UNITS.shadowHorizon];
+/** The units that hold a texture every later layer reads: the shadow map, the cloud shadow, the tables, the horizon, the shadow map of the light fade. */
+export const HELD_TEXTURE_UNITS: readonly number[] = [TEXTURE_UNITS.shadowMap, TEXTURE_UNITS.cloudShadow, TEXTURE_UNITS.atmosphereTables, TEXTURE_UNITS.shadowHorizon, TEXTURE_UNITS.shadowMapPrev];
 
 /**
  * The units a layer binds its own textures on during its own `prepare` or `draw`, `first` to `last` inclusive. They
@@ -58,6 +63,8 @@ export function heldTextureUnitName(unit: number): string | null {
       return "the atmosphere's tables";
     case TEXTURE_UNITS.shadowHorizon:
       return 'the light horizon';
+    case TEXTURE_UNITS.shadowMapPrev:
+      return 'the shadow map of the light fade';
     default:
       return null;
   }

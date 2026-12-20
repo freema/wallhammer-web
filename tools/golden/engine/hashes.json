@@ -44,7 +44,7 @@
   "gen-tex CodeStamp (outlines with a hole, discs, footprints; four parts = at once; small shapes keep their area)": "11aff40f6df042a5",
   "core LevelFade (scripted value path: dead band, timed transition, limit; neighbouring levels cover every fragment once)": "5fbd15285f95d934",
   "render shadow areas (a scripted focus path: every block where the lookup reads it, only uncovered blocks drawn; block size ladder; light frames)": "9b669fb8fd79f82f",
-  "render shadow frames (a renderer with a stand-in device, snapped and cascades: every lookup of a frame lands on the texel and depth the point was drawn to; pans, zooms, a moved origin, light above and drifting)": "53d89d52bc6efda9",
+  "render shadow frames (a renderer with a stand-in device, snapped and cascades: every lookup of a frame lands on the texel and depth the point was drawn to; pans, zooms, a moved origin, light above and drifting)": "7c1a0622f5a72b86",
   "gen-tex light horizon (surface with a block, a ring and a disc lit from four directions; packed heights)": "ce6f8ff20e22a3d0",
   "gen-mesh bisectSurface (three tolerances, skirts, a cut side, a clipped square: indices in range, fewer triangles with more tolerance)": "c78a4a3411aad27e",
   "gen-mesh packMesh (loose triangles indexed per span, a span alone equals its bytes in the whole, positions within half a step; packed layout and material)": "eb5461ef964e0a8b",

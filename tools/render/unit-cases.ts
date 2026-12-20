@@ -179,12 +179,13 @@ async function plan(): Promise<Result> {
   const pairs: [string, number, number][] = [
     ['SHADOW_MAP_UNIT', render.SHADOW_MAP_UNIT, U.shadowMap],
     ['SHADOW_HORIZON_UNIT', render.SHADOW_HORIZON_UNIT, U.shadowHorizon],
+    ['SHADOW_PREV_UNIT', render.SHADOW_PREV_UNIT, U.shadowMapPrev],
     ['CLOUD_SHADOW_UNIT', env.CLOUD_SHADOW_UNIT, U.cloudShadow],
     ['ATMOSPHERE_TABLE_UNIT', env.ATMOSPHERE_TABLE_UNIT, U.atmosphereTables],
   ];
   for (const [name, a, b] of pairs) if (a !== b) problems.push(`${name} ${a} ≠ TEXTURE_UNITS ${b}`);
   const held = [...base.HELD_TEXTURE_UNITS].join(',');
-  if (held !== '0,12,14,15') problems.push(`HELD_TEXTURE_UNITS ${held}`);
+  if (held !== '0,12,14,15,16') problems.push(`HELD_TEXTURE_UNITS ${held}`);
   const { first, last } = base.LAYER_TEXTURE_UNITS;
   if (first !== 1 || last !== 11) problems.push(`LAYER_TEXTURE_UNITS ${first}–${last}`);
   for (let i = 0; i <= last - first; i++) if (base.layerTextureUnit(i) !== first + i) problems.push(`layerTextureUnit(${i}) = ${base.layerTextureUnit(i)}`);

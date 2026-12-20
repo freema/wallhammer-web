@@ -126,6 +126,15 @@ export function pushInstance(set: InstanceSet, m: ArrayLike<number>, a = 1, b = 
 export interface InstanceSetLayerOptions extends Omit<MeshLayerOptions, 'mesh'> {
   /** Point lights: every draw sees the whole selection of the set (`PointLightSet.bindAll`). Default none. */
   lights?: PointLightSet | null;
+  /**
+   * `'dynamic'` (default): the casting sets move; the renderer draws them over the kept static shadow map when one
+   * changed, and the shadow kind `'static'` leaves them out of its map. `'static'`: the casting sets stand in the
+   * world (a quay, a cairn): they are drawn into the kept map with the other static casters, in every kind, and an
+   * upload does not draw the map again (a moved render origin rewrites every record without moving anything). Adding
+   * or removing a casting set draws the shadows again; after any other change of what casts (a set moved, shown,
+   * hidden, emptied or filled) call `Renderer.invalidateShadows` yourself.
+   */
+  shadowCasters?: 'static' | 'dynamic';
 }
 
 /** The GPU side of one set, shared by every layer of one device that draws it. */
@@ -159,8 +168,8 @@ interface Entry {
  * (`INSTANCE_SET_GLSL`, `instanceSetAttribs`).
  */
 export class InstanceSetLayer extends MeshLayer {
-  /** Its casters move: drawn over the kept static shadow map. */
-  readonly shadowCasters = 'dynamic' as const;
+  /** `'dynamic'`: its casters move and are drawn over the kept static shadow map; `'static'`: they stand and are part of it (`InstanceSetLayerOptions.shadowCasters`). */
+  readonly shadowCasters: 'static' | 'dynamic';
   /** Point lights for the colour pass. */
   lights: PointLightSet | null;
   /** Triangles of all visible instances after the last upload. */
@@ -178,6 +187,7 @@ export class InstanceSetLayer extends MeshLayer {
     this.renderer = renderer;
     this.device = renderer.device;
     this.lights = o.lights ?? null;
+    this.shadowCasters = o.shadowCasters ?? 'dynamic';
     this.stopUpload = renderer.onBeforeFrame(() => this.upload());
   }
 
@@ -206,7 +216,7 @@ export class InstanceSetLayer extends MeshLayer {
     const mesh = this.renderer.createMesh(set.mesh, this.material, shared.instances);
     mesh.instances = shared.count;
     this.entries.push({ set, mesh, shared, version: shared.version, shown: set.visible });
-    if (set.castShadow) this.shadowChanged = true;
+    if (set.castShadow) this.casterChanged();
   }
 
   /** Takes a set out and deletes its GPU objects (the instance buffer once no layer holds the set). Returns whether it was there. */
@@ -220,8 +230,14 @@ export class InstanceSetLayer extends MeshLayer {
       this.device.deleteInstances(e.shared.instances);
       if (sharedOf.get(set) === e.shared) sharedOf.delete(set);
     }
-    if (set.castShadow) this.shadowChanged = true;
+    if (set.castShadow) this.casterChanged();
     return true;
+  }
+
+  /** A casting set came or went: the dynamic casters are drawn again, or (static casters) the whole map. */
+  private casterChanged(): void {
+    if (this.shadowCasters === 'dynamic') this.shadowChanged = true;
+    else if (this.passes.has('shadow')) this.renderer.invalidateShadows();
   }
 
   /** Stops the per-frame upload hook (call when the layer is dropped for good). */
@@ -261,7 +277,7 @@ export class InstanceSetLayer extends MeshLayer {
    * layer that does not draw in the shadow pass, and for one none of whose sets ever cast shadows.
    */
   shadowDirty(): boolean {
-    return this.shadowChanged && this.passes.has('shadow');
+    return this.shadowCasters === 'dynamic' && this.shadowChanged && this.passes.has('shadow');
   }
 
   /**

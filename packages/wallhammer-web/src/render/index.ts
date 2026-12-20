@@ -4,7 +4,7 @@
 
 export { NOISE, PIXEL_SIZE_GLSL, frameBlockFloats, shaderHeader } from './glsl.ts';
 export type { FrameSlotSizes, FrameSlotsGlsl, HeaderExtra } from './glsl.ts';
-export { DEPTH_FS, DEPTH_VS, SHADOW_AREAS_MAX, SHADOW_HORIZON_UNIT } from './shadow-glsl.ts';
+export { DEPTH_FS, DEPTH_VS, SHADOW_AREAS_MAX, SHADOW_HORIZON_UNIT, SHADOW_PREV_UNIT } from './shadow-glsl.ts';
 export { InstancedLayer, Material, MeshLayer, Renderer, SHADOW_MAP_UNIT, cullInstances } from './renderer.ts';
 export { PieceLayer } from './pieces.ts';
 export { checkInclude, expandIncludes } from './includes.ts';
@@ -43,11 +43,14 @@ export type {
   RendererOptions,
   SceneBounds,
   ShadowHorizon,
+  ShadowKind,
   ShadowMode,
   ShadowOptions,
   ShadowSettings,
   ShadowState,
 } from './renderer.ts';
+export { BLOB_SHADOW_FLOATS, BLOB_SHADOW_LIFT_M, BLOB_SHADOW_MATERIAL, BlobShadowLayer, blobShadowCorner, blobShadowsShown, packBlobShadows } from './blob-shadows.ts';
+export type { BlobShadow, BlobShadowOptions } from './blob-shadows.ts';
 export { DUST_LIFE_S, TransientLayer } from './transient.ts';
 export type { TransientBatch, TransientStats } from './transient.ts';
 export { RIG_POSE_GLSL, RigLayer } from './rig.ts';

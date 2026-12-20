@@ -1362,6 +1362,18 @@ export class Device {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.boundFbo);
   }
 
+  /** Copies a rectangle of one depth target into the same place of another of the same size (`copyDepth` for a part). */
+  copyDepthRect(from: DepthTarget, to: DepthTarget, x: number, y: number, w: number, h: number): void {
+    const a = (from as DepthTargetImpl).fbo;
+    const b = (to as DepthTargetImpl).fbo;
+    if (!a || !b || w <= 0 || h <= 0) return;
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, a);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, b);
+    gl.blitFramebuffer(x, y, x + w, y + h, x, y, x + w, y + h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.boundFbo);
+  }
+
   viewport(x: number, y: number, w: number, h: number): void {
     this.gl.viewport(x, y, w, h);
   }

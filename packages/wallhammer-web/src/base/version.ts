@@ -2,4 +2,4 @@
 // differs from the "version" of packages/wallhammer-web/package.json: bump both together.
 
 /** The version of `wallhammer-web` this code belongs to (the package's "version"). */
-export const ENGINE_VERSION = '0.13.0';
+export const ENGINE_VERSION = '0.13.1';

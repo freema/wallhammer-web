@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.13.1
+
 ### Changed
 
 - `StreamedWorld` culls and draws with less work on the CPU, drawing the same: each cell keeps its render-space box (placed again when the render origin moves) and the level of detail of each batch (chosen again when the eye, the ranges or the box change); `cull` fills reused lists and, per material, the cells that draw with it (no scan of the list per material); the draw order of the materials is kept (made again when a cell brings a material not met before); the per-material and per-cell closures, the `{ vec4 }` objects per draw, the copies of the frame's counters and the strings of the shadow bands' signatures are gone. A pass sets `u_cellOffset`, `u_cellLevel`, `u_cellMorph` and `u_whFade` once per cell and program instead of before every mesh and batch, so fewer `uniform*` calls reach WebGL; every draw sees the same values as before. Measured on a fake device in Node (1,100 to 1,800 draws per colour pass, one colour and three shadow passes a frame): cull and draw 0.30 → 0.20 ms a frame without the blend, 0.61 → 0.40 ms with it, and about 0.75 → 0.08 MB (1.6 → 0.17 MB with the blend) of short-lived objects a frame.

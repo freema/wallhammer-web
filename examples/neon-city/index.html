@@ -7,7 +7,8 @@
     <title>Wallhammer Web: neon city</title>
     <style>
       html, body { margin: 0; height: 100%; background: #1b0f1b; overflow: hidden; }
-      canvas#view { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: crosshair; }
+      #stage { position: fixed; inset: 0; --wh-deck-panel: #140b18; --wh-deck-line: #4a2352; --wh-pad-fill: #28142f; --wh-pad-line: #6b3a78; --wh-pad-ink: #f6e8ff; --wh-pad-held: #7d2f8c; --wh-pad-font: 600 16px/1 ui-monospace, Menlo, monospace; --wh-pad-gap: 6px; --wh-pad-height: 96px; --wh-pad-height-corner: 80px; --wh-pad-width: 13%; }
+      canvas#view { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
       #overlay { position: fixed; left: 10px; top: 10px; margin: 0; padding: 8px 10px; font: 11px/1.45 ui-monospace, Menlo, monospace;
         color: #f2f4f6; background: rgba(12, 8, 16, 0.66); border-radius: 4px; pointer-events: none; white-space: pre; }
       #overlay.hidden, #info.hidden, #hud.hidden, #help.hidden { display: none; }
@@ -16,12 +17,13 @@
       #hud { bottom: 64px !important; }
       #hud { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 6px 12px; font: 13px/1.4 ui-monospace, Menlo, monospace;
         color: #f6e8ff; background: rgba(12, 8, 16, 0.6); border-radius: 4px; pointer-events: none; white-space: pre; }
+      #stage[data-touch] ~ #hud { top: calc(8px + env(safe-area-inset-top)); bottom: auto !important; width: max-content; max-width: calc(100vw - 40px); font-size: 12px; white-space: pre-wrap; text-align: center; }
       #info { position: fixed; right: 10px; bottom: 100px; margin: 0; padding: 8px 10px; font: 11px/1.45 ui-monospace, Menlo, monospace;
         color: #f2f4f6; background: rgba(12, 8, 16, 0.66); border-radius: 4px; pointer-events: none; white-space: pre; max-width: calc(100vw - 40px); overflow: hidden; }
     </style>
   </head>
   <body>
-    <canvas id="view"></canvas>
+    <div id="stage"><canvas id="view"></canvas></div>
     <pre id="overlay"></pre>
     <pre id="info"></pre>
     <pre id="help"></pre>

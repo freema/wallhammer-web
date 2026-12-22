@@ -15,20 +15,24 @@
 //   lights=0: no point lights                        levels=1: tint by quadtree level (key L)
 //   sun=<degrees>: the sun's angle from the start's zenith (0 noon over the start, 90 sunset, 112 the default night,
 //   270 sunrise)                                      day=<minutes>: one turn of the planet (default 24, 0 holds the sun)
+//   packed=1: the bloom's targets in 32 bits a pixel instead of 64 (`packedColor`; the default on a touch screen)
+//   touch=1: pads for thumbs, and the page starts in a flying car (the default where the pointer is a finger)
+//   pr=<cap>: cap of the canvas pixel ratio, or auto: picked from the frame times (the default on a touch screen)
+//   sound=0: start muted (key B; silent until the first press in any case)
 //   src=main: cells made on the main thread          cells, px: cell budget and tolerance in pixels; gpu: MB ceiling
 // Controls: W A S D fly along the view, E / Q up and down, Shift fast, drag looks, wheel speed; the speed follows the
 // height. F the descent, 1 orbit, 2 street, L levels, G glow, P pause (the sun too), T the sun a quarter turn on,
 // I features, H panel. Enter takes a flying car
 // (W / S thrust, A / D turn, arrows or E / Q climb, Shift boost, V another car; a drag turns the camera round the craft,
 // the wheel moves it nearer or farther, C puts it back) and gives it back. U turns the debug tools (panel, features,
-// levels) off and on together, M hides the menu of keys at the bottom.
+// levels) off and on together, M hides the menu of keys at the bottom, B turns the sound off and on.
 
 import { DEFAULT_WEATHER, definePalette } from 'wallhammer-web';
 import type { WeatherState } from 'wallhammer-web';
 import type { WorldPos } from 'wallhammer-web/gen-core';
 import { FreeRig } from 'wallhammer-web/camera';
 import { atmosphereFor } from 'wallhammer-web/env';
-import { bindFreeInput, bindKeys, pageParams, workersAvailable } from 'wallhammer-web/platform';
+import { bindFreeInput, bindKeys, liveText, pageParams, workersAvailable } from 'wallhammer-web/platform';
 import { DEFAULT_STREAMING, GeneratorCellProvider, streamingProjectionScale } from 'wallhammer-web/world';
 import type { CellProvider, StreamingConfig } from 'wallhammer-web/world';
 import { MeshLayer, PointLightSet } from 'wallhammer-web/render';
@@ -44,6 +48,9 @@ import type { DescentPlan } from './flight.ts';
 import { BLOCKS_PER_FACE, RADIUS_M, SHAPE, blockDirection, planeToWorld } from './layout.ts';
 import { CRAFT_VARIANTS, SolidCache, advanceCraft, craftAxes, craftHeadingDeg, craftMesh, craftMeshBasis, craftPlane, craftPlumeMesh } from './craft.ts';
 import type { CraftInput, CraftState } from './craft.ts';
+import { craftControls } from './craft-input.ts';
+import { CitySounds } from './sounds.ts';
+import { PagePixels, onTouch } from '../../shared/src/hand.ts';
 import { insideAny } from './solids.ts';
 import { WALKER_MATERIAL, CAR_MATERIAL, CITY_MATERIAL, CLOUD_MATERIAL, CRAFT_MATERIAL, DECK_M, GLOW_MATERIAL, GROUND_MATERIAL, PLUME_MATERIAL, SHIP_MATERIAL, SIGN_MATERIAL, SKY_MATERIAL } from './shaders.ts';
 import { carMeshFar, carMeshNear, lightningAt, shellMesh, shipsMesh, skyBoxMesh, walkerMeshFar, walkerMeshNear } from './traffic.ts';
@@ -77,6 +84,9 @@ let showLevels = q.text('levels') === '1';
 let glowGain = num('glow', 1, 0, 100);
 const fogDensity = num('fog', 0.00045, 0, 1);
 const FOV_DEG = 55;
+/** Held in a hand: pads, less bandwidth for the colours, pixels by the clock. */
+const touch = onTouch(q);
+const pixels = new PagePixels(q, touch, 0);
 const MB = 1024 * 1024;
 
 // --- Bloom ------------------------------------------------------------------------------------------------------------
@@ -90,12 +100,14 @@ const bloomAsked = Object.fromEntries(
   }),
 );
 const CITY_BLOOM = { strength: 0.7, threshold: 0.9, knee: 0.6, radius: 0.035 };
-const bloomRendererOptions = BLOOM.asked ? { bloom: { ...CITY_BLOOM, ...bloomAsked } } : {};
+/** Half the bytes a pixel for the main target and the glow, at the price of faint steps in smooth bright gradients. */
+const packedColor = q.given('packed') ? q.text('packed') === '1' : touch;
+const bloomRendererOptions = BLOOM.asked ? { bloom: { ...CITY_BLOOM, ...bloomAsked }, packedColor } : {};
 /** The bloom pass as it really runs: on, or off with the reason (a main target without half floats cannot carry it). */
 function bloomState(): string {
   const b = renderer.bloom?.stats();
   if (!b) return BLOOM.asked ? 'off (not available)' : 'off';
-  if (b.format !== 'rgba16f') return `off (${b.format})`;
+  if (b.format === 'rgba8') return `off (${b.format})`;
   if (!b.active) return `off (strength ${b.settings.strength})`;
   return `on (${b.format}, ${b.levels} levels from ${b.first}, ${(b.bytes / 1048576).toFixed(1)} MB${b.gpuMs !== null ? `, ${b.gpuMs.toFixed(2)} ms` : ''})`;
 }
@@ -171,6 +183,7 @@ const engine = createEngine({
     radialUp: SHAPE.radial,
     ...bloomRendererOptions,
   },
+  ...(pixels.cap !== undefined ? { maxPixelRatio: pixels.cap } : {}),
   environment: { mode: 'day', site: { latitudeDeg: 0, longitudeDeg: 0, dayOfYear: 300, utcOffsetHours: 0 }, hour: 0, hoursPerSecond: 0, weather: WEATHER[weatherName] ?? {}, wind: { fromDeg: 200, speedMps: 7 } },
   atmosphere: atmosphereFor(RADIUS_M, AIR_M),
   orbitControls: false,
@@ -279,16 +292,9 @@ let lastDriveMs = 0;
  * wheel set them while driving, C puts the camera back behind the craft. */
 const orbit = { yaw: 0, pitch: 0, zoom: 1 };
 const resetOrbit = (): void => void ((orbit.yaw = 0), (orbit.pitch = 0), (orbit.zoom = 1));
-const held = new Set<string>();
-window.addEventListener('keydown', (e) => void held.add(e.code));
-window.addEventListener('keyup', (e) => void held.delete(e.code));
-window.addEventListener('blur', () => held.clear());
-const craftInput = (): CraftInput => ({
-  thrust: (held.has('KeyW') ? 1 : 0) - (held.has('KeyS') ? 1 : 0),
-  turn: (held.has('KeyD') || held.has('ArrowRight') ? 1 : 0) - (held.has('KeyA') || held.has('ArrowLeft') ? 1 : 0),
-  climb: (held.has('ArrowUp') || held.has('KeyE') || held.has('Space') ? 1 : 0) - (held.has('ArrowDown') || held.has('KeyQ') ? 1 : 0),
-  boost: held.has('ShiftLeft') || held.has('ShiftRight'),
-});
+const stage = document.querySelector<HTMLElement>('#stage')!;
+if (touch) stage.dataset.touch = '';
+const craftInput = craftControls(stage, engine.canvas, touch, () => engine.invalidate()).read;
 /** A car slot of a lane over the avenue by the tallest tower: where `#drive=1` starts, in the traffic. */
 function laneStart(): CraftState {
   const bi = Math.round(avenueX / BLOCK_M);
@@ -396,6 +402,7 @@ function drive(now: number): void {
   rig.rollRad = c.bank * 0.5;
 }
 const hud = document.querySelector<HTMLDivElement>('#hud') ?? document.createElement('div');
+const showHud = liveText(hud);
 
 // Signs flicker, screens play and cars fly: the loop keeps drawing while the animation clock runs.
 engine.animateWhile(() => env.time.playing || flight !== null || driving);
@@ -501,6 +508,9 @@ function applyFlight(f: Flight): void {
 
 // --- Frame -----------------------------------------------------------------------------------------------------------
 let raining = true;
+const sounds = new CitySounds(q.text('sound') === '0');
+/** The lightning window whose thunder is under way. */
+let thundered = -1;
 function applyWeather(): void {
   env.setWeather({ ...DEFAULT_WEATHER, ...(WEATHER[weatherName] ?? {}), ...(raining ? {} : { precipitation: 0 }) });
 }
@@ -577,6 +587,8 @@ renderer.onBeforeFrame(() => {
   const epoch = Math.floor(t / CAR_PERIOD_S);
   // Lightning in rain and storm (the weather's rain, also seen from above the deck where nothing falls on the eye).
   const bolt = lightningAt(seed, t, Math.min(0.6, (WEATHER[weatherName]?.precipitation ?? 0) * 0.7));
+  const heightM = SHAPE.altitude(eyeW);
+  sounds.frame({ heightM, rain: raining ? (WEATHER[weatherName]?.precipitation ?? 0) : 0, craft: driving && craft ? { speed: craft.speed, thrust: thrustShown } : null });
   const uniforms = {
     u_eye: { vec3: eye },
     u_glow: { vec4: [glowGain, 1, 0, 0] as [number, number, number, number] },
@@ -614,6 +626,10 @@ function flashUniform(bolt: { flash: number; window: number; offset?: [number, n
   const d = strike.d;
   const at: V3 = [d[0] * (RADIUS_M + DECK_M), d[1] * (RADIUS_M + DECK_M), d[2] * (RADIUS_M + DECK_M)];
   const away = Math.hypot(at[0] - eyeW[0], at[1] - eyeW[1], at[2] - eyeW[2]);
+  if (thundered !== bolt.window) {
+    thundered = bolt.window;
+    sounds.thunder(away);
+  }
   const f = bolt.flash;
   return [f * Math.exp(-away / 6000), d[0] * f, d[1] * f, d[2] * f];
 }
@@ -746,7 +762,8 @@ function applyView(v: ViewSpec): void {
   else if (Number.isFinite(r) && r >= RADIUS_M + 1 && r <= RADIUS_M + 300_000) rig.setState({ position: [hx, hy, hz], yawDeg: num('yaw', 0, -720, 720), pitchDeg: num('pitch', 0, -90, 90) });
   else applyView(PRESETS.find((p) => p.name === 'street')!);
 }
-const driveAtStart = q.text('drive') === '1';
+// There are pads for the craft but none for the free flight: a touch screen starts in one, unless the hash asks for a view.
+const driveAtStart = q.text('drive') === '1' || (touch && !['view', 'x', 'fly'].some((k) => q.given(k)));
 const driveFromPlace = driveAtStart && Number.isFinite(num('x', NaN)) && !q.text('view');
 // Driving wins over a pending descent.
 if (driveAtStart) pendingFlight = false;
@@ -762,6 +779,9 @@ const FEATURES = [
   '* fade                          dither fade between a cell\'s forms and the car LODs',
   '* materialOrder                 the additive glow after everything opaque',
   '* RendererOptions.bloom         half-float target, glow of what passes the threshold',
+  '  packedColor, PixelBudget      half the bytes a pixel and as many pixels as there is time for (phones)',
+  '  TouchDeck, bindPresses        pads for thumbs beside the keys of the craft',
+  '  SoundDesk                     the hum, the rain, the thrusters and the thunder, made by code',
   '* kept shadow maps              shadows: { reuse }',
   '  radialUp, depth reversed      the planet\'s up in every material; a metre and the whole planet in one view',
   '  atmosphere (atmosphereFor)    stars, the lit limb, env.observer: a sun that goes round the planet (T)',
@@ -793,7 +813,7 @@ function helpText(): string {
       ? 'CRAFT   W/S thrust · A/D turn · E/Q or ↑/↓ climb · Shift boost · drag: camera round the craft · wheel: nearer/farther · C camera back · V another craft · Enter leave'
       : 'FLIGHT  WASD fly · E/Q up/down · Shift fast · drag look · wheel speed · Enter take a craft · F descent from orbit · 1 orbit · 2 street',
     `SUN     T quarter turn · now ${fmt(sunDegNow(), 0)}° from the start's zenith (0 noon, 90 sunset, 270 sunrise) · ${dayMinutes > 0 ? `a turn in ${fmt(dayMinutes, 0)} min${env.time.playing ? '' : ', held by P'}` : 'held (#day=0)'}`,
-    `DEBUG   U all tools ${mark(debugToolsOn())} · H panel ${mark(!overlay.classList.contains('hidden'))} · I engine features ${mark(!(info?.classList.contains('hidden') ?? true))} · L cell levels ${mark(showLevels)} · G glow ${mark(glowGain > 0)} · P pause ${mark(!env.time.playing)} · M this menu`,
+    `DEBUG   U all tools ${mark(debugToolsOn())} · H panel ${mark(!overlay.classList.contains('hidden'))} · I engine features ${mark(!(info?.classList.contains('hidden') ?? true))} · L cell levels ${mark(showLevels)} · G glow ${mark(glowGain > 0)} · P pause ${mark(!env.time.playing)} · B sound ${mark(!sounds.desk.muted)} · M this menu`,
   ].join('\n');
 }
 const KEYS: Record<string, () => void> = {
@@ -805,7 +825,11 @@ const KEYS: Record<string, () => void> = {
   KeyI: () => void info?.classList.toggle('hidden'),
   KeyG: () => void (glowGain = glowGain > 0 ? 0 : 1),
   // Pause stops the animation clock (signs, screens, cars, rain); the loop then rests until something moves.
-  KeyP: () => env.time.toggle(),
+  KeyP: () => {
+    env.time.toggle();
+    sounds.desk.paused = !env.time.playing;
+  },
+  KeyB: () => void (sounds.desk.muted = !sounds.desk.muted),
   // The sun a quarter turn on (its run goes on from there).
   KeyT: () => setSun(sunDegNow() + 90),
   KeyF: () => void (driving ? undefined : (flight = flight ? null : newFlight())),
@@ -881,7 +905,7 @@ setInterval(() => {
   }
   if (driving && craft) {
     const h = SHAPE.altitude(craft.pos);
-    hud.textContent = `${fmt(Math.abs(craft.speed) * 3.6)} km/h   height ${fmt(h)} m   heading ${fmt(craftHeadingDeg(craft))}°   climb ${fmt(craft.vUp, 1)} m/s${craftInput().boost ? '   BOOST' : ''}`;
+    showHud(`${fmt(Math.abs(craft.speed) * 3.6)} km/h   height ${fmt(h)} m   heading ${fmt(craftHeadingDeg(craft))}°   climb ${fmt(craft.vUp, 1)} m/s${craftInput().boost ? '   BOOST' : ''}`);
   }
   const h = viewHash();
   if (h !== lastHash && !scripted && !flight) {
@@ -1007,5 +1031,10 @@ exposeScriptApi(engine, {
     finishFades: { run: (): void => (world.finishFades(), engine.renderNow()), description: 'Ends every fade at once and draws.' },
   },
 });
+if (touch) {
+  setDebugTools(false);
+  help?.classList.add('hidden');
+}
+engine.onExtract(() => pixels.frame(engine, driving || flight !== null));
 if (driveAtStart) setDriving(true, !driveFromPlace);
 engine.start();

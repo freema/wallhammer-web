@@ -7,7 +7,9 @@
     <title>Wallhammer Web: movement test course</title>
     <style>
       html, body { margin: 0; height: 100%; background: #a9c4d8; overflow: hidden; }
-      canvas#view { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: grab; }
+      /* The picture and what lies on it. The pads of a touch screen (TouchDeck) take their panel from the canvas. */
+      #stage { position: fixed; inset: 0; --wh-deck-panel: #18222b; --wh-pad-fill: #2b3a47; --wh-pad-held: #4d6b80; --wh-pad-font: 600 15px/1 system-ui, sans-serif; --wh-pad-gap: 6px; --wh-pad-height: 92px; --wh-pad-height-corner: 76px; --wh-pad-width: 13%; }
+      canvas#view { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
       canvas#view.dragging { cursor: grabbing; }
       #hud {
         position: fixed; left: 12px; bottom: 12px; max-width: min(720px, calc(100vw - 24px));
@@ -15,6 +17,18 @@
         font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; pointer-events: none; white-space: pre-wrap;
         font-variant-numeric: tabular-nums;
       }
+      #stage[data-touch] #hud { top: calc(8px + env(safe-area-inset-top)); bottom: auto; left: 8px; max-width: calc(100vw - 32px); }
+      /* The two buttons over the picture, above the pads on the right (what E does, and the running gait). */
+      .over {
+        position: absolute; right: calc(8px + env(safe-area-inset-right)); bottom: calc(var(--wh-deck, 0px) + 12px); min-width: 108px; height: 52px; padding: 0 14px;
+        border: 2px solid rgba(255, 255, 255, 0.35); border-radius: 26px; background: rgba(20, 28, 36, 0.62); color: #eef3f6;
+        font: 600 15px/1 system-ui, sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+      }
+      .over[hidden] { display: none; }
+      .over.use { bottom: calc(var(--wh-deck, 0px) + 74px); background: #d9e6ee; color: #14202a; }
+      .over[aria-pressed='true'] { background: #4d6b80; }
+      #stage[data-pads='corners'] .over.run { bottom: 94px; }
+      #stage[data-pads='corners'] .over.use { bottom: 156px; }
       #loading {
         position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
         color: #eef3f6; background: #2a3a48; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -24,8 +38,10 @@
     </style>
   </head>
   <body>
-    <canvas id="view"></canvas>
-    <div id="hud"></div>
+    <div id="stage">
+      <canvas id="view"></canvas>
+      <div id="hud"></div>
+    </div>
     <div id="loading" role="status" aria-live="polite">Building the course…</div>
     <script type="module" src="/src/main.ts"></script>
   </body>

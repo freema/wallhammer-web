@@ -155,20 +155,28 @@ void main() {
   gl_Position = u_viewProj * vec4(a_pos, 1.0);
 }`;
 
+/** How much of the land the air takes at a distance, shared by the land and the feet of the town (skyline.ts). */
+export const LAND_AIR_GLSL = /* glsl */ `float landAir(float away) { return smoothstep(110.0, 560.0, away); }`;
+
 const GROUND_FS = /* glsl */ `#include <header>
 #include <noise>
 #include <lighting>
 #include <snow>
 uniform vec3 u_albedo;
+uniform vec4 u_haze; // the background's display colour, and how much of the land it takes far away (0 without a town)
+uniform vec3 u_eye;
 in vec3 v_world;
 out vec4 o_color;
+${LAND_AIR_GLSL}
 void main() {
   vec3 n = vec3(0.0, 1.0, 0.0);
   float patchN = vnoise(v_world.xz / 7.0, 11u) * 0.6 + vnoise(v_world.xz / 1.9, 12u) * 0.4 * detailVisibleAt(1.9, v_world);
   vec3 col = u_albedo * (0.86 + 0.24 * patchN);
   col = mix(col, u_snow.rgb, snowOn(v_world, n, 0.1));
   float sun = sunVisibility(v_world, n, 1.2);
-  o_color = vec4(applyFog(toDisplay(col * u_warmTint.rgb * lightOn(n, sun, 1.0)), v_world), 1.0);
+  vec3 c = applyFog(toDisplay(col * u_warmTint.rgb * lightOn(n, sun, 1.0)), v_world);
+  float air = u_haze.a * landAir(distance(u_eye.xz, v_world.xz));
+  o_color = vec4(mix(c, u_haze.rgb, air), 1.0);
 }`;
 
 export const GROUND_MATERIAL: MaterialDesc = {

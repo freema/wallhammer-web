@@ -277,6 +277,11 @@ Then open <http://localhost:5281/movement/>. Another port: `EXAMPLES_PORT=5291 d
   with `assist=0` in the air `W`/`S` nose down and up, `A`/`D` bank, held space beats, `Shift` flares.
 - `F` first person and back, `C` the wireframe of the collision solids (yellow standable, red blocking, violet the
   invisible edge of the course), `R` back to the start, `P` the next movement profile.
+- `M` turns the sound off and on: footfalls by the step cycle, the motor by the wheels' speed, tyres, wind and wings,
+  made by the engine's `SoundDesk` (`src/sounds.ts`).
+- On a touch screen five pads (`TouchDeck`) steer whatever is driven, under the picture when it stands upright and in
+  the lower corners sideways; their labels follow the figure, the car and the glider. Two buttons over the picture run
+  and do what `E` does, a drag turns the view, and the phone ticks under the finger (`src/hands.ts`).
 - `N` switches the mark mode (dev server only, not in the live demo): a click pins a note to the course, picked against
   the collision world (`collisionPick`), kept in `internal/marks/` by the dev server's store; one call to the engine's
   `installEngineMarking` in `src/main.ts` (Marks in the engine's docs). Opening a mark's view puts the walker back on
@@ -284,7 +289,8 @@ Then open <http://localhost:5281/movement/>. Another port: `EXAMPLES_PORT=5291 d
   `marks=1` turns the marks on in a page driven by a script, `marks=0` hides the pins.
 - URL hash: `#seed=7&x=60&z=60&yaw=0&fp=0&c=0&lock=0&pr=1.5&profile=default&figure=pathfinder`. `fp=1` first person,
   `c=1` the wireframe, `lock=1` a click locks the pointer, `pr` caps the canvas pixel ratio (default 1.5, `0` the
-  device's own), `profile` the movement profile (`default`, `heavy`, `light`, `engine`), `figure=boxes` the box figure (no steed),
+  device's own, `auto` picked from the frame times by `PixelBudget`, the default on a touch screen), `touch=1` or `0` the
+  pads by hand, `tile=1` the clouds' noise from a texture (`skyTile`, default on a touch screen), `sound=0` starts muted, `profile` the movement profile (`default`, `heavy`, `light`, `engine`), `figure=boxes` the box figure (no steed),
   `ride=1` in the saddle, `hx`, `hz`, `hyaw` the steed's place, `drive=0` in a car, `car0`, `car1` the cars' places, `roof=0` the roof load on a car, `glide=1` on the glider, `gx`, `gz`, `gyaw` the glider's place, `assist=0` the glider's raw controls in the air.
 
 ## Script interface

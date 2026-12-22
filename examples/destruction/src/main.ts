@@ -10,8 +10,10 @@
 // URL hash: #r=3&e=900&t=4&d=<state>&yaw=35&pitch=24&dist=95&hour=14
 //   s=<scenario,...> scripted events; with at=<seconds> the scenario is presented and the clock frozen that long
 //   after its last event (reproducible collapse frames). budget=<n> caps the pieces in flight.
+//   skyline=0 leaves out the town behind the plain (src/skyline.ts), sound=0 starts muted (key M), pr caps the canvas
+//   pixel ratio (auto: the engine's `PixelBudget` picks it from the frame times, the default on a touch screen).
 // Controls: click blasts at the point under the cursor, drag orbits, the wheel zooms, [ ] radius, - = energy,
-// Z undo, R reset, H hides the text, D toggles debris, space runs the day. N switches the mark mode (dev server only:
+// Z undo, R reset, H hides the text, D toggles debris, M the sound off and on, space runs the day. N switches the mark mode (dev server only:
 // a click then pins a note instead of blasting; marks=1 turns the marks on in a page driven by a script, marks=0 hides
 // the pins).
 
@@ -24,7 +26,7 @@ import type { Mesh } from 'wallhammer-web/gpu';
 import type { Material } from 'wallhammer-web/render';
 import { createEngine, installEngineMarking } from 'wallhammer-web/runtime';
 import type { MarkPick } from 'wallhammer-web/runtime';
-import { pageParams } from 'wallhammer-web/platform';
+import { liveText, pageParams } from 'wallhammer-web/platform';
 import type { MarkingApi } from 'wallhammer-web/platform';
 import { exposeScriptApi } from 'wallhammer-web/tools';
 import {
@@ -38,12 +40,15 @@ import {
   stateHash,
   TIMELINE_TICK_S,
 } from 'wallhammer-web/sim/destruction';
-import { FALL_LAYOUT, buildBuildingMesh, buildRubbleMesh, fallPieces, fallingMaterial, rubbleColours, structureMaterial, structureUniforms, windowLightSlot } from 'wallhammer-web/gen-arch';
+import { FALL_LAYOUT, buildBuildingMesh, buildRubbleMesh, buildTowerMesh, fallPieces, fallingMaterial, rubbleColours, structureMaterial, structureUniforms, windowLightSlot, windowShare } from 'wallhammer-web/gen-arch';
 import type { FallChange, FallEvent, FallOutput } from 'wallhammer-web/gen-arch';
 import { snowSlot } from 'wallhammer-web/gen-ground';
 import { Debris } from './debris.ts';
 import type { DebrisSource } from './debris.ts';
 import { DIMS, GROUND_MATERIAL, GROUND_Y, PALETTE, SCENARIOS, SIZE, groundAt, groundField, structures } from './scene.ts';
+import { SKYLINE_M, SKYLINE_MATERIAL, outerLand, skylineSpecs } from './skyline.ts';
+import { BlastSounds } from './sounds.ts';
+import { PagePixels, onTouch } from '../../shared/src/hand.ts';
 
 // The parameters of the URL hash, read once at the start (`q.text(name)`: the raw text or null, `q.given(name)`).
 const q = pageParams({});
@@ -54,13 +59,20 @@ const WEATHER: WeatherTable = WEATHER_PRESETS;
 // --- Engine -------------------------------------------------------------------------------------------------------
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
 const hud = document.querySelector<HTMLDivElement>('#hud')!;
+/** Writes the panel's text (only when it changed, into one text node). */
+const showText = liveText(hud);
+/** The town behind the plain, and the land out to it. */
+const skylineOn = q.text('skyline') !== '0';
+const pixels = new PagePixels(q, onTouch(q), 0);
 const engine = createEngine<PerspectiveOrbitRig>({
   canvas,
-  view: new PerspectiveOrbitRig({ fovYDeg: 40, minDistanceM: 12, maxDistanceM: 220 }, { state: { yawDeg: num('yaw', 35), pitchDeg: num('pitch', 24), distance: num('dist', 95) } }),
+  view: new PerspectiveOrbitRig({ fovYDeg: 40, minDistanceM: 12, maxDistanceM: 220 }, { state: { yawDeg: num('yaw', 35), pitchDeg: num('pitch', 13), distance: num('dist', 95) } }),
   palette: PALETTE,
-  bounds: { min: [0, GROUND_Y - 2, 0], max: [SIZE, GROUND_Y + 30, SIZE] },
+  // With the town the scene reaches to it (the planes of the view follow); shadows stay with what is near.
+  bounds: skylineOn ? { min: [SIZE / 2 - SKYLINE_M, GROUND_Y - 2, SIZE / 2 - SKYLINE_M], max: [SIZE / 2 + SKYLINE_M, GROUND_Y + 220, SIZE / 2 + SKYLINE_M] } : { min: [0, GROUND_Y - 2, 0], max: [SIZE, GROUND_Y + 30, SIZE] },
   slots: [snowSlot(), windowLightSlot()],
-  renderer: { shadows: { softnessM: 0.3 } },
+  renderer: { shadows: { softnessM: 0.3, ...(skylineOn ? { distanceM: 300 } : {}) } },
+  ...(pixels.cap !== undefined ? { maxPixelRatio: pixels.cap } : {}),
   environment: { mode: 'day', site: { latitudeDeg: 50.7, longitudeDeg: 14, dayOfYear: num('day', 250), utcOffsetHours: 2 }, hour: num('hour', 14), hoursPerSecond: 0.5, weather: WEATHER[q.text('w') ?? 'clear'] ?? {}, wind: { fromDeg: 230, speedMps: 4 } },
   orbitControls: true,
   precipitation: true,
@@ -70,7 +82,22 @@ view.target = [num('tx', SIZE / 2), num('ty', 4), num('tz', SIZE / 2)];
 
 // --- Scene: ground, one layer per structure, rubble, debris ------------------------------------------------------
 const groundMat = renderer.material(GROUND_MATERIAL);
-engine.add(new MeshLayer({ material: groundMat, mesh: renderer.createMesh(heightFieldMesh(groundField(), GROUND_Y - 3), groundMat), uniforms: { u_albedo: { vec3: PALETTE.color('ground') } } }));
+/** The air toward the town: the background's colour of this frame (it darkens at night), and the eye. */
+const air = { u_haze: { vec4: [0, 0, 0, 0] as [number, number, number, number] }, u_eye: { vec3: [0, 0, 0] as [number, number, number] } };
+const groundUniforms = { u_albedo: { vec3: PALETTE.color('ground') }, ...air };
+engine.add(new MeshLayer({ material: groundMat, mesh: renderer.createMesh(heightFieldMesh(groundField(), GROUND_Y - 3), groundMat), uniforms: groundUniforms }));
+if (skylineOn) {
+  engine.add(new MeshLayer({ name: 'land', material: groundMat, mesh: renderer.createMesh(heightFieldMesh(outerLand(), GROUND_Y - 3), groundMat), uniforms: groundUniforms }));
+  const townMat = renderer.material(SKYLINE_MATERIAL);
+  const lit = { float: 0 };
+  engine.add(new MeshLayer({ name: 'skyline', material: townMat, mesh: renderer.createMesh(buildTowerMesh(skylineSpecs()).mesh, townMat), uniforms: { ...air, u_lit: lit } }));
+  renderer.onBeforeFrame(() => {
+    const [r, g, b] = renderer.background;
+    air.u_haze.vec4 = [r, g, b, 1];
+    air.u_eye.vec3 = view.eye();
+    lit.float = windowShare(env.day.time);
+  });
+}
 
 const SPECS = structures(q.text('roofs') === 'shed');
 const DESCS: StructureDesc[] = buildBuildingMesh(SPECS, [], groundAt, DIMS, { describe: true }).structures;
@@ -178,12 +205,13 @@ function drawHud(): void {
     damaged += s.parts.size;
     if (s.ruin) ruins++;
   }
-  hud.textContent =
+  showText(
     `radius ${radius.toFixed(1)} m  [ ]    energy ${energy}  - =\n` +
-    `events ${tick}   damaged parts ${damaged}${ruins ? `   ruins ${ruins}` : ''}   state ${stateHash([...states.values()])}\n` +
-    `last event ${lastEventMs.toFixed(2)} ms, ${lastChanges} changes, regenerate ${lastRegenMs.toFixed(1)} ms\n` +
-    (fallen ? `falling ${fallen} pieces${fallenDust ? `, ${fallenDust} over budget (dust only)` : ''}\n` : '') +
-    `click blast · drag orbit · Z undo · R reset · D debris · H hide`;
+      `events ${tick}   damaged parts ${damaged}${ruins ? `   ruins ${ruins}` : ''}   state ${stateHash([...states.values()])}\n` +
+      `last event ${lastEventMs.toFixed(2)} ms, ${lastChanges} changes, regenerate ${lastRegenMs.toFixed(1)} ms\n` +
+      (fallen ? `falling ${fallen} pieces${fallenDust ? `, ${fallenDust} over budget (dust only)` : ''}\n` : '') +
+      `click blast · drag orbit · Z undo · R reset · D debris · M sound · H hide`,
+  );
 }
 
 /** Sends one event at a point (metres). Returns the number of changed parts. */
@@ -195,6 +223,8 @@ function blast(x: number, y: number, z: number, r = radius, e = energy): number 
   lastChanges = res.changes.length;
   history.push({ states, tick });
   tick++;
+  const eye = view.eye();
+  sounds.blast(e, Math.hypot(x - eye[0], y - eye[1], z - eye[2]));
   if (res.changes.length === 0) {
     writeHash();
     return 0;
@@ -228,6 +258,7 @@ function blast(x: number, y: number, z: number, r = radius, e = energy): number 
 
 let fallen = 0;
 let fallenDust = 0;
+const sounds = new BlastSounds(q.text('sound') === '0');
 
 /**
  * Presentation of one event: the parts it took away become falling pieces, in the order of the event's timeline, and
@@ -271,6 +302,11 @@ function present(
     room = Math.max(0, room - out.pieces);
     outs.push({ id, state, out });
   }
+  const eye = view.eye();
+  sounds.landings(
+    outs.flatMap(({ out }) => [...out.arrivals.values()].map((a) => a.start - at)),
+    Math.hypot(ev.x - eye[0], ev.y - eye[1], ev.z - eye[2]),
+  );
   outs.forEach(({ id, state, out }, k) => {
     fallen += out.pieces;
     fallenDust += out.dust;
@@ -341,6 +377,9 @@ const KEYS: Record<string, () => void> = {
   r: reset,
   h: () => (showHud = !showHud),
   d: () => ((debrisOn = !debrisOn), debrisOn || debris.clear()),
+  m: () => {
+    sounds.desk.muted = !sounds.desk.muted;
+  },
   ' ': () => env.day.toggle(),
 };
 bindKeys(window, KEYS, {
@@ -351,6 +390,8 @@ bindKeys(window, KEYS, {
     engine.invalidate();
   },
 });
+
+engine.onExtract(() => pixels.frame(engine, true));
 
 // Debris and falling pieces follow the engine clock; frames are requested while anything is in flight.
 let debrisFrozen: number | null = null;

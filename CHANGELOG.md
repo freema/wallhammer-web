@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Added
+
+- `buildTowerMesh`, `TOWER_LAYOUT`, `TOWER_ATTRIBS`, `TOWER_WALL`, `TOWER_DIM` and `FACADE_GLSL` (`wallhammer-web/gen-arch`): tall buildings from short recipes (setbacks, cut and notched corners, pairs, ledges, machinery, lanterns, masts) as one mesh, and the GLSL that draws their façades with recessed panes, rooms behind the glass and lights by room and floor, integrated over the pixel. See "Tall buildings" in `docs/generators.md`.
+- `SoundDesk` (`wallhammer-web/platform`): sounds made by code: tones, noise, continuous drones and a step clock for music, with buses, mute and unlock on the first gesture.
+- `bindPresses` (`wallhammer-web/platform`): keys and elements of the page mapped to named actions with press and release.
+- `TouchDeck` (`wallhammer-web/platform`): big pads for thumbs, a panel under the picture on an upright screen and the lower corners on a sideways one. `Haptics`, `keepAwake` and `liveText` for a device in the hand, and the guide [A picture in the hand](packages/wallhammer-web/docs/cookbook.md#a-picture-in-the-hand).
+- `noiseTileTexture`, `NOISE_TILE_GLSL` (`wallhammer-web/gen-tex`) and `deviceNoiseTile` (`wallhammer-web/render`): the value noise of `<noise>` from a texture of 256 KB. `EngineOptions.skyTile` and `ParticleLayerOptions.noiseTile` use it for clouds and smoke; both are off by default.
+- `RendererOptions.packedColor` and the target format `'rg11b10f'`: the main target and the bloom in 32 bits a pixel. Off by default.
+- `weldMesh` (`wallhammer-web/gen-mesh`): the same triangles with equal vertices stored once.
+- `TextureSampling.wrap` (`'clamp'` or `'repeat'`).
+- `Device.resolveScene(last)`: with `last` the depth and the samples of the main target are given up after the resolve, as the bloom now does.
+- The guide [For a phone](packages/wallhammer-web/docs/rendering.md#for-a-phone).
+- `EASES` and `Tweens` (`wallhammer-web/core`): easing curves and values that move over time on a clock of yours.
+- `PixelBudget` (`wallhammer-web/core`) and `Engine.setMaxPixelRatio(ratio)`, `Engine.maxPixelRatio`: pick the canvas resolution from measured frame times while the engine runs.
+- The examples show the new parts: `destruction` has a town of tall buildings behind the plain and sound; `movement` and `neon-city` have pads for thumbs, sound and a resolution that follows the frame time; `fantasy-village` reads its clouds and smoke from a noise tile on a phone; `minimal-3d` glides between its views.
+
+### Changed
+
+- An offscreen main target without samples is drawn straight into the texture that is read afterwards, without a copy in between.
+
+### Fixed
+
+- With the shadow kinds `'off'` and `'blob'` the layers selected what is in the view once and never again when the camera moved: a `PieceLayer` or instanced cells kept the pieces of the first picture.
+- `bindWalkInput`: a second finger on the picture no longer makes the view jump; the drag belongs to the pointer that began it.
+- `observeCanvasSize`: a browser that imitates a phone in its developer tools reports the size in device pixels wrongly, and the canvas became coarse there. The reported size is now used only when it agrees with the CSS size and the pixel ratio.
+
 ## 0.12.1
 
 ### Added

@@ -60,6 +60,10 @@ export class Traces {
   readonly dust: ParticleLayer;
   /** Prints laid by feet and hooves, and dust bursts fired, so far. */
   prints = 0;
+  /** Told of every foot, hoof and paw put down, on a solid too (the page's sound). */
+  onFootfall: ((what: 'boot' | 'hoof', loose: boolean) => void) | null = null;
+  /** Told when the glider takes off or touches down. */
+  onWings: (() => void) | null = null;
   private readonly world: CollisionWorld;
   /** The steed's puts down per leg already seen. */
   private readonly hoofDowns = new Float64Array(4);
@@ -242,6 +246,7 @@ export class Traces {
     this.takeOffs = b0.takeOffs;
     this.touchDowns = b0.touchDowns;
     if (!up && !down) return;
+    this.onWings?.();
     const p = b0.position;
     const tag = this.world.groundTagBelow(p[0]!, p[1]! + 0.3, p[2]!, 2);
     const loose = tag === SURFACE.loose;
@@ -316,6 +321,7 @@ export class Traces {
   /** A print on the base surface under (x, z): faint on grass, deep on loose ground; none on a solid. Returns whether the ground is loose. */
   private print(x: number, y: number, z: number, yaw: number, size: readonly [number, number], grassKind: number, looseKind: number, now: number): boolean {
     const tag = this.world.groundTagBelow(x, y + 0.3, z, 0.4);
+    this.onFootfall?.(looseKind === TRACE_KIND.bootLoose ? 'boot' : 'hoof', tag === SURFACE.loose);
     if (tag !== SURFACE.grass && tag !== SURFACE.loose) return false;
     const loose = tag === SURFACE.loose;
     const kind = loose ? looseKind : grassKind;

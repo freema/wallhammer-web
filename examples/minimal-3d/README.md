@@ -25,6 +25,7 @@ docker compose up -d     # from the repository root: one service serves every ex
 Then open <http://localhost:5281/minimal-3d/>. Another port: `EXAMPLES_PORT=5291 docker compose up -d`.
 
 - Drag to orbit, use the wheel to zoom.
+- `V` glides to the next view: one tween of the engine's `Tweens`, eased with `inOutCubic`, drives the turn, the target and the distance; a drag or the wheel ends it where it is. `__wh.glide(name, seconds)` does the same.
 - `[` and `]` move the hour by half an hour, space runs the day.
 - `P` pauses the figures, `.` steps one tick, `-` and `=` halve and double their speed, `C` calls the wanderers to the gap in the ring.
 - `N` switches the mark mode (dev server only, not in the live demo): a click pins a note to the island, picked against

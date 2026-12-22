@@ -111,7 +111,7 @@ A command of the page with a built-in's name replaces it (`settled` in `endless`
 | `hud()` (the text of the panel) | `destruction`, `endless`, `planet`, `system`, `fantasy-village`, `movement`, `outpost` |
 | `overlay()` (the debug overlay's text) | `endless` (both pages), `planet`, `system`, `neon-city` |
 | `blast`, `blastAtScreen`, `reset`, `setState`, `debrisAt`, `collapseAt`, `falling`, `structures`, `regenCost`, `showHud(on)`, `measureStepped(n, dt)` (the frame with a stepped world) | `destruction` |
-| `rigs()` | `minimal-3d` |
+| `rigs()`, `glide(name, seconds)` (an eased move to a view) | `minimal-3d` |
 | `holdTime(ms)`, `finishFades()`; `worldTime()` (`endless`) | `endless`, `neon-city` |
 | `startFlight()`, `stopFlight()`, `setFlight(t)`, `flightSeconds()`, `flightReport()` | `planet`, `system` |
 | `startRiverFlight()`, `setRiverFlight(t)`, `planHash()`, `routes()`, `strike(…)`, `damageHash()` | `system` |

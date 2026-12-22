@@ -24,6 +24,12 @@ the outer walls (the flat block has a central corridor). It is drawn only where 
 slabs, partitions and stairs are parts of their own: a slab whose supports are gone falls, and takes what stands on it.
 At night a room glows when its window is lit.
 
+Behind the plain stands a town: a ring of about 150 tall buildings from `buildTowerMesh`, one mesh and one draw call.
+It has no windows in the mesh; `FACADE_GLSL` draws them with rooms behind the glass, and the share of rooms with a
+light on follows the hour (`windowShare`). The land and the town fade into the background's colour, and nothing there
+can be hit. A blast booms at once and its pieces are heard as they land, by the times the presentation gives them; the
+sounds are made by the engine's `SoundDesk`, and a phone shakes with them (`Haptics`).
+
 The example imports the engine and the content packages, never an app (`pnpm check:layers` enforces that).
 
 ## Run
@@ -36,7 +42,7 @@ Then open <http://localhost:5281/destruction/>. Another port: `EXAMPLES_PORT=529
 
 - Click: an event at the point under the cursor (the first part the ray meets, else the ground). Drag orbits, the wheel zooms.
 - `[` and `]` change the radius, `-` and `=` the energy. `Z` takes back the last event, `R` resets everything.
-- `D` turns thrown chunks on or off, `H` hides the text, space runs the day.
+- `D` turns thrown chunks on or off, `M` the sound, `H` hides the text, space runs the day.
 - `N` switches the mark mode (dev server only, not in the live demo): while it is on, a click pins a note instead of
   blasting, picked like the blast (the standing parts, else the ground; rubble, debris and falling pieces are not in
   it), kept in `internal/marks/` by the dev server's store; one call to the engine's `installEngineMarking` in
@@ -47,6 +53,9 @@ Then open <http://localhost:5281/destruction/>. Another port: `EXAMPLES_PORT=529
   `d` is the compact state (`encodeStates`), `s=cracked,corner,collapse,cut,roof,fall` applies scripted events (`cut`: three storeys of the flat block opened down to the stairs; `roof`: the same plus a roof section gone over the top storey; `fall`: the whole ground storey of the long block taken out, everything above comes down), `hud=0` hides the text. `roofs=shed` gives the pitched roofs one slope (the `shed` roof kind), for a look at it.
   Scripted events load as their final state. With `at=<seconds>` they are presented and the clock stops that long
   after the event: `#s=fall&at=0.5` (early), `at=2` (mid), `at=6` (settled). `budget=<n>` caps the pieces in flight.
+  `skyline=0` leaves out the town and the land to it, `sound=0` starts muted. `pr=<cap>` caps the canvas pixel ratio;
+  `pr=auto`, the default on a touch screen (`touch=1` or `0` says so by hand), lets the engine's `PixelBudget` choose
+  it from the frame times.
 
 Screenshots (on the host, against the running container):
 
@@ -65,5 +74,7 @@ and `measureStepped(n, dt)` (the clock steps by `dt` per frame).
 | File | Contents |
 | --- | --- |
 | `src/scene.ts` | The scene as pure data: palette, sizes, flat ground, the five structure recipes and the scripted scenarios. |
+| `src/skyline.ts` | The town behind the plain: recipes of the tall buildings, the land out to them and their material round `FACADE_GLSL`. |
+| `src/sounds.ts` | The boom, the landings and the rumble by code, and the shake in the hand. |
 | `src/debris.ts` | Thrown chunks: instanced cubes on ballistic arcs, seeded from the event and its age on the engine clock. |
 | `src/main.ts` | Wiring through `createEngine`: one layer per structure with the damage material, the rubble layer, falling pieces (`TransientLayer`), picking, keys, URL and `window.__wh`. |

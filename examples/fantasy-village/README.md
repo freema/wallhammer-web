@@ -59,7 +59,9 @@ reopens the same picture. Measuring parameters are kept in the hash when given:
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
-| `pr=` | `1.5` | cap of the canvas pixel ratio (`createEngine({ maxPixelRatio })`); `0` = the device's own ratio |
+| `pr=` | `1.5` | cap of the canvas pixel ratio (`createEngine({ maxPixelRatio })`); `0` = the device's own ratio, `auto` = picked from the frame times by the engine's `PixelBudget` (the default on a touch screen) |
+| `tile=` | `0`, on a touch screen `1` | `1` reads the noise of the clouds and of the smoke from a texture of 256 KB (`skyTile`, `noiseTile`) instead of computing it in every pixel |
+| `touch=` | by the pointer | `1` or `0` says by hand whether the page counts as held in a hand |
 | `sh=` | `0` | shadow redraws per second of animation time caused by moving parts; `0` = in every frame they move |
 | `sky=` | `behind` | `first` draws the sky before the scene (shades every pixel); `behind` only where the scene left gaps |
 | `aa=` | browser | `0`, `2` or `4` samples per pixel (`renderer.samples`) |

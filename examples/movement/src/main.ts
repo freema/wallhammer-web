@@ -17,9 +17,14 @@
 // collision world's surface tags.
 //
 // URL hash: #seed=7&x=60&z=60&yaw=0&fp=0&c=0&lock=0&pr=1.5&profile=default&figure=pathfinder&ride=0&hx=59.4&hz=55.8&hyaw=90
-//           &drive=0&car0=66,54.5,90&car1=51,50,0&glide=0&gx=76&gz=61&gyaw=0&assist=1
+//           &drive=0&car0=66,54.5,90&car1=51,50,0&glide=0&gx=76&gz=61&gyaw=0&assist=1&touch=0&sound=1
 //   x, z, yaw  start place (yaw in degrees, 0 faces −z)     fp=1 first person     c=1 the wireframe of the solids
-//   lock=1     a click locks the pointer (Escape lets it go)  pr  cap of the canvas pixel ratio (default 1.5; 0 = none)
+//   lock=1     a click locks the pointer (Escape lets it go)
+//   pr         cap of the canvas pixel ratio (default 1.5; 0 = none), or auto: the engine's `PixelBudget` picks it from
+//              the frame times (the default on a touch screen)
+//   touch=1    the pads for thumbs (src/hands.ts; the default where the pointer is a finger, touch=0 without)
+//   tile=1     the sky's clouds from a noise texture (`skyTile`; the default on a touch screen)
+//   sound=0    start muted (key M; src/sounds.ts, silent until the first press in any case)
 //   profile    how the body carries its weight: default, heavy, light (examples/shared profiles.ts: run-up, braking,
 //              running turn, stride, lean) or engine (the walker's own defaults: no separate braking, turns on the
 //              spot; the walker of `pnpm check:walk`)
@@ -42,7 +47,8 @@
 // raw controls: in the air W puts the nose down and S up, A and D bank, held Space beats, Shift flares.
 // The camera's boom grows behind the glider and follows its heading. E picks the nearest of the steed, the cars and
 // the glider.
-// F first person and back, C the wireframe of the solids, R back to the start, P the next movement profile, N the mark
+// F first person and back, C the wireframe of the solids, R back to the start, P the next movement profile, M the
+// sound off and on, N the mark
 // mode (dev server only: a click
 // pins a note to the course; marks=1 turns the marks on in a page driven by a script). A gamepad works too (left stick,
 // right stick, A, RT or the left stick pressed). A jump keeps the speed and the heading of take-off until landing (the
@@ -52,7 +58,7 @@
 import { definePalette } from 'wallhammer-web/core';
 import { heightFieldMesh } from 'wallhammer-web/gen-mesh';
 import { FollowRig } from 'wallhammer-web/camera';
-import { bindKeys, bindWalkInput, pageParams } from 'wallhammer-web/platform';
+import { bindKeys, bindWalkInput, liveText, pageParams } from 'wallhammer-web/platform';
 import type { WalkInputState } from 'wallhammer-web/platform';
 import { InstanceSetLayer, MeshLayer } from 'wallhammer-web/render';
 import type { Material } from 'wallhammer-web/render';
@@ -82,13 +88,19 @@ import { CAR_EXIT_SPEED_MS, CAR_REACH_M, Cars, ROOF_LOAD_KG } from './car.ts';
 import type { CarPlace, DriveStatus } from './car.ts';
 import { CarView } from './car-view.ts';
 import { Traces } from './traces.ts';
+import { PagePixels, onTouch } from '../../shared/src/hand.ts';
+import { Hands } from './hands.ts';
+import type { Driven } from './hands.ts';
+import { CourseSounds } from './sounds.ts';
+import type { Heard } from './sounds.ts';
 
 // The parameters of the URL hash, read once at the start (`q.text(name)`: the raw text or null, `q.given(name)`).
 const q = pageParams({});
 const num = (k: string, d: number): number => (q.given(k) && Number.isFinite(Number(q.text(k))) ? Number(q.text(k)) : d);
 const seed = Math.round(num('seed', 7));
-/** Cap of the canvas pixel ratio; 0 or less: the device's own ratio. */
-const pixelRatioCap = num('pr', 1.5);
+/** Driven by thumbs: pads, a short panel, pixels by the clock. */
+const touch = onTouch(q);
+const pixels = new PagePixels(q, touch, 1.5);
 const DEG = Math.PI / 180;
 /** Boom length behind the figure, metres. */
 const BOOM_M = 4.5;
@@ -134,7 +146,7 @@ const engine = createEngine({
   palette: definePalette({ sky: '#a9c4d8' }),
   background: [0.66, 0.77, 0.85],
   renderer: { shadows: { softnessM: 0.12, distanceM: 70 } },
-  ...(pixelRatioCap > 0 ? { maxPixelRatio: pixelRatioCap } : {}),
+  ...(pixels.cap !== undefined ? { maxPixelRatio: pixels.cap } : {}),
   environment: {
     mode: 'day',
     site: { latitudeDeg: 50, longitudeDeg: 14, dayOfYear: 200, utcOffsetHours: 1 },
@@ -144,6 +156,8 @@ const engine = createEngine({
     clouds: { sizeM: 500 },
   },
   sky: { hazeDistanceM: 900 },
+  // A phone's graphics card is slow at integer hashes; the clouds' noise then comes from a texture.
+  skyTile: q.given('tile') ? q.text('tile') === '1' : touch,
 });
 const { renderer, env } = engine;
 /** The top of the shadows' bounds on the ground; raised over the glider while it flies (`fitBounds`). */
@@ -304,8 +318,6 @@ const carFigure = new Float64Array(4);
 /** Extra boom length and pivot height while driving, m. */
 const CAR_BOOM_M = 2.5;
 const CAR_PIVOT_M = 0.2;
-/** Space held: the handbrake while driving. */
-let handbrakeKey = false;
 
 /**
  * The camera follows the driven body: the figure, the steed while riding (a longer boom, a higher pivot), the car
@@ -443,16 +455,15 @@ else if (q.given('drive') && !boxes) {
     rig.yawDeg = cars.bodies[i]!.yaw / DEG;
   }
 }
-window.addEventListener('keydown', (e) => {
-  if (e.key === ' ') handbrakeKey = true;
-});
-window.addEventListener('keyup', (e) => {
-  if (e.key === ' ') handbrakeKey = false;
-});
-window.addEventListener('blur', () => (handbrakeKey = false));
+/** The pads of a touch screen and the space key (the handbrake, the climb). */
+const hands = new Hands({ stage: document.getElementById('stage')!, picture: canvas, touch, use: () => useNearest(), changed: () => engine.invalidate() });
+const sounds = new CourseSounds(q.text('sound') === '0');
+traces.onFootfall = (what, loose) => sounds.footfall(what, loose);
+traces.onWings = () => sounds.wings();
 
 engine.onInput(() => {
   input.read(state, engine.frameSeconds);
+  hands.read(state);
   if (frozen) {
     asking = false;
     return;
@@ -464,8 +475,8 @@ engine.onInput(() => {
     cars.drive.throttle = state.forward;
     cars.drive.steer = state.right;
     cars.drive.brake = 0;
-    cars.drive.handbrake = handbrakeKey;
-    asking ||= handbrakeKey;
+    cars.drive.handbrake = hands.space;
+    asking ||= hands.space;
     cars.advance(engine.frameSeconds);
     if (!boxes) ride.advance(engine.frameSeconds, null);
     if (!boxes) glide.advance(engine.frameSeconds, null);
@@ -475,8 +486,8 @@ engine.onInput(() => {
   else if (glide.riding) {
     // On the glider: crawl and turn on the ground, Space leaps; in the air the assist (W/S faster and slower, A/D
     // turn, Space climbs, Shift descends) or the raw controls (W/S pitch, A/D bank, Space beats, Shift flares).
-    steerGlider(flyIntent, state.forward, state.right, state.jump, handbrakeKey, state.run);
-    asking ||= handbrakeKey || !glide.body.grounded;
+    steerGlider(flyIntent, state.forward, state.right, state.jump, hands.space, state.run);
+    asking ||= hands.space || !glide.body.grounded;
     glide.advance(engine.frameSeconds, flyIntent, flyInput);
     ride.advance(engine.frameSeconds, null);
   } else if (ride.riding) ride.advance(engine.frameSeconds, intent);
@@ -525,6 +536,51 @@ function frameTimes(): { meanMs: number; worstMs: number; cpuMs: number; frames:
   return { meanMs: n ? sum / n : 0, worstMs: worst, cpuMs: n ? cpu / n : 0, frames: n };
 }
 
+/** What the figure drives now. */
+function driven(): Driven {
+  if (cars.active) return 'car';
+  if (boxes) return 'foot';
+  if (glide.riding) return glide.body.grounded ? 'glider' : 'flight';
+  return ride.riding ? 'steed' : 'foot';
+}
+/** What E does now, in two words, or null when nothing is in reach (or it would be refused). */
+function useLabel(): string | null {
+  if (cars.active) return cars.mode === 'on' && Math.abs(cars.bodies[cars.car]!.forwardSpeed) < CAR_EXIT_SPEED_MS ? 'Get out' : null;
+  if (!boxes && ride.riding) return ride.mode === 'on' ? 'Get off' : null;
+  if (!boxes && glide.riding) return glide.mode === 'on' && glide.status().offRefused === null ? 'Get off' : null;
+  const near = nearestToUse();
+  return near === null ? null : near === -1 ? 'Ride' : near === -2 ? 'Fly' : 'Drive';
+}
+
+/** The velocity of what is driven, of this frame and of the one before; a sudden change of it is a hit or a landing. */
+const speedNow = new Float64Array(3);
+const speedLast = new Float64Array(3);
+let drivenLast: Driven = 'foot';
+/** A loss of speed within one frame that is felt, m/s: more than the brakes and the legs manage. */
+const THUMP_MS = 2.4;
+/** Sound, the tick in the hand and the names of the pads, from what this frame shows. */
+function senses(): void {
+  const mode = driven();
+  hands.show(mode, touch ? useLabel() : null);
+  speedNow.set(mode === 'car' ? cars.bodies[cars.car]!.velocity : mode === 'foot' ? walker.velocity : mode === 'steed' ? ride.walker.velocity : glide.body.velocity);
+  const jolt = Math.hypot(speedNow[0]! - speedLast[0]!, speedNow[1]! - speedLast[1]!, speedNow[2]! - speedLast[2]!);
+  if (mode === drivenLast && engine.frameSeconds > 0 && jolt > THUMP_MS) {
+    sounds.thump(jolt);
+    hands.haptics.thud();
+  }
+  speedLast.set(speedNow);
+  drivenLast = mode;
+  const heard: Heard = {};
+  if (cars.mode === 'on') {
+    const b = cars.bodies[cars.car]!;
+    let slip = 0;
+    for (const w of b.wheels) if (w.grounded) slip = Math.max(slip, w.slip);
+    heard.car = { speed: Math.abs(b.forwardSpeed), throttle: Math.abs(cars.drive.throttle), slip };
+  }
+  if (mode === 'flight') heard.air = { speed: Math.hypot(speedNow[0]!, speedNow[1]!, speedNow[2]!), beat: glide.body.beatEffort };
+  sounds.frame(heard);
+}
+
 engine.onExtract(() => {
   const now = performance.now();
   const realMs = now - lastReal;
@@ -561,14 +617,24 @@ engine.onExtract(() => {
   lastEye[0] = eye[0];
   lastEye[1] = eye[1];
   lastEye[2] = eye[2];
-  if (++hudFrame % 6 === 0) hudEl.textContent = hud();
+  // A held page is silent: its steps are a script's.
+  if (!frozen) senses();
+  pixels.frame(engine, moving);
+  if (++hudFrame % 6 === 0) showHud(touch ? hudInHand() : hud());
 });
 // The loop draws on demand; while the body or the view still moves, or a key is held, it keeps going.
 engine.animateWhile(() => !frozen && (moving || asking || !walker.grounded || walker.steep || input.gamepadConnected || traces.busy()));
 
 // --- HUD ---------------------------------------------------------------------------------------------------------------------
-const hudEl = document.getElementById('hud')!;
+const showHud = liveText(document.getElementById('hud')!);
 let hudFrame = 0;
+/** The panel of a touch screen: where the figure is, what it drives and what a frame costs. */
+function hudInHand(): string {
+  const lines = hud().split('\n');
+  const ft = frameTimes();
+  const what = lines.length > 5 ? lines[2]! : lines[1]!;
+  return `${what}\n${ft.meanMs > 0 ? (1000 / ft.meanMs).toFixed(0) : '…'} fps · ${rig.width}×${rig.height} px`;
+}
 function hud(): string {
   const s = walkState(!boxes && ride.riding ? ride.walker : walker);
   if (!boxes && glide.riding) {
@@ -617,7 +683,7 @@ function hud(): string {
           : glide.flownByAssist
             ? `W faster · S slower · A/D turn · hold space climb · hold Shift descend (lands on the ground) · drag turn · wheel camera · F first person · C solids`
             : `W nose down · S nose up · A/D bank · hold space beat · Shift flare · drag turn · wheel camera · F first person · C solids`
-        : `WASD/arrows walk · Shift run · space jump · E get on, in, off or out · T trot · drag turn · wheel camera · F first person · C solids · R start · P profile`,
+        : `WASD/arrows walk · Shift run · space jump · E get on, in, off or out · T trot · drag turn · wheel camera · F first person · C solids · R start · P profile · M sound`,
     `${fps} · ${(rs.triangles / 1e3).toFixed(0)} k triangles · ${rs.drawCalls} draws · ${rig.width}×${rig.height} px (dpr ${rig.dpr.toFixed(2)}) · ${world.solidCount} solids`,
   ].join('\n');
 }
@@ -716,13 +782,16 @@ const KEYS: Record<string, () => void> = {
     if (cars.mode === 'on') cars.setRoofLoad(cars.car, !cars.roofLoad(cars.car));
   },
   t: () => ride.setTrot(!ride.trot),
+  m: () => {
+    sounds.desk.muted = !sounds.desk.muted;
+  },
   p: () => setMoveProfile(PROFILES[(PROFILES.indexOf(moveProfile) + 1) % PROFILES.length]!),
 };
 bindKeys(window, KEYS, {
   by: 'key',
   afterKey: () => {
     engine.invalidate();
-    hudEl.textContent = hud();
+    showHud(touch ? hudInHand() : hud());
   },
 });
 
@@ -966,7 +1035,7 @@ function glideScene(g: GlideScene): void {
 function hash(): string {
   const r = (x: number, d = 2): string => String(Math.round(x * 10 ** d) / 10 ** d);
   const p = walker.position;
-  const extra = ['lock', 'pr'].filter((k) => q.given(k)).map((k) => `&${k}=${q.text(k)}`).join('');
+  const extra = ['lock', 'pr', 'touch', 'tile', 'sound'].filter((k) => q.given(k)).map((k) => `&${k}=${q.text(k)}`).join('');
   const looks = `${moveProfile.name !== 'default' ? `&profile=${moveProfile.name}` : ''}${boxes ? '&figure=boxes' : ''}`;
   const h = ride.walker.position;
   const steed = boxes ? '' : `${ride.riding ? '&ride=1' : ''}&hx=${r(h[0]!)}&hz=${r(h[2]!)}&hyaw=${r(ride.walker.yaw / DEG, 1)}`;
@@ -1257,7 +1326,7 @@ const loadingEl = document.getElementById('loading');
 function begin(): void {
   engine.renderNow();
   engine.start();
-  hudEl.textContent = hud();
+  showHud(touch ? hudInHand() : hud());
   loadingEl?.classList.add('done');
   setTimeout(() => loadingEl?.remove(), 600);
   resolveReady();

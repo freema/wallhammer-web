@@ -99,6 +99,10 @@ night. The views `day-street`, `day-above`, `dusk-skyline` and `terminator` show
 | * Dither fade | `StreamedWorldOptions.fade`, `DITHER_FADE_FS_GLSL` | `main.ts`, `shaders.ts` |
 | * Material order | `StreamedWorldOptions.materialOrder` (within this streamed layer: the additive glow after everything opaque) | `main.ts` |
 | * Bloom | `RendererOptions.bloom` (materials add their emission themselves, not through the `emission` include); the panel and `__wh.stats().bloom.pass` show the pass's real state from `renderer.bloom.stats()` (a fallback to an rgba8 target reads "off (rgba8)") | `main.ts` |
+| Packed colour | `RendererOptions.packedColor` (`packed=1`): the main target and the glow in 32 bits a pixel | `main.ts` |
+| Pixels by the clock | `PixelBudget`, `Engine.setMaxPixelRatio` (`pr=auto`) | `examples/shared/src/hand.ts` |
+| Pads and presses | `TouchDeck`, `bindPresses`, `Haptics`, `liveText` | `craft-input.ts`, `main.ts` |
+| Sound by code | `SoundDesk`: a hum by height, rain, thrusters, and thunder as long after its lightning as sound takes | `sounds.ts` |
 | * Kept shadow maps | `shadows: { reuse: true }` | `main.ts` |
 | Planet up and depth | `radialUp`, `depth: 'reversed'` | `main.ts`, the materials that need the planet's up |
 | Atmosphere | `atmosphereFor`, `env.observer` (a sun that goes round the planet; the engine's light follows the sun of the place under the camera) | `main.ts`, `sun.ts` |
@@ -132,14 +136,19 @@ The same list is on the page (key `I`).
 | `reuse=0` | shadow maps drawn anew every frame |
 | `lights=0` | no point lights |
 | `levels=1` | tint by quadtree level (key `L`) |
+| `packed=1` | the bloom's targets in 32 bits a pixel instead of 64 (default on a touch screen) |
+| `pr` | cap of the canvas pixel ratio, or `auto`: picked from the frame times (default on a touch screen) |
+| `touch` | `1` or `0`: held in a hand or not (default: whether the pointer is a finger). With `1` there are pads, no text panels, and the page starts in a flying car unless the hash asks for a view |
+| `sound=0` | start muted (key `B`; silent until the first press in any case) |
 | `src=main` | cells generated on the main thread |
 | `cells`, `px`, `gpu` | cell budget, tolerance in pixels, GPU ceiling in MB |
 
 Keys: W A S D fly, E / Q up and down, Shift fast, drag looks, wheel speed (the speed also follows the height); `F`
-descent, `1` orbit, `2` street, `T` the sun a quarter turn on, `L` levels, `G` glow, `P` pause (the sun too), `I` features, `H` panel. `U` turns the debug tools (the panel, the features list, the levels tint) off and on together; a menu of the keys with
+descent, `1` orbit, `2` street, `T` the sun a quarter turn on, `L` levels, `G` glow, `P` pause (the sun too), `B` sound, `I` features, `H` panel. `U` turns the debug tools (the panel, the features list, the levels tint) off and on together; a menu of the keys with
 their state stays at the bottom of the page (`M` hides it). While you fly a car, a drag turns the camera round it, the
 wheel moves the camera nearer or farther and `C` puts it back behind the car. `Enter` takes a flying car:
-W / S thrust, A / D turn, arrows or E / Q climb, Shift boost, `V` another car, `Enter` leaves it.
+W / S thrust, A / D turn, arrows or E / Q climb, Shift boost, `V` another car, `Enter` leaves it. On a touch screen
+pads do the same: under the picture when it stands upright, in the lower corners sideways.
 
 `window.__wh` (the engine's `exposeScriptApi`; `__wh.help()` lists every member) has `presets()`, `setView` (a view
 may carry `sun`), `setDescent`, `descentSeconds`, `drive`, `setTime`, `setSun(degrees)`, `sun()` (its angle,

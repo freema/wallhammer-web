@@ -7,11 +7,12 @@
 //   ground=follow: the ground starts dry and bare and follows the weather (`weatherGround` on the animation clock):
 //   with w=snow it whitens over a few minutes, with w=rain it is wet within half a minute.
 // Controls: drag orbits, the wheel zooms, [ ] move the hour, space runs the day, P pauses the figures, . steps one
-// tick, - and = halve and double their speed, C calls the wanderers to the gap in the ring. N switches the mark mode
+// tick, - and = halve and double their speed, C calls the wanderers to the gap in the ring, V glides to the next view
+// (eased by the engine's `Tweens`; a drag or the wheel takes the view back). N switches the mark mode
 // (dev server only: a click pins a note to the island; marks=1 turns the marks on in a page driven by a script,
 // marks=0 hides the pins).
 
-import { PerspectiveOrbitRig, WEATHER_PRESETS, bindKeys, definePalette, heightFieldMesh, weatherGround, weatherPreset } from 'wallhammer-web';
+import { PerspectiveOrbitRig, Tweens, WEATHER_PRESETS, bindKeys, definePalette, heightFieldMesh, weatherGround, weatherPreset } from 'wallhammer-web';
 import type { InstanceData, MeshData, WeatherState, WeatherTable } from 'wallhammer-web';
 import { InstancedLayer, MeshLayer, RigLayer } from 'wallhammer-web/render';
 import type { InstanceBatch, Material } from 'wallhammer-web/render';
@@ -110,6 +111,48 @@ engine.onExtract((alpha) => {
 engine.add(rigLayer);
 if (q.given('tick')) (sim.seek(num('tick', 0)), sim.pause());
 
+// --- Gliding between views -----------------------------------------------------------------------------------------------
+interface IslandView {
+  name: string;
+  yawDeg: number;
+  pitchDeg: number;
+  distance: number;
+  target?: [number, number, number];
+}
+const VIEWS: IslandView[] = [
+  { name: 'orbit-a', yawDeg: 35, pitchDeg: 24, distance: 105 },
+  { name: 'orbit-b', yawDeg: 200, pitchDeg: 14, distance: 70 },
+  { name: 'close', yawDeg: 300, pitchDeg: 26, distance: 42 },
+  // Close on the track where the cart halts, at the gap in the ring.
+  { name: 'track', target: trackStop, yawDeg: 250, pitchDeg: 20, distance: 15 },
+  { name: 'track-b', target: trackStop, yawDeg: 160, pitchDeg: 32, distance: 20 },
+];
+// The tweens run on the frame's seconds, so the glide goes on while the figures are paused.
+const tweens = new Tweens();
+engine.onInput(() => tweens.advance(engine.frameSeconds));
+engine.animateWhile(() => tweens.busy);
+let viewAt = 0;
+/** Glides to a view: one tween from 0 to 1 drives the turn, the target and the distance together. */
+function glideTo(v: IslandView, seconds = 2.2): void {
+  const from = view.state();
+  const to = v.target ?? [c, 6, c];
+  // The short way round, and the distance by its ratio, so near and far change at one pace.
+  const turn = ((((v.yawDeg - from.yawDeg) % 360) + 540) % 360) - 180;
+  const ratio = v.distance / from.distance;
+  tweens.clear();
+  tweens.add({
+    seconds,
+    ease: 'inOutCubic',
+    update: (k) => {
+      view.target = [0, 1, 2].map((i) => from.target[i]! + (to[i]! - from.target[i]!) * k) as [number, number, number];
+      view.setState({ yawDeg: from.yawDeg + turn * k, pitchDeg: from.pitchDeg + (v.pitchDeg - from.pitchDeg) * k, distance: from.distance * ratio ** k });
+    },
+  });
+  engine.invalidate();
+}
+// A hand on the view ends the glide where it is.
+for (const type of ['pointerdown', 'wheel'] as const) engine.canvas.addEventListener(type, () => tweens.clear(), { passive: true });
+
 // --- Keys and the script interface -------------------------------------------------------------------------------------
 const KEYS: Record<string, () => void> = {
   '[': () => env.day.set((env.day.time + 23.5) % 24),
@@ -120,6 +163,7 @@ const KEYS: Record<string, () => void> = {
   '-': () => sim.setSpeed(sim.speed / 2),
   '=': () => sim.setSpeed(Math.min(16, sim.speed * 2)),
   c: () => engine.command('call'),
+  v: () => glideTo(VIEWS[(viewAt = (viewAt + 1) % VIEWS.length)]!),
 };
 bindKeys(window, KEYS, { by: 'key', repeat: true, afterKey: () => engine.invalidate() });
 
@@ -141,14 +185,7 @@ const marks = import.meta.env.DEV
 // The script interface (`window.__wh`; the engine's `exposeScriptApi`), made last so its members follow the finished
 // setup: the orbit's views, the clocks, the figures' tick (`setTick`), the numbers, the frame's cost, the shader check.
 exposeScriptApi(engine, {
-  presets: [
-    { name: 'orbit-a', yawDeg: 35, pitchDeg: 24, distance: 105 },
-    { name: 'orbit-b', yawDeg: 200, pitchDeg: 14, distance: 70 },
-    { name: 'close', yawDeg: 300, pitchDeg: 26, distance: 42 },
-    // Close on the track where the cart halts, at the gap in the ring.
-    { name: 'track', target: trackStop, yawDeg: 250, pitchDeg: 20, distance: 15 },
-    { name: 'track-b', target: trackStop, yawDeg: 160, pitchDeg: 32, distance: 20 },
-  ],
+  presets: VIEWS.map((v) => ({ ...v })),
   stats: () => ({ seed, figures: t.count, glow: engine.link.value(glow)?.strength ?? 0 }),
   marks,
   commands: {
@@ -161,6 +198,15 @@ exposeScriptApi(engine, {
       },
       description: `Sets a named weather (${Object.keys(WEATHER).join(', ')}) and draws the frame; with ground=follow the ground keeps its snow and wetness.`,
       args: 'name',
+    },
+    glide: {
+      run: (name: string, seconds?: number): boolean => {
+        const v = VIEWS.find((x) => x.name === name);
+        if (v) glideTo(v, seconds);
+        return v !== undefined;
+      },
+      description: 'Glides to a named view as the key V does, over seconds of real time; false for a name it does not know.',
+      args: 'name, seconds = 2.2',
     },
     rigs: { run: () => ({ ...rigLayer.counts, track: life.track.table.count }), description: 'The instanced rigs drawn (the cart and the porters) and the rows of the track.' },
   },

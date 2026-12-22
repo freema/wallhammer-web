@@ -42,6 +42,8 @@ export interface SceneOptions {
   shadowHz?: number;
   /** The solids give their glow off as the engine's `emission` too (with bloom on). Default off. */
   emission?: boolean;
+  /** The smoke's noise from a texture instead of computed per pixel (`ParticleLayerOptions.noiseTile`). Default off. */
+  noiseTile?: boolean;
 }
 
 export interface ParticleCounts {
@@ -192,7 +194,7 @@ export class VillageScene {
     }
     renderer.bounds = { min, max };
 
-    this.particleLayer = new ParticleLayer(renderer, particles, { name: 'particles' });
+    this.particleLayer = new ParticleLayer(renderer, particles, { name: 'particles', noiseTile: o.noiseTile ?? false });
 
     host.add(this.solid);
     host.add(this.flat);

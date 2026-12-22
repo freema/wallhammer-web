@@ -4,7 +4,10 @@
 // (src/render/scene.ts) turns those into engine layers; src/env.ts sets the light from late afternoon to evening.
 //
 // URL hash: #seed=7&yaw=22&pitch=30&dist=66&tx=2&ty=5&tz=-6&e=0&p=0&v=1   (e evening, p paused, v villagers)
-// Measuring parameters (kept in the hash when given): pr=1.5 cap of the canvas pixel ratio (default 1.5; 0 = none),
+// Measuring parameters (kept in the hash when given): pr=1.5 cap of the canvas pixel ratio (default 1.5; 0 = none), or
+// pr=auto, picked from the frame times (the default on a touch screen),
+// tile=1 the clouds' and the smoke's noise from a texture of 256 KB instead of computed per pixel (`skyTile`,
+// `noiseTile`; the default on a touch screen, whose graphics card is slow at integer hashes),
 // sh=0 shadow redraws per second for moving parts (default 0 = every frame they move), sky=behind|first (default
 // behind: the sky is shaded only where the scene left the screen empty), aa=0|2|4 samples per pixel (default: the
 // browser's antialiasing), cs=0 computes the cloud shadows per fragment instead of reading them from the engine's
@@ -41,13 +44,16 @@ import { VillageScene } from './render/scene.ts';
 import { heightField } from './terrain/height.ts';
 import { WalkMode } from './walk/mode.ts';
 import type { VillageLayout } from './layout.ts';
+import { PagePixels, onTouch } from '../../shared/src/hand.ts';
 
 // The parameters of the URL hash, read once at the start (`q.text(name)`: the raw text or null, `q.given(name)`).
 const q = pageParams({});
 const num = (k: string, d: number): number => (q.given(k) && Number.isFinite(Number(q.text(k))) ? Number(q.text(k)) : d);
 const seed = Math.round(num('seed', 7));
-/** Cap of the canvas pixel ratio; 0 or less: the device's own ratio. */
-const pixelRatioCap = num('pr', 1.5);
+const touch = onTouch(q);
+const pixels = new PagePixels(q, touch, 1.5);
+/** Noise from a texture (`tile=`). */
+const noiseTile = q.given('tile') ? q.text('tile') === '1' : touch;
 /** Shadow redraws per second of animation time caused by moving parts; 0 = in every frame they move. */
 const shadowHz = Math.max(0, num('sh', 0));
 const skyFirst = q.text('sky') === 'first';
@@ -68,7 +74,7 @@ const bloomAsked = Object.fromEntries(
     return v === undefined ? [] : [[name, v]];
   }),
 );
-const extraHash = ['pr', 'sh', 'sky', 'aa', 'cs', 'marks', 'bloom', 'be', 'bs', 'bt', 'bk', 'br', 'bq', 'bm'].filter((k) => q.given(k)).map((k) => `&${k}=${q.text(k)}`).join('');
+const extraHash = ['pr', 'tile', 'touch', 'sh', 'sky', 'aa', 'cs', 'marks', 'bloom', 'be', 'bs', 'bt', 'bk', 'br', 'bq', 'bm'].filter((k) => q.given(k)).map((k) => `&${k}=${q.text(k)}`).join('');
 
 interface ViewPreset {
   name: string;
@@ -108,7 +114,7 @@ const engine = createEngine<PerspectiveOrbitRig | FollowRig>({
   background: [0.79, 0.66, 0.72],
   slots: [glow],
   renderer: { shadows: { softnessM: 0.22, distanceM: 230 }, ...(samples !== undefined ? { samples } : {}), ...(bloomOn ? { bloom: bloomAsked } : {}) },
-  ...(pixelRatioCap > 0 ? { maxPixelRatio: pixelRatioCap } : {}),
+  ...(pixels.cap !== undefined ? { maxPixelRatio: pixels.cap } : {}),
   sim,
   environment: {
     mode: 'day',
@@ -121,6 +127,7 @@ const engine = createEngine<PerspectiveOrbitRig | FollowRig>({
   },
   orbitControls: true,
   sky: { hazeDistanceM: 450 },
+  skyTile: noiseTile,
   // The same cloud shadows, drawn into a texture every few frames instead of computed in every lit fragment.
   ...(cloudShadowTexture ? { cloudShadows: true } : {}),
 });
@@ -362,7 +369,7 @@ function build(): void {
         glow: () => engine.link.value(glow),
       },
       contributions,
-      { shadowHz, ...(bloomOn && q.text('be') !== '0' ? { emission: true } : {}) },
+      { shadowHz, noiseTile, ...(bloomOn && q.text('be') !== '0' ? { emission: true } : {}) },
     );
     // The sky behind the opaque layers (statics, parts): shaded only where they left the screen empty, same image.
     if (!skyFirst && engine.sky) engine.add(engine.sky, { before: sc.firstBlendedLayer });
@@ -402,6 +409,8 @@ engine.onExtract((alpha) => {
     engine.invalidate();
   }
   if (!scene) return;
+  // Orbiting costs what walking costs here: any drawn frame may ask for more pixels.
+  pixels.frame(engine, true);
   const t = env.time.time;
   frame.dt = paused ? 0 : Math.max(0, t - frame.time);
   frame.time = t;

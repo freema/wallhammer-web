@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.13.0
+
 ### Added
 
 - `buildTowerMesh`, `TOWER_LAYOUT`, `TOWER_ATTRIBS`, `TOWER_WALL`, `TOWER_DIM` and `FACADE_GLSL` (`wallhammer-web/gen-arch`): tall buildings from short recipes (setbacks, cut and notched corners, pairs, ledges, machinery, lanterns, masts) as one mesh, and the GLSL that draws their façades with recessed panes, rooms behind the glass and lights by room and floor, integrated over the pixel. See "Tall buildings" in `docs/generators.md`.

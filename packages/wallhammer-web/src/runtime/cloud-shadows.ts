@@ -11,6 +11,7 @@
 
 import type { Disposer } from '../base/dispose.ts';
 import type { Vec3 } from '../base/math.ts';
+import { newCornerRays } from '../base/view.ts';
 import type { View } from '../base/view.ts';
 import type { EnvSlot } from '../base/env-slot.ts';
 import type { ColorTarget, CubeTarget, Device, Program, Texture } from '../gpu/index.ts';
@@ -286,6 +287,12 @@ export class CloudWeatherMap implements Layer {
    * than the faces before it (the map then matches no inputs until it is drawn anew).
    */
   private madeFrom = '';
+  /** The last text of `inputs` and the numbers it was made of (`inputNumbers`); null before the first. */
+  private inputText: string | null = null;
+  private readonly inputNums: number[] = [];
+  private readonly corners = newCornerRays();
+  private sigAt = 0;
+  private sigSame = true;
   private sinceRefresh = Infinity;
   /** `Environment.weatherChanges` at the last frame prepared. */
   private weatherSeen: number;
@@ -327,12 +334,81 @@ export class CloudWeatherMap implements Layer {
     this.pending.length = 0;
   }
 
-  /** What the map is made of in this frame, as text: a change starts a refresh. */
+  /**
+   * What the map is made of in this frame, as text: a change starts a refresh. The text is made again only when one
+   * of the numbers it is made of changed (`inputNumbers`), so a frame whose inputs hold allocates no text.
+   */
   private inputs(view: View): string {
     const cover = this.link.frame?.cloudCover ?? 0;
+    if (this.inputNumbers(view, cover) && this.inputText !== null) return this.inputText;
     const k = this.rules;
     const rules = `${k.deckCover.join(',')}|${k.rainCover.join(',')}|${k.convection}`;
-    return `${rules}|${this.coverInputs(view, cover)}`;
+    this.inputText = `${rules}|${this.coverInputs(view, cover)}`;
+    return this.inputText;
+  }
+
+  /**
+   * Writes every number the text of `inputs` is made of (with the lengths of the lists and which form the text takes)
+   * into `inputNums`; true when they all equal those of the last call (`Object.is`). Equal numbers give equal text.
+   */
+  private inputNumbers(view: View, cover: number): boolean {
+    this.sigAt = 0;
+    this.sigSame = true;
+    const k = this.rules;
+    this.sigList(k.deckCover);
+    this.sigList(k.rainCover);
+    this.sigPut(k.convection);
+    if (!this.cube) {
+      this.sigPut(0);
+      this.sigPut(cover);
+      const step = this.tileM / 8;
+      const o = view.pixelGrowth > 0 ? view.cornerRays(this.corners)[0]!.origin : null;
+      this.sigPut(Math.round((o ? o[0] : 0) / step));
+      this.sigPut(Math.round((o ? o[2] : 0) / step));
+    } else {
+      const f = this.fieldSlot ? this.link.value(this.fieldSlot) : undefined;
+      const r = this.renderer.radialUp?.radiusM ?? 0;
+      if (!f) {
+        this.sigPut(1);
+        this.sigPut(cover);
+        this.sigPut(r);
+      } else {
+        this.sigPut(2);
+        this.sigList(f.axis);
+        this.sigPut(f.patchAmount);
+        this.sigList(f.patchOffset);
+        this.sigPut(f.invPatchSize);
+        this.sigList(f.zonal);
+        this.sigPut(f.patchWarp);
+        this.sigPut(r);
+        this.sigList(f.regions);
+      }
+    }
+    const n = this.inputNums;
+    if (this.sigAt !== n.length) {
+      n.length = this.sigAt;
+      this.sigSame = false;
+    }
+    return this.sigSame;
+  }
+
+  private sigPut(v: number): void {
+    const n = this.inputNums;
+    const at = this.sigAt++;
+    if (at < n.length) {
+      if (!Object.is(n[at], v)) {
+        n[at] = v;
+        this.sigSame = false;
+      }
+    } else {
+      n.push(v);
+      this.sigSame = false;
+    }
+  }
+
+  private sigList(l: readonly number[]): void {
+    this.sigPut(l.length);
+    for (let i = 0; i < l.length; i++) this.sigPut(l[i]!);
   }
 
   private coverInputs(view: View, cover: number): string {

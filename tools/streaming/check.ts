@@ -3,7 +3,7 @@
 // share across workers (one build per key, the same bytes with and without it, the fallback after a timeout or a
 // builder that throws, a builder worker, values kept in a store), the kept stores (versions, the cap, broken entries,
 // gzip) and the keeping provider (byte-identical cells, an abort honoured), and cells with declared grids (format 3)
-// handed over alike by the page thread, workers, files and a store. Workers are real threads through node-worker.ts. The failure paths of the plumbing (repair-cases.ts) and the cost of frames that change nothing (frame-cost-cases.ts) and kept shadow maps (shadow-reuse-cases.ts) run too, and things that appear without a jump (fade-cases.ts). Prints one line per case
+// handed over alike by the page thread, workers, files and a store. Workers are real threads through node-worker.ts. The failure paths of the plumbing (repair-cases.ts) and the cost of frames that change nothing (frame-cost-cases.ts) and kept shadow maps (shadow-reuse-cases.ts) run too, and things that appear without a jump (fade-cases.ts), and the cost of drawing a streamed world (draw-cost-cases.ts), and of a step while the viewer moves (step-plan-cases.ts). Prints one line per case
 // and `streaming: N of N cases ok`; exits 1 when a case fails, runs past its deadline or leaves worker threads
 // behind, and when a name given on the command line selects no case.
 //
@@ -17,6 +17,8 @@ import { SHADOW_REUSE_CASES } from './shadow-reuse-cases.ts';
 import { lateSquare } from './late-square.ts';
 import { nearDetailArrival } from './near-detail-arrival.ts';
 import { FADE_CASES } from './fade-cases.ts';
+import { DRAW_COST_CASES } from './draw-cost-cases.ts';
+import { STEP_PLAN_CASES } from './step-plan-cases.ts';
 import type { Kit } from './repair-cases.ts';
 import { WorkerPool } from '../../packages/wallhammer-web/src/platform/worker.ts';
 import { keptStoreOver } from '../../packages/wallhammer-web/src/platform/kept-store.ts';
@@ -567,7 +569,7 @@ const KIT: Kit = {
 /** Deadline of a case without one of its own, ms. */
 const DEADLINE_MS = 30_000;
 type Case = [string, () => Promise<Result>, number];
-const ALL: Case[] = [...CASES.map(([name, run]): Case => [name, run, DEADLINE_MS]), ...REPAIR_CASES.map(([name, run, ms]): Case => [name, () => run(KIT), ms]), ...FRAME_COST_CASES, ...SHADOW_REUSE_CASES, ...FADE_CASES];
+const ALL: Case[] = [...CASES.map(([name, run]): Case => [name, run, DEADLINE_MS]), ...REPAIR_CASES.map(([name, run, ms]): Case => [name, () => run(KIT), ms]), ...FRAME_COST_CASES, ...SHADOW_REUSE_CASES, ...FADE_CASES, ...DRAW_COST_CASES, ...STEP_PLAN_CASES];
 
 /** Runs a case within its deadline; a case past it fails (its worker threads are ended after it). */
 async function runCase(run: () => Promise<Result>, ms: number): Promise<Result> {

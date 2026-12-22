@@ -31,7 +31,7 @@ import type { StreamedWorldOptions } from '../../packages/wallhammer-web/src/run
 import { FadeBook, formBands, inBands } from '../../packages/wallhammer-web/src/runtime/cell-fade.ts';
 import { DITHER_FADE_GLSL, ditherBandAt, ditherBandKept, ditherKept, ditherThreshold } from '../../packages/wallhammer-web/src/core/dither-fade.ts';
 import type { DrawContext, Material, Renderer } from '../../packages/wallhammer-web/src/render/index.ts';
-import { blankRenderer, fakeRenderer } from './fakes.ts';
+import { blankRenderer, fakeRenderer, statsAsRecorded } from './fakes.ts';
 
 interface Result {
   ok: boolean;
@@ -1124,7 +1124,7 @@ export async function offTrace(W: typeof StreamedWorld, takes: Record<string, st
     await tick();
     frame('color');
     frame('shadow');
-    rec.log.push(JSON.stringify(w.stats()));
+    rec.log.push(JSON.stringify(statsAsRecorded(w.stats())));
   }
   w.dispose();
   rec.log.push(`deleted ${rec.deleted}`);
@@ -1497,7 +1497,7 @@ export async function fadeTrace(W: typeof StreamedWorld, takes: Record<string, s
       f.draws = [...rec.draws];
       frames.push(f);
     }
-    rec.log.push(JSON.stringify(w.stats()));
+    rec.log.push(JSON.stringify(statsAsRecorded(w.stats())));
   }
   w.dispose();
   rec.log.push(`deleted ${rec.deleted}`);

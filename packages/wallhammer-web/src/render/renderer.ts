@@ -441,11 +441,17 @@ interface AreaLight {
   /** False until the area has taken a direction (and after `setShadows`). */
   held: boolean;
   dir: [number, number, number];
-  lightKey: string;
+  /** The light direction in steps of 1e-4 the area took (`quantizeLightKey`); `lightKeyed` false before the first. */
+  lightKey: [number, number, number];
+  lightKeyed: boolean;
   frame: OrthoFrame;
   grid: GridShift;
-  /** Light, `shadowKeyExtra` and depth range the area's content was drawn for. */
-  key: string;
+  /** Light (`lightKey`), `shadowKeyExtra` and depth range the area's content was drawn for; `keyed` false before the first. */
+  keyLight: [number, number, number];
+  keyExtra: string;
+  keyZMin: number;
+  keyZMax: number;
+  keyed: boolean;
   /** Of the current frame: the render origin along the plane's axes, the depth range's centre and half extent. */
   ox: number;
   oy: number;
@@ -485,10 +491,15 @@ interface AreaBefore {
 const newAreaLight = (): AreaLight => ({
   held: false,
   dir: [0, 1, 0],
-  lightKey: '',
+  lightKey: [0, 0, 0],
+  lightKeyed: false,
   frame: lightFrame([0, 1, 0]),
   grid: newGridShift(),
-  key: '',
+  keyLight: [0, 0, 0],
+  keyExtra: '',
+  keyZMin: 0,
+  keyZMax: 0,
+  keyed: false,
   ox: 0,
   oy: 0,
   cz: 0,
@@ -719,6 +730,9 @@ export class Renderer {
   private shadowKey = '';
   private lightRender: Float32Array = new Float32Array(16);
   private lightSample: Float32Array = new Float32Array(16);
+  /** Scratch of `planAreas`: an area's matrix, and the first area's matrix as `lightSample` (copied, not handed out). */
+  private readonly areaMatrix = new Float32Array(16);
+  private readonly areaSample = new Float32Array(16);
   private shadowPx = 0;
   private shadowTexelM = 1;
   private instancesVisible = 0;
@@ -1366,9 +1380,12 @@ export class Renderer {
   private planAreas(st: AreaState, view: View, bounds: SceneBounds, toLight: Vec3): AreaPlan {
     // The light's plane is laid by the direction as the cache key holds it (4 decimals), not by the exact one: a light
     // that drifts by less than the key resolves must not turn the plane under a map that is kept as it is.
-    const lightKey = `${toLight[0].toFixed(4)},${toLight[1].toFixed(4)},${toLight[2].toFixed(4)}`;
-    const [kx, ky, kz] = lightKey.split(',').map(Number) as [number, number, number];
-    const keyed: Vec3 = kx === 0 && ky === 0 && kz === 0 ? toLight : normalize([kx, ky, kz]);
+    // Kept in numbers (`quantizeLightKey`, equal to `Number(x.toFixed(4))`) and compared with `Object.is`, which tells
+    // the same as the text the key was before (−0.0000 differs from 0.0000 there too).
+    const kx = quantizeLightKey(toLight[0]);
+    const ky = quantizeLightKey(toLight[1]);
+    const kz = quantizeLightKey(toLight[2]);
+    let keyed: Vec3 | null = null;
     const wo = this.worldOrigin;
     // `invalidateShadows` (and a first or last dynamic layer): every area is drawn again.
     let all = this.shadowKey === '';
@@ -1415,7 +1432,9 @@ export class Renderer {
       // does not follow: its step waits for the end of the fade.
       const first = !L.held;
       let follow = first;
-      if (!follow && lightKey !== L.lightKey && L.fade === 0) {
+      const LK = L.lightKey;
+      const sameLight = L.lightKeyed && Object.is(kx, LK[0]) && Object.is(ky, LK[1]) && Object.is(kz, LK[2]);
+      if (!follow && !sameLight && L.fade === 0) {
         const step = stepTexels > 0 ? (stepTexels * ((a.blockM * AREA_BLOCKS) / st.px)) / lever : this.shadowLightStepRad;
         if (step > 0) {
           const d = L.dir;
@@ -1443,8 +1462,12 @@ export class Renderer {
           L.fadeStart = true;
         }
         L.held = true;
+        keyed ??= kx === 0 && ky === 0 && kz === 0 ? toLight : normalize([kx, ky, kz]);
         L.dir = [keyed[0], keyed[1], keyed[2]];
-        L.lightKey = lightKey;
+        LK[0] = kx;
+        LK[1] = ky;
+        LK[2] = kz;
+        L.lightKeyed = true;
         L.frame = lightFrame(keyed);
       }
       const frame = L.frame;
@@ -1457,9 +1480,18 @@ export class Renderer {
       const q = AREA_DEPTH_STEP_M;
       const zMin = Math.floor((fp.minZ + oz) / q) * q - 10;
       const zMax = Math.ceil((fp.maxZ + oz) / q) * q + 10;
-      const key = `${L.lightKey}|${this.shadowKeyExtra}|${zMin},${zMax}`;
-      const redraw = all || key !== L.key;
-      L.key = key;
+      // The area's key: its light, `shadowKeyExtra` and depth range (compared as the text `light|extra|zMin,zMax` was).
+      const KL = L.keyLight;
+      const extra = this.shadowKeyExtra;
+      const sameKey = L.keyed && Object.is(KL[0], LK[0]) && Object.is(KL[1], LK[1]) && Object.is(KL[2], LK[2]) && extra === L.keyExtra && sameNumber(zMin, L.keyZMin) && sameNumber(zMax, L.keyZMax);
+      const redraw = all || !sameKey;
+      KL[0] = LK[0];
+      KL[1] = LK[1];
+      KL[2] = LK[2];
+      L.keyExtra = extra;
+      L.keyZMin = zMin;
+      L.keyZMax = zMax;
+      L.keyed = L.lightKeyed;
       if (redraw) anyRedraw = true;
 
       // The focus (render space, in the light's plane) and the block size of the area.
@@ -1502,18 +1534,21 @@ export class Renderer {
       L.zMin = zMin;
       L.zMax = zMax;
       const size = a.blockM * AREA_BLOCKS;
-      const m = orthoMatrix(frame, a.bx * a.blockM + size / 2 - ox, a.by * a.blockM + size / 2 - oy, cz, size / 2, size / 2, halfD);
-      if (i === 0) this.lightSample = m.slice();
+      const m = orthoMatrix(frame, a.bx * a.blockM + size / 2 - ox, a.by * a.blockM + size / 2 - oy, cz, size / 2, size / 2, halfD, this.areaMatrix);
+      if (i === 0) {
+        this.areaSample.set(m);
+        this.lightSample = this.areaSample;
+      }
       toUnitRange(m);
       t.set(m, i * 16);
       const texel = size / st.px;
       const soft = Math.min(Math.max(0.6, (this.shadowSoftnessM / texel - 1) / 3), 1.3);
       const partX = n === 1 ? 0 : (i % 2) * st.px;
       const partY = n === 1 ? 0 : Math.floor(i / 2) * st.px;
-      t.set([(partX + a.startX * st.blockPx) / mapPx, (partY + a.startY * st.blockPx) / mapPx, st.px / mapPx, soft / mapPx], n * 16 + i * 4);
+      set4(t, n * 16 + i * 4, (partX + a.startX * st.blockPx) / mapPx, (partY + a.startY * st.blockPx) / mapPx, st.px / mapPx, soft / mapPx);
       const reach = a.blockM * AREA_REACH_BLOCKS;
       const blend = (i === n - 1 ? AREA_BLEND_LAST : AREA_BLEND) * reach;
-      t.set([reach, 1 / blend, texel, L.fade], n * 20 + i * 4);
+      set4(t, n * 20 + i * 4, reach, 1 / blend, texel, L.fade);
       if (L.fade > 0) {
         // The area as the map before holds it: its own plane, place and depth range, under the render origin of now.
         const P = L.prev;
@@ -1523,18 +1558,18 @@ export class Renderer {
         P.cz = (P.zMin + P.zMax) / 2 - dot(P.frame.forward, wo);
         P.halfD = (P.zMax - P.zMin) / 2;
         const sizeB = b.blockM * AREA_BLOCKS;
-        const mb = orthoMatrix(P.frame, b.bx * b.blockM + sizeB / 2 - P.ox, b.by * b.blockM + sizeB / 2 - P.oy, P.cz, sizeB / 2, sizeB / 2, P.halfD);
+        const mb = orthoMatrix(P.frame, b.bx * b.blockM + sizeB / 2 - P.ox, b.by * b.blockM + sizeB / 2 - P.oy, P.cz, sizeB / 2, sizeB / 2, P.halfD, this.areaMatrix);
         toUnitRange(mb);
         const softB = Math.min(Math.max(0.6, (this.shadowSoftnessM / (sizeB / st.px) - 1) / 3), 1.3);
         t.set(mb, o + 20 + i * 16);
-        t.set([(partX + b.startX * st.blockPx) / mapPx, (partY + b.startY * st.blockPx) / mapPx, st.px / mapPx, softB / mapPx], o + 20 + n * 16 + i * 4);
+        set4(t, o + 20 + n * 16 + i * 4, (partX + b.startX * st.blockPx) / mapPx, (partY + b.startY * st.blockPx) / mapPx, st.px / mapPx, softB / mapPx);
       }
       if (i === 0) {
         this.shadowTexelM = texel;
         // Which area answers for a point is decided on the first area's plane (the planes differ by less than a step).
-        t.set([fx, fy, 0, 0], o);
-        t.set([frame.right[0], frame.right[1], frame.right[2], 0], o + 4);
-        t.set([frame.up[0], frame.up[1], frame.up[2], 0], o + 8);
+        set4(t, o, fx, fy, 0, 0);
+        set4(t, o + 4, frame.right[0], frame.right[1], frame.right[2], 0);
+        set4(t, o + 8, frame.up[0], frame.up[1], frame.up[2], 0);
       }
     }
     dirty.length = 0;
@@ -1542,8 +1577,8 @@ export class Renderer {
     for (const d of draws) for (const r of d.rects) texels += (r.x1 - r.x0) * (r.y1 - r.y0) * st.blockPx * st.blockPx;
     const h = this.shadowHorizon;
     if (h) {
-      t.set([(wo[0] - h.originX) / h.sizeX, (wo[2] - h.originZ) / h.sizeZ, 1 / h.sizeX, 1 / h.sizeZ], o + 12);
-      t.set([h.baseY - wo[1], h.rangeM, 1 / Math.max(h.blendM ?? 2, 1e-3), 1], o + 16);
+      set4(t, o + 12, (wo[0] - h.originX) / h.sizeX, (wo[2] - h.originZ) / h.sizeZ, 1 / h.sizeX, 1 / h.sizeZ);
+      set4(t, o + 16, h.baseY - wo[1], h.rangeM, 1 / Math.max(h.blendM ?? 2, 1e-3), 1);
     } else t.fill(0, o + 12, o + 20);
     this.shadowPx = mapPx;
     const viewKey = view.key();
@@ -2379,6 +2414,33 @@ export class InstancedLayer implements Layer {
 }
 
 /** Turns a matrix into clip space (−1…1) into one into 0…1 on all three axes, in place. */
+/**
+ * A component of the light direction in steps of 1e-4: `Number(x.toFixed(4))`, bit for bit (−0 included), without
+ * making the text. Away from a rounding tie `Math.round(x * 1e4) / 1e4` gives the same number (the product's error is far
+ * below the distance to the tie, and the division rounds as the parse of the text does); near a tie `toFixed` decides.
+ */
+export function quantizeLightKey(x: number): number {
+  if (x === 0) return 0;
+  const y = x * 1e4;
+  if (!(Math.abs(y) < 1e15)) return Number(x.toFixed(4));
+  const f = y - Math.floor(y);
+  if (Math.abs(f - 0.5) < 1e-6) return Number(x.toFixed(4));
+  return Math.round(y) / 1e4;
+}
+
+/** Numbers equal as their text is (`${a}` === `${b}`): −0 equals 0, NaN equals NaN. */
+function sameNumber(a: number, b: number): boolean {
+  return a === b || (a !== a && b !== b);
+}
+
+/** Writes four numbers into `t` at `at`, as `t.set([a, b, c, d], at)` does, without the array. */
+function set4(t: Float32Array, at: number, a: number, b: number, c: number, d: number): void {
+  t[at] = a;
+  t[at + 1] = b;
+  t[at + 2] = c;
+  t[at + 3] = d;
+}
+
 function toUnitRange(m: Float32Array): void {
   for (let c = 0; c < 16; c += 4) for (let r = 0; r < 3; r++) m[c + r] = m[c + r]! * 0.5;
   m[12] = m[12]! + 0.5;

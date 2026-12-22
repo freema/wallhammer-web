@@ -48,6 +48,19 @@ export function fakeRenderer(): Renderer {
 
 /** Level 0 roots of 4,096 m on face 7: the cell under (2048, 2048) is 7/0/0/0. */
 export const FLAT_CONFIG: StreamingConfig = { ...DEFAULT_STREAMING, shape: new FlatWorld(4096), face: 7, rootLevel: 0, leafLevel: 0, rootRange: 1.5, maxInFlight: 8, memoryBudgetBytes: 1e9 };
+/**
+ * Stats fields added after the committed digests of the traces were recorded (`uploadCellMsLast`, `uploadCellMsMax`),
+ * left out of the traces so that they compare what the world did, not which numbers it reports besides.
+ */
+export const STATS_AFTER_DIGESTS = ['uploadCellMsLast', 'uploadCellMsMax'] as const;
+
+/** The stats as the traces recorded them: without `STATS_AFTER_DIGESTS`. */
+export function statsAsRecorded(stats: object): Record<string, unknown> {
+  const out = { ...stats } as Record<string, unknown>;
+  for (const k of STATS_AFTER_DIGESTS) delete out[k];
+  return out;
+}
+
 export const EMPTY = (cell: CellId): CellContent => ({ cell, domainVersion: 1, bounds: { min: [0, 0, 0], max: [1, 1, 1] }, meshes: [], instances: [] });
 
 /** A provider that fails every request of the cells in `bad` and answers every other at once. */

@@ -14,7 +14,7 @@ import type { MeshData } from '../base/data.ts';
 import type { DrawState, Uniforms } from '../base/material.ts';
 import type { Disposer } from '../base/dispose.ts';
 import type { Vec3 } from '../base/math.ts';
-import type { CullVolume, OriginAxes, View } from '../base/view.ts';
+import type { Box3, CullVolume, OriginAxes, View } from '../base/view.ts';
 import { boxInVolume, distanceToBox, snapRenderOrigin } from '../base/view.ts';
 import type { CellContent, CellId, WorldPos } from '../gen-core/cell.ts';
 import { cellContentBytes, cellKey, shapeHash } from '../gen-core/cell.ts';
@@ -26,9 +26,8 @@ import { StreamingManager, boxMaxRadius, horizonHidden } from '../world/index.ts
 import type { CellErrorListener, CellRetryOptions, FailingCell } from './cell-retry.ts';
 import { CellRetry } from './cell-retry.ts';
 import { instanceDistances } from './instance-lod.ts';
-import { ditherFadeUniform } from '../core/index.ts';
 import type { FormBand, ResolvedFade, StreamFadeOptions } from './cell-fade.ts';
-import { FadeBook, formBands, formsBetween, inBands, resolveFade } from './cell-fade.ts';
+import { FadeBook, formBands, inBands, resolveFade } from './cell-fade.ts';
 
 function meshBytes(data: MeshData): number {
   return data.vertices.byteLength + (data.indices?.byteLength ?? 0);
@@ -190,7 +189,7 @@ interface GpuCell {
   origin: WorldPos;
   bounds: CellContent['bounds'];
   meshes: { material: Material; mesh: Mesh }[];
-  batches: { archetype: string; material: Material; instances: InstanceBuffer; lods: Mesh[]; count: number }[];
+  batches: GpuBatch[];
   bytes: number;
   /** With `horizon`: the largest distance from the sphere's centre that the cell's box reaches. Otherwise 0. */
   maxRadius: number;
@@ -204,9 +203,37 @@ interface GpuCell {
   morphing: 'near' | 'blend' | 'far';
   /** With `fade` and a step in the shadow pass: the side of its fade its shadow was drawn with. */
   fadeShadow: string;
-  /** With `fade` and the dither in the shadow pass: the forms per batch its shadow was drawn with (and the snapped eye while in a band). */
-  bandShadow: string;
+  /**
+   * With `fade` and the bands in the shadow pass: the forms per batch its shadow was drawn with (and the snapped eye
+   * while in a band), as numbers (`bandSignature`), and whether they were taken yet. Per batch either `SIG_LOD` and the
+   * level of detail of the actual eye, or the forms it draws ended by `SIG_END`; then, while in a band, `SIG_EYE` and
+   * the snapped eye.
+   */
+  bandSig: number[];
+  bandSigSet: boolean;
+  /** The render-space box (`box`), kept, and the render origin it was placed for (NaN before the first look). */
+  bbox: Box3;
+  boxAt: [number, number, number];
+  /** The materials it draws with, as indices into the world's list of materials (`StreamedWorld.drawOrder`). */
+  mats: number[];
+  /** The `lodRevision` its batches' `lod` were chosen at (-1: to be chosen again). */
+  lodRev: number;
 }
+
+/** One instance batch of a cell; `lod` is the level of detail the actual eye chose at the cell's `lodRev` (-1: none). */
+interface GpuBatch {
+  archetype: string;
+  material: Material;
+  instances: InstanceBuffer;
+  lods: Mesh[];
+  count: number;
+  lod: number;
+}
+
+/** Marks in `GpuCell.bandSig`: the end of a batch's forms, a level of detail follows, the snapped eye follows. */
+const SIG_END = -1;
+const SIG_LOD = -2;
+const SIG_EYE = -3;
 
 /** The fade numbers of the last frame (`StreamedWorldStats.fade`, only with the `fade` option). */
 export interface StreamFadeStats {
@@ -248,6 +275,13 @@ export interface StreamedWorldStats extends StreamingCounters {
   generateSamples: number;
   /** Average upload time of one cell. */
   uploadMsAvg: number;
+  /**
+   * Milliseconds the last upload of one cell took, and the most one took since the start: wanted cells, cells ahead
+   * of need and swaps of refreshed cells alike. A cell is uploaded whole within one frame, so a long one shows here
+   * as the cause of a frame over `uploadMsPerFrame`.
+   */
+  uploadCellMsLast: number;
+  uploadCellMsMax: number;
   renderOrigin: WorldPos;
   /** Cells refused because they were built for another world shape (their jobs count as failed). */
   shapeMismatches: number;
@@ -272,6 +306,36 @@ interface MorphFrame {
   /** Per level: [start distance, 1 / length]; [0, 0] where there is no blend. */
   range: (level: number) => readonly [number, number];
 }
+
+/**
+ * What a pass of `drawFaded` and its current material are drawing, shared by the methods it calls (one record per
+ * world, filled in place: no closures per material or cell).
+ */
+interface FadedPass {
+  ctx: DrawContext;
+  morph: MorphFrame | null;
+  /** The eye the bands are measured from in this pass (the snapped eye in the shadow pass). */
+  eye: Vec3;
+  /** A step in the shadow pass (the fade switches half way). */
+  step: boolean;
+  counting: boolean;
+  now: number;
+  stateSet: boolean;
+  /** The material's name (its uniforms and textures), the material whose cells are drawn and the one drawn with. */
+  name: string;
+  material: Material;
+  drawn: Material;
+  program: Program;
+  takes: { fade: boolean; band: boolean };
+  pick: 'all' | 'plain' | 'fading';
+  bandForms: boolean;
+  /** Whether the program was put in use for this material, and the cell whose uniforms it holds since. */
+  used: boolean;
+  cellSet: GpuCell | null;
+}
+
+/** `u_whFade` and `u_whFadeBand` that change nothing. */
+const NONE4: { readonly vec4: readonly [number, number, number, number] } = Object.freeze({ vec4: Object.freeze([0, 0, 0, 0] as [number, number, number, number]) });
 
 /** A pending blocking job. */
 interface BlockingJob {
@@ -339,7 +403,17 @@ export class StreamedWorld implements Layer {
   /** The wake-up at the end of the earliest retry wait (a frame for the retry), and when it fires (`now`). */
   private wake: ReturnType<typeof setTimeout> | null = null;
   private wakeAt = Infinity;
-  private pendingUploads: CellId[] = [];
+  /** Wanted cells on the CPU that wait for their upload, most urgent first, and their keys (both kept, filled per step). */
+  private readonly pendingUploads: CellId[] = [];
+  private readonly pendingKeys: string[] = [];
+  /** Kept lists of the step's bookkeeping of cells ahead of need (`uploadAhead`). */
+  private readonly aheadKeys: string[] = [];
+  private readonly aheadAsked = new Set<string>();
+  private readonly aheadGone: string[] = [];
+  private readonly aheadWaitingKeys: string[] = [];
+  /** Milliseconds of the last upload of one cell and the most one took (`StreamedWorldStats.uploadCellMsLast`, `uploadCellMsMax`). */
+  private upCellLast = 0;
+  private upCellMax = 0;
   private drawList: GpuCell[] = [];
   private drawKey = '';
   /** What the draw list, the scene bounds and the key were made from: the manager's cover, the GPU cells, the origin. */
@@ -375,7 +449,6 @@ export class StreamedWorld implements Layer {
   /** Grid of the eye the shadow pass measures the bands from (world, so the origin's moves change nothing), in metres. */
   private readonly shadowEyeGridM: number;
   private shadowEye: Vec3 = [0, 0, 0];
-  private shadowEyeKey = '';
   private outView: GpuCell[] = [];
   private outShadow: GpuCell[] = [];
   private fadeFrame = { bandBatches: 0, bandDraws: 0, outgoingDraws: 0, fadingDraws: 0 };
@@ -388,6 +461,51 @@ export class StreamedWorld implements Layer {
   private fadesSeen = -1;
   /** Programs by whether they take the cell fade and the band. */
   private readonly takes = new WeakMap<object, { fade: boolean; band: boolean }>();
+  /** Material names in draw order (`materialDrawOrder`), made again only when a material is met that is not listed. */
+  private drawOrder: string[] = [];
+  /** Per name of `drawOrder`: its material and that material's index in `drawMaterials` (a material may have two names). */
+  private drawOrderMaterials: Material[] = [];
+  private drawOrderIndex: number[] = [];
+  /** Every distinct material, by index; the index of each. Indices stay as they are when the list grows. */
+  private readonly drawMaterials: Material[] = [];
+  private readonly materialIndex = new Map<Material, number>();
+  /** Per material index: the cells of `viewList`, `shadowList`, `outView` and `outShadow` that draw with it, in list order. */
+  private viewBuckets: GpuCell[][] = [];
+  private shadowBuckets: GpuCell[][] = [];
+  private outViewBuckets: GpuCell[][] = [];
+  private outShadowBuckets: GpuCell[][] = [];
+  /** Bumped when what chooses an instance batch's level of detail changes: the eye, the ranges. */
+  private lodRevision = 0;
+  /** The snapped eye of the shadow pass's bands (`fadeStep`), in grid steps. */
+  private readonly shadowEyeSnap: [number, number, number] = [NaN, NaN, NaN];
+  /** Scratch of `bandSignature`. */
+  private readonly sigScratch: number[] = [];
+  /** Scratch of the horizon test in `cull`. */
+  private readonly horizonEye: [number, number, number] = [0, 0, 0];
+  private readonly horizonFrom: [number, number, number] = [0, 0, 0];
+  /** Uniform values set again and again, filled in place before each `Program.set` (the program reads them at once). */
+  private readonly morphEyeValue: { vec4: [number, number, number, number] } = { vec4: [0, 0, 0, 0] };
+  private readonly fadeValue: { vec4: [number, number, number, number] } = { vec4: [0, 0, 0, 0] };
+  private readonly bandValue: { vec4: [number, number, number, number] } = { vec4: [0, 0, 0, 0] };
+  /** What a faded pass and its current material are drawing (`drawFaded`), shared by the methods it calls. */
+  private readonly fp: FadedPass = {
+    ctx: null as unknown as DrawContext,
+    morph: null,
+    eye: [0, 0, 0],
+    step: false,
+    counting: false,
+    now: 0,
+    stateSet: false,
+    name: '',
+    material: null as unknown as Material,
+    drawn: null as unknown as Material,
+    program: null as unknown as Program,
+    takes: { fade: false, band: false },
+    pick: 'all',
+    bandForms: false,
+    used: false,
+    cellSet: null,
+  };
 
   constructor(o: StreamedWorldOptions) {
     this.renderer = o.renderer;
@@ -407,6 +525,7 @@ export class StreamedWorld implements Layer {
     if (o.onResident || o.onReleased) this.listeners = [{ ...(o.onResident ? { resident: o.onResident } : {}), ...(o.onReleased ? { released: o.onReleased } : {}) }];
     this.provider = o.provider;
     this.materials = o.materials;
+    this.rebuildDrawOrder();
     this.archetypes = o.archetypes ?? {};
     this.grid = o.originGridM ?? 1024;
     this.originAxes = o.originAxes ?? 'horizontal';
@@ -499,14 +618,12 @@ export class StreamedWorld implements Layer {
     this.aheadBytes = 0;
     // Cells going out died with the context too: forgotten, not deleted.
     this.fades?.finish();
-    this.outView = [];
-    this.outShadow = [];
+    this.clearCulled(true);
     // The shared archetype meshes died with the context as well: made again on their next use.
     this.archetypeMeshes.clear();
     this.manager.dropResident();
     this.drawList = [];
-    this.viewList = [];
-    this.shadowList = [];
+    this.clearCulled(false);
     this.drawKey = '';
     this.drawnSeen = null;
     this.onActivity();
@@ -540,6 +657,7 @@ export class StreamedWorld implements Layer {
   setEye(p: WorldPos): void {
     this.eye = this.toRender(p);
     this.eyeWorld = [p[0], p[1], p[2]];
+    this.lodRevision++;
   }
 
   /**
@@ -608,6 +726,8 @@ export class StreamedWorld implements Layer {
       generateMsAvg: this.totals.genJobs ? this.totals.genMs / this.totals.genJobs : 0,
       generateSamples: this.totals.genJobs,
       uploadMsAvg: this.totals.upCells ? this.totals.upMs / this.totals.upCells : 0,
+      uploadCellMsLast: this.upCellLast,
+      uploadCellMsMax: this.upCellMax,
       renderOrigin: this.origin,
       shapeMismatches: this.shapeMismatches,
       horizonCulled: this.horizonCulled,
@@ -645,6 +765,7 @@ export class StreamedWorld implements Layer {
     const ranges = instanceDistances(arch.lods, projection, arch.referencePixelsPerRadian, level ?? undefined, arch.lastSplitCapM);
     this.distances.set(name, ranges);
     if (this.fadeOptions) this.bands.set(name, formBands(ranges, this.fadeOptions));
+    this.lodRevision++;
   }
 
   /**
@@ -661,7 +782,7 @@ export class StreamedWorld implements Layer {
   private invalidateInstanceShadows(): void {
     for (const g of this.gpu.values()) {
       g.lodLo = NaN;
-      g.bandShadow = '';
+      g.bandSigSet = false;
     }
     this.renderer.invalidateShadows();
   }
@@ -756,12 +877,24 @@ export class StreamedWorld implements Layer {
       m.residentAll(there);
       for (const { cell } of there) this.emitResident(cell, this.gpu.get(cellKey(cell))!.meshes, this.cpu.get(cellKey(cell))!);
     }
-    this.pendingUploads = a.uploads.filter((c) => this.cpu.has(cellKey(c)) && !this.gpu.has(cellKey(c)));
+    // The list is kept and filled again: its cells in their order of urgency, keys worked out once.
+    const pending = this.pendingUploads;
+    const pendingKeys = this.pendingKeys;
+    pending.length = 0;
+    pendingKeys.length = 0;
+    for (const c of a.uploads) {
+      const k = cellKey(c);
+      if (!this.cpu.has(k) || this.gpu.has(k)) continue;
+      pending.push(c);
+      pendingKeys.push(k);
+    }
     const u0 = this.now();
     let ups = 0;
-    while (this.pendingUploads.length > 0 && (ups === 0 || this.now() - u0 < this.uploadMs)) {
-      const c = this.pendingUploads.shift()!;
-      const k = cellKey(c);
+    let taken = 0;
+    while (taken < pending.length && (ups === 0 || this.now() - u0 < this.uploadMs)) {
+      const c = pending[taken]!;
+      const k = pendingKeys[taken]!;
+      taken++;
       const tu = this.now();
       const content = this.cpu.get(k)!;
       const g = this.upload(content);
@@ -769,22 +902,37 @@ export class StreamedWorld implements Layer {
       this.gpuChanges++;
       m.resident(c, g.bytes);
       this.emitResident(c, g.meshes, content);
-      this.totals.upMs += this.now() - tu;
-      this.totals.upCells++;
+      this.uploadedCell(this.now() - tu);
       ups++;
+    }
+    // What was uploaded leaves the list; the rest waits for the next frame.
+    if (taken > 0) {
+      pending.splice(0, taken);
+      pendingKeys.splice(0, taken);
     }
     if (this.uploadAhead) {
       // Cells fetched ahead of need: uploaded in what is left of the budget, dropped once nothing asks for them.
       const ahead = m.ahead();
-      const asked = new Set(ahead.map(cellKey));
-      for (const k of [...this.aheadGpu.keys()]) if (!asked.has(k)) this.release(k);
+      const aheadKeys = this.aheadKeys;
+      aheadKeys.length = 0;
+      for (const c of ahead) aheadKeys.push(cellKey(c));
+      if (this.aheadGpu.size > 0) {
+        const asked = this.aheadAsked;
+        asked.clear();
+        for (const k of aheadKeys) asked.add(k);
+        const gone = this.aheadGone;
+        gone.length = 0;
+        for (const k of this.aheadGpu.keys()) if (!asked.has(k)) gone.push(k);
+        for (const k of gone) this.release(k);
+      }
       this.aheadDeferred = 0;
       if (this.aheadBudget !== undefined) this.trimAhead();
       let room = this.aheadBudget === undefined ? Infinity : Math.min(this.aheadBudget - this.aheadBytes, this.aheadRoom());
-      const waiting = ahead.filter((c) => this.cpu.has(cellKey(c)) && !this.gpu.has(cellKey(c)));
+      const waiting = this.aheadWaitingKeys;
+      waiting.length = 0;
+      for (const k of aheadKeys) if (this.cpu.has(k) && !this.gpu.has(k)) waiting.push(k);
       this.aheadWaiting = waiting.length;
-      for (const c of waiting) {
-        const k = cellKey(c);
+      for (const k of waiting) {
         const content = this.cpu.get(k)!;
         if (this.aheadBudget !== undefined) {
           const bytes = this.uploadCost(content);
@@ -803,8 +951,7 @@ export class StreamedWorld implements Layer {
         this.gpuChanges++;
         this.aheadGpu.set(k, g.bytes);
         this.aheadBytes += g.bytes;
-        this.totals.upMs += this.now() - tu;
-        this.totals.upCells++;
+        this.uploadedCell(this.now() - tu);
         ups++;
       }
       if (this.aheadWaiting > 0) this.onActivity();
@@ -940,8 +1087,15 @@ export class StreamedWorld implements Layer {
       if (before) this.shadowChangedAt(before);
       this.shadowChangedAt(g);
     } else this.renderer.invalidateShadows();
-    this.totals.upMs += this.now() - tu;
+    this.uploadedCell(this.now() - tu);
+  }
+
+  /** Counts the upload of one cell that took `ms` (a wanted cell, a cell ahead of need, a swap). */
+  private uploadedCell(ms: number): void {
+    this.totals.upMs += ms;
     this.totals.upCells++;
+    this.upCellLast = ms;
+    if (ms > this.upCellMax) this.upCellMax = ms;
   }
 
   /**
@@ -1115,7 +1269,7 @@ export class StreamedWorld implements Layer {
     }
     const r = this.renderer;
     const key = cellKey(c.cell);
-    const g: GpuCell = { byMaterial: new Map(), cell: c.cell, key, origin: this.manager.config.shape.origin(c.cell), bounds: c.bounds, meshes: [], batches: [], bytes: 0, maxRadius: 0, lodLo: NaN, lodHi: NaN, morphing: 'near', fadeShadow: '', bandShadow: '' };
+    const g: GpuCell = { byMaterial: new Map(), cell: c.cell, key, origin: this.manager.config.shape.origin(c.cell), bounds: c.bounds, meshes: [], batches: [], bytes: 0, maxRadius: 0, lodLo: NaN, lodHi: NaN, morphing: 'near', fadeShadow: '', bandSig: [], bandSigSet: false, bbox: { min: [0, 0, 0], max: [0, 0, 0] }, boxAt: [NaN, NaN, NaN], mats: [], lodRev: -1 };
     if (this.horizon) {
       const o = g.origin;
       const b = c.bounds;
@@ -1161,12 +1315,53 @@ export class StreamedWorld implements Layer {
         if (shared) shared.refs++;
       }
       const lods = base.map((m) => r.device.shareMesh(m, material.attribs, instances));
-      const entry = { archetype: b.archetype, material, instances, lods, count };
+      const entry: GpuBatch = { archetype: b.archetype, material, instances, lods, count, lod: -1 };
       g.batches.push(entry);
       groupFor(material).batches.push(entry);
       g.bytes += b.data.data.byteLength;
     }
+    for (const material of g.byMaterial.keys()) g.mats.push(this.indexOfMaterial(material));
     return g;
+  }
+
+  /** The index of a material in `drawMaterials`; a material not listed yet makes the draw order again. */
+  private indexOfMaterial(material: Material): number {
+    let i = this.materialIndex.get(material);
+    if (i === undefined) {
+      this.rebuildDrawOrder();
+      i = this.materialIndex.get(material);
+      // A material handed to a cell by another route than the names (cannot happen through `upload`): listed alone.
+      if (i === undefined) i = this.addMaterial(material);
+    }
+    return i;
+  }
+
+  private addMaterial(material: Material): number {
+    const i = this.drawMaterials.length;
+    this.drawMaterials.push(material);
+    this.materialIndex.set(material, i);
+    for (const b of [this.viewBuckets, this.shadowBuckets, this.outViewBuckets, this.outShadowBuckets]) b.push([]);
+    return i;
+  }
+
+  /** The draw order of the material names (`materialDrawOrder`) and the index of each name's material; kept indices stay. */
+  private rebuildDrawOrder(): void {
+    this.drawOrder = materialDrawOrder(Object.keys(this.materials), this.materialOrder);
+    this.drawOrderMaterials = this.drawOrder.map((name) => this.materials[name]!);
+    this.drawOrderIndex = this.drawOrderMaterials.map((m) => this.materialIndex.get(m) ?? this.addMaterial(m));
+  }
+
+  /** Empties the lists of the last culls (and their buckets); `outOnly`: only those of the cells going out. */
+  private clearCulled(outOnly: boolean): void {
+    this.outView.length = 0;
+    this.outShadow.length = 0;
+    for (const b of this.outViewBuckets) b.length = 0;
+    for (const b of this.outShadowBuckets) b.length = 0;
+    if (outOnly) return;
+    this.viewList.length = 0;
+    this.shadowList.length = 0;
+    for (const b of this.viewBuckets) b.length = 0;
+    for (const b of this.shadowBuckets) b.length = 0;
   }
 
   private release(key: string): void {
@@ -1227,8 +1422,7 @@ export class StreamedWorld implements Layer {
     // Kept shadow maps: the places of the cells going out are drawn again too (they may lie outside every drawn cell).
     if (this.renderer.shadowReuse) for (const g of this.fades.outgoing()) this.shadowChangedAt(g);
     for (const g of this.fades.finish()) this.deleteGpu(g);
-    this.outView = [];
-    this.outShadow = [];
+    this.clearCulled(true);
     if (this.renderer.shadowReuse) for (const g of this.drawList) this.shadowChangedAt(g);
     else this.renderer.invalidateShadows();
     this.onActivity();
@@ -1271,19 +1465,22 @@ export class StreamedWorld implements Layer {
     const sx = Math.round(e[0] / q);
     const sy = Math.round(e[1] / q);
     const sz = Math.round(e[2] / q);
-    const key = `${sx},${sy},${sz}`;
-    const moved = key !== this.shadowEyeKey;
-    this.shadowEyeKey = key;
+    const snap = this.shadowEyeSnap;
+    const moved = sx !== snap[0] || sy !== snap[1] || sz !== snap[2];
+    snap[0] = sx;
+    snap[1] = sy;
+    snap[2] = sz;
     this.shadowEye = this.toRender([sx * q, sy * q, sz * q]);
     if (moved && !this.renderer.shadowReuse && this.bands.size > 0) {
       // Without kept maps: redrawn when a cell lies in a band, or when the forms a cell draws changed (the eye may
       // have crossed a whole band between two steps).
       for (const g of this.drawList) {
         if (g.batches.length === 0) continue;
-        const sig = this.formSignature(g, this.shadowEye);
-        if (sig !== g.bandShadow) {
-          if (g.bandShadow !== '') redraw = true;
-          g.bandShadow = sig;
+        this.bandSignature(g, this.shadowEye, false);
+        if (!g.bandSigSet || !sameNumbers(g.bandSig, this.sigScratch)) {
+          if (g.bandSigSet) redraw = true;
+          copyNumbers(this.sigScratch, g.bandSig);
+          g.bandSigSet = true;
         }
         if (!redraw && this.cellInBand(g, this.shadowEye)) redraw = true;
       }
@@ -1291,19 +1488,38 @@ export class StreamedWorld implements Layer {
     return redraw;
   }
 
-  /** The forms the cell's batches draw in the shadow pass, seen from `eye`, as a string. */
-  private formSignature(g: GpuCell, eye: Vec3): string {
+  /**
+   * The forms the cell's batches draw in the shadow pass, seen from `eye`, as numbers into `sigScratch` (see
+   * `GpuCell.bandSig`); `withEye`: the snapped eye is added while a batch lies in a band. Returns whether one does.
+   */
+  private bandSignature(g: GpuCell, eye: Vec3, withEye: boolean): boolean {
+    const sig = this.sigScratch;
+    sig.length = 0;
     const b = this.box(g);
     const near = distanceToBox(eye, b);
     const far = farthest(eye, b);
-    let sig = '';
+    let band = false;
     for (const batch of g.batches) {
       if (this.shadowTakesBand.get(batch.material) === false) {
-        const d = distanceToBox(this.eye, b);
-        sig += `l${this.distances.get(batch.archetype)!.findIndex(limit => d <= limit)},`;
-      } else sig += `${formsBetween(this.bands.get(batch.archetype)!, near, far).join(' ')},`;
+        // A shadow program without the band draws the form of the actual eye's distance, as without the option.
+        this.chooseLods(g);
+        sig.push(SIG_LOD, batch.lod);
+        continue;
+      }
+      const bands = this.bands.get(batch.archetype)!;
+      // The forms whose span meets near … far (`formsBetween`).
+      for (let k = 0; k < bands.length; k++) {
+        const f = bands[k]!;
+        if (near <= f.to && far >= f.from) sig.push(k);
+      }
+      sig.push(SIG_END);
+      if (withEye && !band && inBands(bands, near, far)) band = true;
     }
-    return sig;
+    if (band) {
+      const e = this.shadowEyeSnap;
+      sig.push(SIG_EYE, e[0], e[1], e[2]);
+    }
+    return band;
   }
 
   /** Whether any batch of the cell that takes the band lies across one of its archetype's bands, seen from `eye`. */
@@ -1324,28 +1540,15 @@ export class StreamedWorld implements Layer {
    */
   private bandShadows(): void {
     const eye = this.shadowEye;
+    const sig = this.sigScratch;
     for (const g of this.drawList) {
       if (g.batches.length === 0) continue;
-      const b = this.box(g);
-      const near = distanceToBox(eye, b);
-      const far = farthest(eye, b);
-      let sig = '';
-      let band = false;
-      for (const batch of g.batches) {
-        const bands = this.bands.get(batch.archetype)!;
-        if (this.shadowTakesBand.get(batch.material) === false) {
-          // A shadow program without the band draws the form of the actual eye's distance, as without the option.
-          const d = distanceToBox(this.eye, b);
-          sig += `l${this.distances.get(batch.archetype)!.findIndex(limit => d <= limit)},`;
-          continue;
-        }
-        sig += `${formsBetween(bands, near, far).join(' ')},`;
-        if (inBands(bands, near, far)) band = true;
-      }
-      if (band) sig += this.shadowEyeKey;
+      this.bandSignature(g, eye, true);
+      if (g.bandSigSet && sameNumbers(g.bandSig, sig)) continue;
       // The first look after the upload: its place is drawn as it joins the list.
-      if (g.bandShadow !== '' && g.bandShadow !== sig) this.shadowChangedAt(g);
-      g.bandShadow = sig;
+      if (g.bandSigSet) this.shadowChangedAt(g);
+      copyNumbers(sig, g.bandSig);
+      g.bandSigSet = true;
     }
   }
 
@@ -1436,15 +1639,55 @@ export class StreamedWorld implements Layer {
     }
   }
 
-  /** Render-space box of a drawn cell. */
-  private box(g: GpuCell): { min: Vec3; max: Vec3 } {
-    const ox = g.origin[0] - this.origin[0];
-    const oy = g.origin[1] - this.origin[1];
-    const oz = g.origin[2] - this.origin[2];
-    return {
-      min: [ox + g.bounds.min[0], oy + g.bounds.min[1], oz + g.bounds.min[2]],
-      max: [ox + g.bounds.max[0], oy + g.bounds.max[1], oz + g.bounds.max[2]],
-    };
+  /**
+   * Render-space box of a drawn cell: kept on the cell and placed again when the render origin is not the one it was
+   * placed for (a new cell, a swapped one, an origin that moved). The same numbers as computed afresh; do not keep it.
+   */
+  private box(g: GpuCell): Box3 {
+    const o = this.origin;
+    const at = g.boxAt;
+    if (at[0] !== o[0] || at[1] !== o[1] || at[2] !== o[2]) {
+      at[0] = o[0];
+      at[1] = o[1];
+      at[2] = o[2];
+      const ox = g.origin[0] - o[0];
+      const oy = g.origin[1] - o[1];
+      const oz = g.origin[2] - o[2];
+      const b = g.bbox;
+      b.min[0] = ox + g.bounds.min[0];
+      b.min[1] = oy + g.bounds.min[1];
+      b.min[2] = oz + g.bounds.min[2];
+      b.max[0] = ox + g.bounds.max[0];
+      b.max[1] = oy + g.bounds.max[1];
+      b.max[2] = oz + g.bounds.max[2];
+      // The levels of detail were chosen from the box where it was.
+      g.lodRev = -1;
+    }
+    return g.bbox;
+  }
+
+  /**
+   * The level of detail of each of the cell's batches for the actual eye (`GpuBatch.lod`): the first range of its
+   * archetype the distance to the box is within, -1 beyond the last. Chosen again only when the eye, the ranges or
+   * the box changed.
+   */
+  private chooseLods(g: GpuCell): void {
+    const b = this.box(g);
+    if (g.lodRev === this.lodRevision) return;
+    g.lodRev = this.lodRevision;
+    if (g.batches.length === 0) return;
+    const d = distanceToBox(this.eye, b);
+    for (const batch of g.batches) {
+      const limits = this.distances.get(batch.archetype)!;
+      let lod = -1;
+      for (let i = 0; i < limits.length; i++) {
+        if (d <= limits[i]!) {
+          lod = i;
+          break;
+        }
+      }
+      batch.lod = lod;
+    }
   }
 
   private sceneBounds(): { min: Vec3; max: Vec3 } | null {
@@ -1463,26 +1706,55 @@ export class StreamedWorld implements Layer {
   }
 
   cull(volume: CullVolume, purpose: 'shadow' | 'view'): number {
-    let kept = this.drawList.filter((g) => boxInVolume(this.box(g), volume));
-    if (purpose === 'view' && this.horizon) {
-      // Behind the horizon: the nearest point of the cell's box is farther than its highest point could be seen.
-      const h = this.horizon;
-      const eye = this.toRender(this.eyeWorld);
-      const fromCenter = [this.eyeWorld[0] - h.center[0], this.eyeWorld[1] - h.center[1], this.eyeWorld[2] - h.center[2]] as const;
-      const inView = kept.length;
-      kept = kept.filter((g) => !horizonHidden(fromCenter, h.radiusM, distanceToBox(eye, this.box(g)), g.maxRadius));
-      this.horizonCulled = inView - kept.length;
+    const view = purpose === 'view';
+    const kept = view ? this.viewList : this.shadowList;
+    const buckets = view ? this.viewBuckets : this.shadowBuckets;
+    kept.length = 0;
+    for (const b of buckets) b.length = 0;
+    // Behind the horizon (view only): the nearest point of the cell's box is farther than its highest point could be seen.
+    const h = view ? this.horizon : null;
+    const eye = this.horizonEye;
+    const fromCenter = this.horizonFrom;
+    if (h) {
+      const e = this.eyeWorld;
+      eye[0] = e[0] - this.origin[0];
+      eye[1] = e[1] - this.origin[1];
+      eye[2] = e[2] - this.origin[2];
+      fromCenter[0] = e[0] - h.center[0];
+      fromCenter[1] = e[1] - h.center[1];
+      fromCenter[2] = e[2] - h.center[2];
     }
-    if (purpose === 'shadow') this.shadowList = kept;
-    else this.viewList = kept;
+    let inView = 0;
+    let instances = 0;
+    const list = this.drawList;
+    for (let i = 0; i < list.length; i++) {
+      const g = list[i]!;
+      const b = this.box(g);
+      if (!boxInVolume(b, volume)) continue;
+      if (h) {
+        inView++;
+        if (horizonHidden(fromCenter, h.radiusM, distanceToBox(eye, b), g.maxRadius)) continue;
+      }
+      kept.push(g);
+      const mats = g.mats;
+      for (let k = 0; k < mats.length; k++) buckets[mats[k]!]!.push(g);
+      if (view) for (const batch of g.batches) instances += batch.count;
+    }
+    if (h) this.horizonCulled = inView - kept.length;
     if (this.fades) {
       // Cells going out are culled alike (the horizon does not hide them: they are few and leave soon).
-      const out: GpuCell[] = [];
-      for (const g of this.fades.outgoing()) if (boxInVolume(this.box(g), volume)) out.push(g);
-      if (purpose === 'shadow') this.outShadow = out;
-      else this.outView = out;
+      const out = view ? this.outView : this.outShadow;
+      const outBuckets = view ? this.outViewBuckets : this.outShadowBuckets;
+      out.length = 0;
+      for (const b of outBuckets) b.length = 0;
+      for (const g of this.fades.outgoing()) {
+        if (!boxInVolume(this.box(g), volume)) continue;
+        out.push(g);
+        const mats = g.mats;
+        for (let k = 0; k < mats.length; k++) outBuckets[mats[k]!]!.push(g);
+      }
     }
-    return purpose === 'view' ? kept.reduce((s, g) => s + g.batches.reduce((t, b) => t + b.count, 0), 0) : 0;
+    return instances;
   }
 
   draw(ctx: DrawContext): void {
@@ -1490,80 +1762,113 @@ export class StreamedWorld implements Layer {
       this.drawFaded(ctx);
       return;
     }
-    const list = ctx.pass === 'shadow' ? this.shadowList : this.viewList;
+    const shadow = ctx.pass === 'shadow';
+    const list = shadow ? this.shadowList : this.viewList;
     if (list.length === 0) return;
+    const buckets = shadow ? this.shadowBuckets : this.viewBuckets;
     const counting = ctx.pass === 'color' || ctx.pass === 'data';
-    if (counting) this.frame = { ...this.frame, drawCalls: 0, triangles: 0, instances: 0 };
-    const names = materialDrawOrder(Object.keys(this.materials), this.materialOrder);
+    const frame = this.frame;
+    if (counting) {
+      frame.drawCalls = 0;
+      frame.triangles = 0;
+      frame.instances = 0;
+    }
     const morph = this.morph ? this.morphFrame() : null;
+    const names = this.drawOrder;
     let stateSet = false;
-    for (const name of names) {
-      const material = this.materials[name]!;
-      if (!list.some(cell => cell.byMaterial.has(material))) continue;
+    for (let n = 0; n < names.length; n++) {
+      const cells = buckets[this.drawOrderIndex[n]!]!;
+      if (cells.length === 0) continue;
+      const name = names[n]!;
+      const material = this.drawOrderMaterials[n]!;
       const program = material.program(ctx.pass);
       if (!program) continue;
       let used = false;
-      const begin = (): void => {
-        if (used) return;
-        used = true;
-        stateSet = materialState(ctx, this.renderer.passDrawState(ctx.pass), material.state[ctx.pass], stateSet);
-        ctx.device.use(program);
-        if (ctx.pass === 'shadow') program.mat4('u_lightRender', ctx.lightRender);
-        else program.int('u_shadowMap', SHADOW_MAP_UNIT);
-        for (const u in this.uniforms) program.set(u, this.uniforms[u]!);
-        const own = this.materialUniforms[name];
-        if (own) for (const u in own) program.set(u, own[u]!);
-        const textures = this.textures[name];
-        if (textures) {
-          let unit = SHADOW_MAP_UNIT + 1;
-          for (const sampler in textures) {
-            ctx.device.texture(unit, textures[sampler]!);
-            program.int(sampler, unit++);
-          }
-        }
-        if (morph) {
-          program.set('u_morphEye', { vec4: morph.eye });
-          program.vec3('u_morphUp', morph.up[0], morph.up[1], morph.up[2]);
-        }
-      };
-      for (const g of list) {
-        const group = g.byMaterial.get(material);
-        if (!group) continue;
-        const ox = g.origin[0] - this.origin[0];
-        const oy = g.origin[1] - this.origin[1];
-        const oz = g.origin[2] - this.origin[2];
-        const blend = morph ? morph.range(g.cell.level) : null;
+      // The cell whose uniforms the program holds: set once per cell after the program was put in use.
+      let cellSet: GpuCell | null = null;
+      for (const g of cells) {
+        const group = g.byMaterial.get(material)!;
         for (const m of group.meshes) {
-          begin();
-          program.vec3('u_cellOffset', ox, oy, oz);
-          program.float('u_cellLevel', g.cell.level);
-          if (blend) program.vec2('u_cellMorph', blend[0], blend[1]);
+          if (!used) {
+            used = true;
+            stateSet = this.beginMaterial(ctx, name, material.state[ctx.pass], program, morph, stateSet, null);
+          }
+          if (cellSet !== g) {
+            cellSet = g;
+            this.cellUniforms(program, g, morph);
+          }
           ctx.device.draw(m.mesh);
           ctx.count(m.mesh.triangles);
           if (counting) {
-            this.frame.drawCalls++;
-            this.frame.triangles += m.mesh.triangles;
+            frame.drawCalls++;
+            frame.triangles += m.mesh.triangles;
           }
         }
-        let dist = -1;
+        if (group.batches.length === 0) continue;
+        this.chooseLods(g);
         for (const b of group.batches) {
-          if (dist < 0) dist = distanceToBox(this.eye, this.box(g));
-          const lod = this.distances.get(b.archetype)!.findIndex(limit => dist <= limit);
-          if (lod < 0) continue;
-          begin();
-          program.vec3('u_cellOffset', ox, oy, oz);
-          program.float('u_cellLevel', g.cell.level);
-          if (blend) program.vec2('u_cellMorph', blend[0], blend[1]);
-          const mesh = b.lods[this.instanceLevel(b.archetype, lod, ctx.pass)]!;
+          if (b.lod < 0) continue;
+          if (!used) {
+            used = true;
+            stateSet = this.beginMaterial(ctx, name, material.state[ctx.pass], program, morph, stateSet, null);
+          }
+          if (cellSet !== g) {
+            cellSet = g;
+            this.cellUniforms(program, g, morph);
+          }
+          const mesh = b.lods[this.instanceLevel(b.archetype, b.lod, ctx.pass)]!;
           ctx.device.draw(mesh);
           ctx.count(mesh.triangles * mesh.instances);
           if (counting) {
-            this.frame.drawCalls++;
-            this.frame.triangles += mesh.triangles * mesh.instances;
-            this.frame.instances += mesh.instances;
+            frame.drawCalls++;
+            frame.triangles += mesh.triangles * mesh.instances;
+            frame.instances += mesh.instances;
           }
         }
       }
+    }
+  }
+
+  /**
+   * Puts a material's program in use at its turn: its draw state, the pass's uniforms, the layer's and the material's
+   * uniforms, its textures, the blend's viewer and (`bandEye`) the eye of the bands. Returns `materialState`'s answer.
+   */
+  private beginMaterial(ctx: DrawContext, name: string, state: DrawState | undefined, program: Program, morph: MorphFrame | null, stateSet: boolean, bandEye: Vec3 | null): boolean {
+    const set = materialState(ctx, this.renderer.passDrawState(ctx.pass), state, stateSet);
+    ctx.device.use(program);
+    if (ctx.pass === 'shadow') program.mat4('u_lightRender', ctx.lightRender);
+    else program.int('u_shadowMap', SHADOW_MAP_UNIT);
+    for (const u in this.uniforms) program.set(u, this.uniforms[u]!);
+    const own = this.materialUniforms[name];
+    if (own) for (const u in own) program.set(u, own[u]!);
+    const textures = this.textures[name];
+    if (textures) {
+      let unit = SHADOW_MAP_UNIT + 1;
+      for (const sampler in textures) {
+        ctx.device.texture(unit, textures[sampler]!);
+        program.int(sampler, unit++);
+      }
+    }
+    if (morph) {
+      const v = this.morphEyeValue.vec4;
+      v[0] = morph.eye[0];
+      v[1] = morph.eye[1];
+      v[2] = morph.eye[2];
+      v[3] = morph.eye[3];
+      program.set('u_morphEye', this.morphEyeValue);
+      program.vec3('u_morphUp', morph.up[0], morph.up[1], morph.up[2]);
+    }
+    if (bandEye) program.vec3('u_whFadeEye', bandEye[0], bandEye[1], bandEye[2]);
+    return set;
+  }
+
+  /** The uniforms of one cell: its offset from the render origin, its level and its level's blend. */
+  private cellUniforms(program: Program, g: GpuCell, morph: MorphFrame | null): void {
+    program.vec3('u_cellOffset', g.origin[0] - this.origin[0], g.origin[1] - this.origin[1], g.origin[2] - this.origin[2]);
+    program.float('u_cellLevel', g.cell.level);
+    if (morph) {
+      const blend = morph.range(g.cell.level);
+      program.vec2('u_cellMorph', blend[0], blend[1]);
     }
   }
 
@@ -1588,162 +1893,207 @@ export class StreamedWorld implements Layer {
     const list = shadow ? this.shadowList : this.viewList;
     const out = shadow ? this.outShadow : this.outView;
     const counting = ctx.pass === 'color' || ctx.pass === 'data';
-    if (counting) this.frame = { ...this.frame, drawCalls: 0, triangles: 0, instances: 0 };
-    if (ctx.pass === 'color') this.fadeFrame = { bandBatches: 0, bandDraws: 0, outgoingDraws: 0, fadingDraws: 0 };
+    if (counting) {
+      this.frame.drawCalls = 0;
+      this.frame.triangles = 0;
+      this.frame.instances = 0;
+    }
+    if (ctx.pass === 'color') {
+      const f = this.fadeFrame;
+      f.bandBatches = f.bandDraws = f.outgoingDraws = f.fadingDraws = 0;
+    }
     if (list.length === 0 && out.length === 0) return;
-    const names = materialDrawOrder(Object.keys(this.materials), this.materialOrder);
-    const morph = this.morph ? this.morphFrame() : null;
-    const now = this.stepNow;
+    const buckets = shadow ? this.shadowBuckets : this.viewBuckets;
+    const outBuckets = shadow ? this.outShadowBuckets : this.outViewBuckets;
+    const fp = this.fp;
+    fp.ctx = ctx;
+    fp.morph = this.morph ? this.morphFrame() : null;
+    fp.now = this.stepNow;
     // A step in the shadow pass: the fade switches half way and every copy in a band shows one form, the one of the
     // band's middle (the fixed threshold 0.5 in place of the pattern), so outside the bands the shadow has the form
     // the colour shows. The shadow pass measures from the snapped eye: its shadows change in steps of the grid.
-    const step = shadow && !this.shadowDither;
-    const eye = shadow ? this.shadowEye : this.eye;
-    const book = this.fades;
-    const none = [0, 0, 0, 0] as const;
-    let stateSet = false;
-    // `pick`: 'all' draws everything of the material (as without `fadingMaterials`); 'plain' only what does not fade
-    // in this frame, 'fading' only what does, with the material `drawn` (a material of `fadingMaterials`). `bandForms`:
-    // the batches choose their forms by the bands (from this pass's eye), as a program that takes the band does; the
-    // plain program follows its fading program in this, so both draw a batch in the same form.
-    const drawMaterial = (name: string, material: Material, drawn: Material, program: Program, pick: 'all' | 'plain' | 'fading', bandForms: boolean): void => {
-      const takes = this.takesOf(program);
-      if (shadow && pick !== 'fading') this.shadowTakesBand.set(material, bandForms);
-      let used = false;
-      const begin = (): void => {
-        if (used) return;
-        used = true;
-        stateSet = materialState(ctx, this.renderer.passDrawState(ctx.pass), drawn.state[ctx.pass], stateSet);
-        ctx.device.use(program);
-        if (ctx.pass === 'shadow') program.mat4('u_lightRender', ctx.lightRender);
-        else program.int('u_shadowMap', SHADOW_MAP_UNIT);
-        for (const u in this.uniforms) program.set(u, this.uniforms[u]!);
-        const own = this.materialUniforms[name];
-        if (own) for (const u in own) program.set(u, own[u]!);
-        const textures = this.textures[name];
-        if (textures) {
-          let unit = SHADOW_MAP_UNIT + 1;
-          for (const sampler in textures) {
-            ctx.device.texture(unit, textures[sampler]!);
-            program.int(sampler, unit++);
-          }
-        }
-        if (morph) {
-          program.set('u_morphEye', { vec4: morph.eye });
-          program.vec3('u_morphUp', morph.up[0], morph.up[1], morph.up[2]);
-        }
-        if (takes.band) program.vec3('u_whFadeEye', eye[0], eye[1], eye[2]);
-      };
-      const drawCell = (g: GpuCell, leaving: boolean): void => {
-        const group = g.byMaterial.get(material);
-        if (!group) return;
-        // A cell going out keeps only what can fade.
-        if (leaving && !takes.fade) return;
-        // With two materials: whether the whole cell fades (coming in or going out), and whether a batch fades (the
-        // cell does, or the batch lies across a band of its archetype, seen from this pass's eye).
-        const cellFades = pick === 'all' ? false : leaving || (book !== null && book.fadeOf(g, now) !== null);
-        if (pick === 'plain' && leaving) return;
-        let pickNear = -1;
-        let pickFar = -1;
-        const batchFades = (archetype: string): boolean => {
-          if (cellFades) return true;
-          const bands = this.bands.get(archetype);
-          if (!bands) return false;
-          if (pickNear < 0) {
-            const box = this.box(g);
-            pickNear = distanceToBox(eye, box);
-            pickFar = farthest(eye, box);
-          }
-          return inBands(bands, pickNear, pickFar);
-        };
-        const ox = g.origin[0] - this.origin[0];
-        const oy = g.origin[1] - this.origin[1];
-        const oz = g.origin[2] - this.origin[2];
-        const blend = morph ? morph.range(g.cell.level) : null;
-        const f = takes.fade && book ? book.fadeOf(g, now) : null;
-        const cellUniforms = (): void => {
-          program.vec3('u_cellOffset', ox, oy, oz);
-          program.float('u_cellLevel', g.cell.level);
-          if (blend) program.vec2('u_cellMorph', blend[0], blend[1]);
-          if (takes.fade) program.set('u_whFade', { vec4: f ? ditherFadeUniform(f.t, f.side, step) : none });
-        };
-        const drew = (mesh: Mesh, instanced: boolean): void => {
-          ctx.device.draw(mesh);
-          const tris = instanced ? mesh.triangles * mesh.instances : mesh.triangles;
-          ctx.count(tris);
-          if (counting) {
-            this.frame.drawCalls++;
-            this.frame.triangles += tris;
-            if (instanced) this.frame.instances += mesh.instances;
-          }
-          if (leaving && ctx.pass === 'color') this.fadeFrame.outgoingDraws++;
-          if (pick === 'fading' && ctx.pass === 'color') this.fadeFrame.fadingDraws++;
-        };
-        for (const m of group.meshes) {
-          if (pick !== 'all' && cellFades !== (pick === 'fading')) continue;
-          begin();
-          cellUniforms();
-          if (takes.band) program.set('u_whFadeBand', { vec4: none });
-          drew(m.mesh, false);
-        }
-        let near = -1;
-        let far = -1;
-        for (const b of group.batches) {
-          if (pick !== 'all' && batchFades(b.archetype) !== (pick === 'fading')) continue;
-          if (bandForms) {
-            if (near < 0) {
-              const box = this.box(g);
-              near = distanceToBox(eye, box);
-              far = farthest(eye, box);
-            }
-            const bands = this.bands.get(b.archetype)!;
-            let n = 0;
-            for (const k of formsBetween(bands, near, far)) {
-              begin();
-              cellUniforms();
-              if (takes.band) program.set('u_whFadeBand', { vec4: bands[k]!.band });
-              drew(b.lods[this.instanceLevel(b.archetype, k, ctx.pass)]!, true);
-              n++;
-            }
-            if (ctx.pass === 'color' && inBands(bands, near, far)) {
-              this.fadeFrame.bandBatches++;
-              this.fadeFrame.bandDraws += Math.max(0, n - 1);
-            }
-            continue;
-          }
-          // Without the band the form is chosen as without the option: from the actual eye, in every pass.
-          const dist = distanceToBox(this.eye, this.box(g));
-          const lod = this.distances.get(b.archetype)!.findIndex(limit => dist <= limit);
-          if (lod < 0) continue;
-          begin();
-          cellUniforms();
-          if (takes.band) program.set('u_whFadeBand', { vec4: none });
-          drew(b.lods[this.instanceLevel(b.archetype, lod, ctx.pass)]!, true);
-        }
-      };
-      for (const g of list) drawCell(g, false);
-      for (const g of out) drawCell(g, true);
-      // The program may be shared with layers or worlds drawn without the blend: it is left neutral.
-      if (used) {
-        if (takes.fade) program.set('u_whFade', { vec4: none });
-        if (takes.band) program.set('u_whFadeBand', { vec4: none });
-      }
-    };
-    for (const name of names) {
-      const material = this.materials[name]!;
-      const usesMaterial = (cell: GpuCell) => cell.byMaterial.has(material);
-      if (!list.some(usesMaterial) && !out.some(usesMaterial)) continue;
+    fp.step = shadow && !this.shadowDither;
+    fp.eye = shadow ? this.shadowEye : this.eye;
+    fp.counting = counting;
+    fp.stateSet = false;
+    const names = this.drawOrder;
+    for (let n = 0; n < names.length; n++) {
+      const index = this.drawOrderIndex[n]!;
+      const cells = buckets[index]!;
+      const leaving = outBuckets[index]!;
+      if (cells.length === 0 && leaving.length === 0) continue;
+      const name = names[n]!;
+      const material = this.drawOrderMaterials[n]!;
       const program = material.program(ctx.pass);
       if (!program) continue;
       const second = this.fadingMaterials?.[name];
       const fadingProgram = second ? second.program(ctx.pass) : null;
       if (!second || !fadingProgram) {
-        drawMaterial(name, material, material, program, 'all', this.takesOf(program).band);
+        this.drawFadedMaterial(name, material, material, program, 'all', this.takesOf(program).band, cells, leaving);
         continue;
       }
       const bandForms = this.takesOf(fadingProgram).band || this.takesOf(program).band;
-      drawMaterial(name, material, material, program, 'plain', bandForms);
-      drawMaterial(name, material, second, fadingProgram, 'fading', bandForms);
+      this.drawFadedMaterial(name, material, material, program, 'plain', bandForms, cells, leaving);
+      this.drawFadedMaterial(name, material, second, fadingProgram, 'fading', bandForms, cells, leaving);
+    }
+    fp.ctx = null as unknown as DrawContext;
+    fp.cellSet = null;
+  }
+
+  /**
+   * One material of `drawFaded`. `pick`: 'all' draws everything of the material (as without `fadingMaterials`); 'plain'
+   * only what does not fade in this frame, 'fading' only what does, with the material `drawn` (a material of
+   * `fadingMaterials`). `bandForms`: the batches choose their forms by the bands (from this pass's eye), as a program
+   * that takes the band does; the plain program follows its fading program in this, so both draw a batch in the same form.
+   */
+  private drawFadedMaterial(name: string, material: Material, drawn: Material, program: Program, pick: 'all' | 'plain' | 'fading', bandForms: boolean, cells: readonly GpuCell[], leaving: readonly GpuCell[]): void {
+    const fp = this.fp;
+    const takes = this.takesOf(program);
+    if (fp.ctx.pass === 'shadow' && pick !== 'fading') this.shadowTakesBand.set(material, bandForms);
+    fp.name = name;
+    fp.material = material;
+    fp.drawn = drawn;
+    fp.program = program;
+    fp.takes = takes;
+    fp.pick = pick;
+    fp.bandForms = bandForms;
+    fp.used = false;
+    fp.cellSet = null;
+    for (let i = 0; i < cells.length; i++) this.drawFadedCell(cells[i]!, false);
+    for (let i = 0; i < leaving.length; i++) this.drawFadedCell(leaving[i]!, true);
+    // The program may be shared with layers or worlds drawn without the blend: it is left neutral.
+    if (fp.used) {
+      if (takes.fade) program.set('u_whFade', NONE4);
+      if (takes.band) program.set('u_whFadeBand', NONE4);
+    }
+  }
+
+  /** Puts the current material of `drawFaded` in use before its first draw. */
+  private beginFaded(): void {
+    const fp = this.fp;
+    if (fp.used) return;
+    fp.used = true;
+    fp.cellSet = null;
+    fp.stateSet = this.beginMaterial(fp.ctx, fp.name, fp.drawn.state[fp.ctx.pass], fp.program, fp.morph, fp.stateSet, fp.takes.band ? fp.eye : null);
+  }
+
+  /** The uniforms of a cell in `drawFaded` (its fade with them), once per cell after the program was put in use. */
+  private fadedCellUniforms(g: GpuCell, f: { side: 'in' | 'out'; t: number } | null): void {
+    const fp = this.fp;
+    if (fp.cellSet === g) return;
+    fp.cellSet = g;
+    this.cellUniforms(fp.program, g, fp.morph);
+    if (fp.takes.fade) {
+      if (f) {
+        // As `ditherFadeUniform`: [t, 1 for 'in', 1 for a step, 0].
+        const v = this.fadeValue.vec4;
+        v[0] = f.t;
+        v[1] = f.side === 'in' ? 1 : 0;
+        v[2] = fp.step ? 1 : 0;
+        v[3] = 0;
+        fp.program.set('u_whFade', this.fadeValue);
+      } else fp.program.set('u_whFade', NONE4);
+    }
+  }
+
+  /** A draw of `drawFaded` and its counts. */
+  private drewFaded(mesh: Mesh, instanced: boolean, leaving: boolean): void {
+    const fp = this.fp;
+    const ctx = fp.ctx;
+    ctx.device.draw(mesh);
+    const tris = instanced ? mesh.triangles * mesh.instances : mesh.triangles;
+    ctx.count(tris);
+    if (fp.counting) {
+      this.frame.drawCalls++;
+      this.frame.triangles += tris;
+      if (instanced) this.frame.instances += mesh.instances;
+    }
+    if (leaving && ctx.pass === 'color') this.fadeFrame.outgoingDraws++;
+    if (fp.pick === 'fading' && ctx.pass === 'color') this.fadeFrame.fadingDraws++;
+  }
+
+  /** One cell of the current material of `drawFaded` (`leaving`: a cell going out). */
+  private drawFadedCell(g: GpuCell, leaving: boolean): void {
+    const fp = this.fp;
+    const group = g.byMaterial.get(fp.material);
+    if (!group) return;
+    const takes = fp.takes;
+    const pick = fp.pick;
+    // A cell going out keeps only what can fade.
+    if (leaving && !takes.fade) return;
+    if (pick === 'plain' && leaving) return;
+    const book = this.fades;
+    const fade = book !== null && (takes.fade || (pick !== 'all' && !leaving)) ? book.fadeOf(g, fp.now) : null;
+    // With two materials: whether the whole cell fades (coming in or going out), and whether a batch fades (the
+    // cell does, or the batch lies across a band of its archetype, seen from this pass's eye).
+    const cellFades = pick === 'all' ? false : leaving || fade !== null;
+    const f = takes.fade ? fade : null;
+    const program = fp.program;
+    const pass = fp.ctx.pass;
+    for (const m of group.meshes) {
+      if (pick !== 'all' && cellFades !== (pick === 'fading')) continue;
+      this.beginFaded();
+      this.fadedCellUniforms(g, f);
+      if (takes.band) program.set('u_whFadeBand', NONE4);
+      this.drewFaded(m.mesh, false, leaving);
+    }
+    if (group.batches.length === 0) return;
+    let near = -1;
+    let far = -1;
+    for (const b of group.batches) {
+      if (pick !== 'all') {
+        let batchFades = cellFades;
+        if (!batchFades) {
+          const bands = this.bands.get(b.archetype);
+          if (bands) {
+            if (near < 0) {
+              const box = this.box(g);
+              near = distanceToBox(fp.eye, box);
+              far = farthest(fp.eye, box);
+            }
+            batchFades = inBands(bands, near, far);
+          }
+        }
+        if (batchFades !== (pick === 'fading')) continue;
+      }
+      if (fp.bandForms) {
+        if (near < 0) {
+          const box = this.box(g);
+          near = distanceToBox(fp.eye, box);
+          far = farthest(fp.eye, box);
+        }
+        const bands = this.bands.get(b.archetype)!;
+        let n = 0;
+        // Every form whose span meets near … far (`formsBetween`).
+        for (let k = 0; k < bands.length; k++) {
+          const form = bands[k]!;
+          if (!(near <= form.to && far >= form.from)) continue;
+          this.beginFaded();
+          this.fadedCellUniforms(g, f);
+          if (takes.band) {
+            const v = this.bandValue.vec4;
+            v[0] = form.band[0];
+            v[1] = form.band[1];
+            v[2] = form.band[2];
+            v[3] = form.band[3];
+            program.set('u_whFadeBand', this.bandValue);
+          }
+          this.drewFaded(b.lods[this.instanceLevel(b.archetype, k, pass)]!, true, leaving);
+          n++;
+        }
+        if (pass === 'color' && inBands(bands, near, far)) {
+          this.fadeFrame.bandBatches++;
+          this.fadeFrame.bandDraws += Math.max(0, n - 1);
+        }
+        continue;
+      }
+      // Without the band the form is chosen as without the option: from the actual eye, in every pass.
+      this.chooseLods(g);
+      if (b.lod < 0) continue;
+      this.beginFaded();
+      this.fadedCellUniforms(g, f);
+      if (takes.band) program.set('u_whFadeBand', NONE4);
+      this.drewFaded(b.lods[this.instanceLevel(b.archetype, b.lod, pass)]!, true, leaving);
     }
   }
 
@@ -1876,4 +2226,17 @@ function farthest(p: Vec3, b: { min: Vec3; max: Vec3 }): number {
   const dy = Math.max(Math.abs(p[1] - b.min[1]), Math.abs(p[1] - b.max[1]));
   const dz = Math.max(Math.abs(p[2] - b.min[2]), Math.abs(p[2] - b.max[2]));
   return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+/** Whether two lists of numbers are equal. */
+function sameNumbers(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** Copies `from` into `to` in place. */
+function copyNumbers(from: readonly number[], to: number[]): void {
+  to.length = from.length;
+  for (let i = 0; i < from.length; i++) to[i] = from[i]!;
 }

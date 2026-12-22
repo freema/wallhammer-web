@@ -286,6 +286,46 @@ async function lightStep(): Promise<Result> {
   return problems.length ? fail(`${problems.join(', ')} | ${detail}`) : pass(detail);
 }
 
+/**
+ * The areas' keys (`planAreas`): the light in steps of 1e-4 per component and the depth range. A change of one
+ * component by one step (also from −0.0000 to 0.0000, as the text the key was before tells them apart), or of the
+ * depth range, draws every area whole, as many texels as the first frame; a drift inside a step draws nothing.
+ */
+async function areaKeys(): Promise<Result> {
+  const problems: string[] = [];
+  const told: string[] = [];
+  const texels = (draws: MapDraw[]): number => draws.filter((d) => d.who === 'static').reduce((a, d) => a + d.vp[2] * d.vp[3], 0);
+  // A light whose components sit 0.3 of a step above a step of 1e-4, so that a drift of 1e-6 stays inside it.
+  const base: Vec3 = [0.4120 + 3e-5, 0.6950 + 3e-5, 0.5890 + 3e-5];
+  for (const [name, shadows] of MODES.filter(([, o]) => o.mode === 'snapped' || o.mode === 'cascades')) {
+    const s = scene(shadows);
+    s.renderer.lightDirection = [base[0], base[1], base[2]];
+    s.frame();
+    const whole = texels(s.draws);
+    const steps: [string, () => void, boolean][] = [
+      ['a drift of 1e-6 in z', () => (s.renderer.lightDirection = [base[0], base[1], base[2] + 1e-6]), false],
+      ['a step of z', () => (s.renderer.lightDirection = [base[0], base[1], base[2] + 1e-4]), true],
+      ['a step of x', () => (s.renderer.lightDirection = [base[0] + 1e-4, base[1], base[2] + 1e-4]), true],
+      ['x at −0.00001', () => (s.renderer.lightDirection = [-1e-5, base[1], base[2]]), true],
+      ['x from −0.0000 to 0.0000', () => (s.renderer.lightDirection = [1e-5, base[1], base[2]]), true],
+      ['a drift inside 0.0000', () => (s.renderer.lightDirection = [2e-5, base[1], base[2]]), false],
+      ['the scene 64 m higher', () => (s.renderer.bounds = { min: [-3000, R - 100, -3000], max: [3000, R + 464, 3000] }), true],
+      ['nothing', () => undefined, false],
+    ];
+    const seen: string[] = [];
+    for (const [what, change, redraw] of steps) {
+      change();
+      s.frame();
+      const got = texels(s.draws);
+      if (redraw ? got !== whole : got !== 0) problems.push(`${name}: ${what} drew ${got} texels, expected ${redraw ? whole : 0}`);
+      seen.push(`${what} ${got}`);
+    }
+    told.push(`${name} (whole ${whole}): ${seen.join(', ')}`);
+  }
+  const detail = `texels drawn after each change: ${told.join('; ')}`;
+  return problems.length ? fail(`${problems.join(', ')} | ${detail}`) : pass(detail);
+}
+
 /** A camera turning twice about a still scene. */
 async function turningView(): Promise<Result> {
   const problems: string[] = [];
@@ -862,6 +902,7 @@ async function cascadeReach(): Promise<Result> {
 export const SHADOW_STEADY_CASES: [string, () => Promise<Result>][] = [
   ['shadow-steady-light-turn', lightTurn],
   ['shadow-steady-light-step', lightStep],
+  ['shadow-steady-area-keys', areaKeys],
   ['shadow-steady-turning-view', turningView],
   ['shadow-steady-moving-casters', movingCasters],
   ['shadow-steady-area-steps', areaSteps],

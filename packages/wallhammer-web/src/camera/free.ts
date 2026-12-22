@@ -5,7 +5,7 @@
 // plane. The renderer sees the rig relative to `origin`, so only a difference of doubles ever becomes a float.
 // Keys and pointer are bound by `bindFreeInput` in platform. Implements `View` for the renderer.
 
-import { DEG, clamp, cross, dot, normalize } from '../base/math.ts';
+import { DEG, clamp, cross, crossInto, dot, normalize } from '../base/math.ts';
 import type { OrthoFrame, Vec3 } from '../base/math.ts';
 import type { CullFrustum, Ray, View } from '../base/view.ts';
 import type { WorldPos, WorldShape } from '../gen-core/index.ts';
@@ -129,6 +129,14 @@ export class FreeRig implements View {
   private readonly shape: UpSource;
   /** Unit heading in the local horizon. */
   private tangent: Vec3 = [0, 0, -1];
+  /** The numbers the kept key text was made of (`key`), and that text ('' before the first). */
+  private readonly keyOf: number[] = new Array<number>(15).fill(0);
+  private keyText = '';
+  /** Scratch of `cornerRays(out)` and `cullVolume(out)`. */
+  private readonly scratchFrame: OrthoFrame = { right: [0, 0, 0], up: [0, 0, 0], forward: [0, 0, 0] };
+  private readonly scratchEye: Vec3 = [0, 0, 0];
+  private readonly scratchDirs: Vec3[] = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  private readonly scratchNormal: Vec3 = [0, 0, 0];
 
   constructor(setup: Partial<FreeSetup> = {}, options: FreeOptions = {}) {
     this.setup = { ...DEFAULT_FREE, ...setup };
@@ -221,7 +229,8 @@ export class FreeRig implements View {
   }
 
   /** Screen right, screen up and the view direction, built from the local up, the heading and the pitch. */
-  axes(): OrthoFrame {
+  axes(out?: OrthoFrame): OrthoFrame {
+    if (out) return this.axesInto(out);
     const up = this.up();
     const t = this.tangent;
     const c = Math.cos(this.pitchRad);
@@ -237,6 +246,36 @@ export class FreeRig implements View {
       forward,
       up: [screenUp[0] * cr + right[0] * sr, screenUp[1] * cr + right[1] * sr, screenUp[2] * cr + right[2] * sr],
     };
+  }
+
+  /** `axes` written into the arrays of `out` (the same numbers, bit for bit); returns `out`. */
+  private axesInto(out: OrthoFrame): OrthoFrame {
+    const up = this.up();
+    const t = this.tangent;
+    const c = Math.cos(this.pitchRad);
+    const s = Math.sin(this.pitchRad);
+    const right = crossInto(t, up, out.right);
+    const forward = out.forward;
+    forward[0] = t[0] * c - up[0] * s;
+    forward[1] = t[1] * c - up[1] * s;
+    forward[2] = t[2] * c - up[2] * s;
+    const screenUp = crossInto(right, forward, out.up);
+    if (this.rollRad === 0) return out;
+    const cr = Math.cos(this.rollRad);
+    const sr = Math.sin(this.rollRad);
+    const r0 = right[0];
+    const r1 = right[1];
+    const r2 = right[2];
+    const u0 = screenUp[0];
+    const u1 = screenUp[1];
+    const u2 = screenUp[2];
+    right[0] = r0 * cr - u0 * sr;
+    right[1] = r1 * cr - u1 * sr;
+    right[2] = r2 * cr - u2 * sr;
+    screenUp[0] = u0 * cr + r0 * sr;
+    screenUp[1] = u1 * cr + r1 * sr;
+    screenUp[2] = u2 * cr + r2 * sr;
+    return out;
   }
 
   /** The eye in the renderer's space: the world position minus `origin`, subtracted in double precision. With `out` it is written there. */
@@ -298,16 +337,84 @@ export class FreeRig implements View {
     ]);
   }
 
-  /** View: rays from the eye through the image corners (left-bottom, left-top, right-bottom, right-top). */
-  cornerRays(): Ray[] {
+  /** `dirAt` written into `out` from the axes `f` (the same numbers, bit for bit); returns `out`. */
+  private dirInto(f: OrthoFrame, sx: number, sy: number, out: Vec3): Vec3 {
+    const { right, up, forward } = f;
+    const ty = this.tanHalfY;
+    const tx = ty * (this.width / this.height);
+    const x = forward[0] + right[0] * sx * tx + up[0] * sy * ty;
+    const y = forward[1] + right[1] * sx * tx + up[1] * sy * ty;
+    const z = forward[2] + right[2] * sx * tx + up[2] * sy * ty;
+    const l = Math.hypot(x, y, z) || 1;
+    out[0] = x / l;
+    out[1] = y / l;
+    out[2] = z / l;
+    return out;
+  }
+
+  /**
+   * View: rays from the eye through the image corners (left-bottom, left-top, right-bottom, right-top). With `out`
+   * (four rays with arrays of their own, `newCornerRays`) they are written there and `out` is returned.
+   */
+  cornerRays(out?: Ray[]): Ray[] {
+    if (out) {
+      const f = this.axesInto(this.scratchFrame);
+      let i = 0;
+      for (let a = 0; a < 2; a++) {
+        for (let b = 0; b < 2; b++) {
+          const r = out[i++]!;
+          this.eye(r.origin);
+          this.dirInto(f, a === 0 ? -1 : 1, b === 0 ? -1 : 1, r.dir);
+        }
+      }
+      return out;
+    }
     const eye = this.eye();
     const rays: Ray[] = [];
     for (const sx of [-1, 1]) for (const sy of [-1, 1]) rays.push({ origin: eye, dir: this.dirAt(sx, sy) });
     return rays;
   }
 
-  /** View: the four side planes through the eye and the plane of the eye itself, normals inward. */
-  cullVolume(): CullFrustum {
+  /**
+   * View: the four side planes through the eye and the plane of the eye itself, normals inward. With `out` (a
+   * frustum of five planes of four numbers each) the planes are written there and `out` is returned.
+   */
+  cullVolume(out?: CullFrustum): CullFrustum {
+    if (out && out.planes.length === 5) {
+      const eye = this.eye(this.scratchEye);
+      const f = this.axesInto(this.scratchFrame);
+      const forward = f.forward;
+      const d = this.scratchDirs;
+      this.dirInto(f, -1, -1, d[0]!);
+      this.dirInto(f, -1, 1, d[1]!);
+      this.dirInto(f, 1, 1, d[2]!);
+      this.dirInto(f, 1, -1, d[3]!);
+      const planes = out.planes as [number, number, number, number][];
+      const p0 = planes[0]!;
+      p0[0] = forward[0];
+      p0[1] = forward[1];
+      p0[2] = forward[2];
+      p0[3] = -dot(forward, eye);
+      const n = this.scratchNormal;
+      for (let i = 0; i < 4; i++) {
+        crossInto(d[i]!, d[(i + 1) % 4]!, n);
+        const l = Math.hypot(n[0], n[1], n[2]) || 1;
+        let nx = n[0] / l;
+        let ny = n[1] / l;
+        let nz = n[2] / l;
+        if (nx * forward[0] + ny * forward[1] + nz * forward[2] < 0) {
+          nx = -nx;
+          ny = -ny;
+          nz = -nz;
+        }
+        const p = planes[i + 1]!;
+        p[0] = nx;
+        p[1] = ny;
+        p[2] = nz;
+        p[3] = -(nx * eye[0] + ny * eye[1] + nz * eye[2]);
+      }
+      return out;
+    }
     const eye = this.eye();
     const { forward } = this.axes();
     const d = [this.dirAt(-1, -1), this.dirAt(-1, 1), this.dirAt(1, 1), this.dirAt(1, -1)];
@@ -326,7 +433,37 @@ export class FreeRig implements View {
     const p = this.position;
     const o = this.origin;
     const t = this.tangent;
-    return `free|${p[0].toFixed(3)},${p[1].toFixed(3)},${p[2].toFixed(3)}|${o[0]},${o[1]},${o[2]}|${t[0].toFixed(5)},${t[1].toFixed(5)},${t[2].toFixed(5)}|${this.pitchRad.toFixed(5)}|${this.clearance.toFixed(2)}|${this.width}x${this.height}|${this.setup.fovYDeg}${this.rollRad === 0 ? '' : `|r${this.rollRad.toFixed(5)}`}`;
+    // The text is made again only when a number in it changed, so a still view allocates nothing.
+    const k = this.keyOf;
+    const fov = this.setup.fovYDeg;
+    if (
+      this.keyText !== '' &&
+      Object.is(k[0], p[0]) && Object.is(k[1], p[1]) && Object.is(k[2], p[2]) &&
+      Object.is(k[3], o[0]) && Object.is(k[4], o[1]) && Object.is(k[5], o[2]) &&
+      Object.is(k[6], t[0]) && Object.is(k[7], t[1]) && Object.is(k[8], t[2]) &&
+      Object.is(k[9], this.pitchRad) && Object.is(k[10], this.clearance) &&
+      Object.is(k[11], this.width) && Object.is(k[12], this.height) &&
+      Object.is(k[13], fov) && Object.is(k[14], this.rollRad)
+    ) {
+      return this.keyText;
+    }
+    k[0] = p[0];
+    k[1] = p[1];
+    k[2] = p[2];
+    k[3] = o[0];
+    k[4] = o[1];
+    k[5] = o[2];
+    k[6] = t[0];
+    k[7] = t[1];
+    k[8] = t[2];
+    k[9] = this.pitchRad;
+    k[10] = this.clearance;
+    k[11] = this.width;
+    k[12] = this.height;
+    k[13] = fov;
+    k[14] = this.rollRad;
+    this.keyText = `free|${p[0].toFixed(3)},${p[1].toFixed(3)},${p[2].toFixed(3)}|${o[0]},${o[1]},${o[2]}|${t[0].toFixed(5)},${t[1].toFixed(5)},${t[2].toFixed(5)}|${this.pitchRad.toFixed(5)}|${this.clearance.toFixed(2)}|${this.width}x${this.height}|${this.setup.fovYDeg}${this.rollRad === 0 ? '' : `|r${this.rollRad.toFixed(5)}`}`;
+    return this.keyText;
   }
 
   /** Ray under a screen point in physical pixels from the top-left corner, in the renderer's space. */

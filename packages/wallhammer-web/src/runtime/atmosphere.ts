@@ -22,6 +22,7 @@
 
 import type { Disposer } from '../base/dispose.ts';
 import type { Vec3 } from '../base/math.ts';
+import { newCornerRays, newOrthoFrame } from '../base/view.ts';
 import type { View } from '../base/view.ts';
 import type { ColorTarget, Device, Program, Texture } from '../gpu/index.ts';
 import type { DrawContext, Layer, Renderer } from '../render/index.ts';
@@ -202,6 +203,9 @@ export class AtmosphereLayer implements Layer {
   readonly slot: AtmosphereSlot;
   private readonly renderer: Renderer;
   private readonly program: Program;
+  /** Scratch of `draw`: the view's corner rays and axes. */
+  private readonly corners = newCornerRays();
+  private readonly frame = newOrthoFrame();
   private readonly tables: Texture;
   /** The sky table and the program that fills it, or null where float textures cannot be drawn into (or after `dispose`). */
   private sky: ColorTarget | null;
@@ -322,36 +326,48 @@ export class AtmosphereLayer implements Layer {
     ctx.device.holdTexture(ATMOSPHERE_TABLE_UNIT, this.tables);
     ctx.device.texture(ATMOSPHERE_TABLE_UNIT - 1, null);
     if (view.pixelGrowth <= 0) return;
-    const f = view.axes().forward;
-    // Corner rays: left-bottom, left-top, right-bottom, right-top. Scaled to depth 1 they interpolate linearly across the screen.
-    const [lb, lt, rb] = view.cornerRays().map((r) => {
-      const k = 1 / (r.dir[0] * f[0] + r.dir[1] * f[1] + r.dir[2] * f[2]);
-      return [r.dir[0] * k, r.dir[1] * k, r.dir[2] * k] as Vec3;
-    }) as [Vec3, Vec3, Vec3, Vec3];
-    const right: Vec3 = [(rb[0] - lb[0]) / 2, (rb[1] - lb[1]) / 2, (rb[2] - lb[2]) / 2];
-    const up: Vec3 = [(lt[0] - lb[0]) / 2, (lt[1] - lb[1]) / 2, (lt[2] - lb[2]) / 2];
-    const center: Vec3 = [lb[0] + right[0] + up[0], lb[1] + right[1] + up[1], lb[2] + right[2] + up[2]];
+    const f = view.axes(this.frame).forward;
+    // Corner rays: left-bottom, left-top, right-bottom, right-top. Scaled to depth 1 they interpolate linearly across the
+    // screen. Written into numbers of their own: nothing of this is allocated per frame.
+    const rays = view.cornerRays(this.corners);
+    const b = rays[0]!.dir;
+    const kb = 1 / (b[0] * f[0] + b[1] * f[1] + b[2] * f[2]);
+    const lb0 = b[0] * kb;
+    const lb1 = b[1] * kb;
+    const lb2 = b[2] * kb;
+    const t = rays[1]!.dir;
+    const kt = 1 / (t[0] * f[0] + t[1] * f[1] + t[2] * f[2]);
+    const r = rays[2]!.dir;
+    const kr = 1 / (r[0] * f[0] + r[1] * f[1] + r[2] * f[2]);
+    const right0 = (r[0] * kr - lb0) / 2;
+    const right1 = (r[1] * kr - lb1) / 2;
+    const right2 = (r[2] * kr - lb2) / 2;
+    const up0 = (t[0] * kt - lb0) / 2;
+    const up1 = (t[1] * kt - lb1) / 2;
+    const up2 = (t[2] * kt - lb2) / 2;
     ctx.device.setState({ depthTest: false, depthWrite: false, cullBack: false });
     ctx.device.use(this.program);
-    this.program.set('u_rayCenter', { vec3: center });
-    this.program.set('u_rayRight', { vec3: right });
-    this.program.set('u_rayUp', { vec3: up });
-    this.program.set('u_screen', { vec2: [view.width, view.height] });
+    this.program.vec3('u_rayCenter', lb0 + right0 + up0, lb1 + right1 + up1, lb2 + right2 + up2);
+    this.program.vec3('u_rayRight', right0, right1, right2);
+    this.program.vec3('u_rayUp', up0, up1, up2);
+    this.program.vec2('u_screen', view.width, view.height);
     // The sky table on three units of its own for this draw. Without it the samplers still need textures of their
     // kind: the slot's tables stand in, unread.
     const sky = this.usesSkyTable ? this.sky : null;
-    const samplers = ['u_atmSkyBase', 'u_atmSkyMie', 'u_atmSkyThrough'];
-    samplers.forEach((name, i) => {
+    for (let i = 0; i < SKY_SAMPLERS.length; i++) {
       ctx.device.texture(SKY_UNIT + i, sky ? sky.textures[i]! : this.tables);
-      this.program.int(name, SKY_UNIT + i);
-    });
+      this.program.int(SKY_SAMPLERS[i]!, SKY_UNIT + i);
+    }
     this.program.float('u_atmMarch', sky ? 0 : 1);
     ctx.device.drawFullscreen();
-    samplers.forEach((_, i) => ctx.device.texture(SKY_UNIT + i, null));
+    for (let i = 0; i < SKY_SAMPLERS.length; i++) ctx.device.texture(SKY_UNIT + i, null);
     ctx.device.texture(ATMOSPHERE_TABLE_UNIT - 1, null);
     ctx.count(1);
   }
 }
+
+/** The samplers of the sky table, on `SKY_UNIT` and the two units after it. */
+const SKY_SAMPLERS = ['u_atmSkyBase', 'u_atmSkyMie', 'u_atmSkyThrough'] as const;
 
 /** The eye of a perspective view (where its corner rays start), or null for an orthographic one. */
 function viewEye(view: View): Vec3 | null {

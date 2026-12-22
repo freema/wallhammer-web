@@ -1,0 +1,61 @@
+{
+  "about": "Digest per run of drawStateTrace (tools/streaming/draw-cost-cases.ts): every draw with its program, mesh, the uniform values its program holds and the draw state, every cull, and the stats, bounds and shadow redraws per step, recorded from the StreamedWorld of wallhammer-web 0.12.1. Chunks: the first 12 hex digits of the SHA-256 of each run of chunkCalls lines.",
+  "runs": {
+    "blend, morph, cascades redrawn": {
+      "calls": 32136,
+      "draws": 31776,
+      "sha256": "6a22aa11a3bfbe85dbe05e4dfab9d544ad374f16c3620f59ba36667f9d95110e",
+      "chunkCalls": 5000,
+      "chunks": [
+        "0773d60c9ab6",
+        "ee4300899264",
+        "2aabf41d1211",
+        "76030dc3be2d",
+        "2cbd0ab575cd",
+        "1dc3b495c448",
+        "a2eeeae37974"
+      ]
+    },
+    "blend with a fading material, morph, cascades kept": {
+      "calls": 31809,
+      "draws": 31449,
+      "sha256": "1da797949061fb9b63167d904d53416edf310b50b5de2bcd1cae3c4f04fccc5f",
+      "chunkCalls": 5000,
+      "chunks": [
+        "e4b3ca7a2677",
+        "17056a67636c",
+        "86e3a4affc4c",
+        "a073e78e1a57",
+        "fe08df081b32",
+        "d75f257803ac",
+        "9c2885bacc36"
+      ]
+    },
+    "no blend, morph, horizon, cascades redrawn": {
+      "calls": 20796,
+      "draws": 20436,
+      "sha256": "648ee42243fd59a8dec44c7542b2263a46fff0293614f4886bdbd6719ac49b31",
+      "chunkCalls": 5000,
+      "chunks": [
+        "744aff471c01",
+        "162dcef79c28",
+        "a292cd27bfa7",
+        "6cd180a4c628",
+        "267cfa4691c0"
+      ]
+    },
+    "no blend, cascades kept": {
+      "calls": 20815,
+      "draws": 20455,
+      "sha256": "8eefc43752229d90640e50409d26cc1d224850bd642910b124b5118d57dd70ef",
+      "chunkCalls": 5000,
+      "chunks": [
+        "d18277b44ef8",
+        "3cc3ffef8159",
+        "63d3cec39dc3",
+        "86dc468c4c00",
+        "3d3613e6cf9b"
+      ]
+    }
+  }
+}

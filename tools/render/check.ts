@@ -33,8 +33,9 @@ import { HELPER_CASES } from './helper-cases.ts';
 import { PAGE_PARAMS_CASES } from './page-params-cases.ts';
 import { SHOT_PLAN_CASES } from './shot-plan-cases.ts';
 import { SHADOW_STEADY_CASES } from './shadow-steady-cases.ts';
+import { FRAME_GARBAGE_CASES } from './frame-garbage-cases.ts';
 
-const CASES: [string, () => Result | Promise<Result>][] = [...CLOUD_GRID_CASES, ...UNIT_CASES, ...NOISE_CASES, ...LIGHT_CASES, ...CLOUD_REGION_CASES, ...GPU_CASES, ...SHADER_CHECK_CASES, ...SCRIPT_CASES, ...HELPER_CASES, ...PAGE_PARAMS_CASES, ...SHOT_PLAN_CASES, ...SHADOW_STEADY_CASES, ['mesh-lod-group', meshLodGroup]];
+const CASES: [string, () => Result | Promise<Result>][] = [...CLOUD_GRID_CASES, ...UNIT_CASES, ...NOISE_CASES, ...LIGHT_CASES, ...CLOUD_REGION_CASES, ...GPU_CASES, ...SHADER_CHECK_CASES, ...SCRIPT_CASES, ...HELPER_CASES, ...PAGE_PARAMS_CASES, ...SHOT_PLAN_CASES, ...SHADOW_STEADY_CASES, ...FRAME_GARBAGE_CASES, ['mesh-lod-group', meshLodGroup]];
 
 const filter = process.argv[2] ?? '';
 const chosen = CASES.filter(([n]) => n.includes(filter));

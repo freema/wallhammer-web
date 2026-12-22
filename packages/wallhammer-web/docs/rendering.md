@@ -961,7 +961,7 @@ Start from `{ ...DEFAULT_DISPLAY_GRADE, saturation: 1.1 }` and call `engine.inva
 
 ## Allocation-free frames
 
-The renderer reuses its projection and Frame block storage and hands its own scratch to the view (`View.axes(out)`, `View.cornerRays(out)`, `View.viewProj(…, out)`); a rig may ignore `out` and allocate. Still allocating per frame: the `FrameStats` object, the area shadow modes' planning, the environment (`Environment.frame`, the slots' `pack`) and a refit.
+The renderer reuses its projection and Frame block storage and hands its own scratch to the view (`View.axes(out)`, `View.cornerRays(out)`, `View.viewProj(…, out)`); a rig may ignore `out` and allocate. A `StreamedWorld` keeps each cell's render-space box (placed again when the render origin moves), the lists of its culls and, per material, the cells that draw with it, its draw order and the uniform values it sets again and again; its cull and draw allocate nothing per cell or draw. `FreeRig` writes into the `out` of `axes`, `cornerRays` and `cullVolume` (a frustum of five planes) and makes its `key()` text again only when one of its numbers changed. The area shadow modes keep each area's light key and depth range in numbers and write the Frame block's tail in place; the atmosphere, the cloud weather map's inputs and the cloud volume's rays reuse their storage. Still allocating per frame: the `FrameStats` object, the rest of the area shadow modes' planning (the view's footprint, the rectangles to draw), the cloud volume's uniform records, the environment (`Environment.frame`, the slots' `pack`), a refit, and in a `StreamedWorld` the blend's ranges once per pass (`morph`) and, with `fade`, the book's iterators and one fade record per drawn cell.
 
 ## Statistics and benchmarks
 

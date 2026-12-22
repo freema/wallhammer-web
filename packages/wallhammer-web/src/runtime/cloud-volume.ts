@@ -40,6 +40,7 @@
 // the clouds' mean distance as its depth, as a surface would.
 
 import type { Vec3 } from '../base/math.ts';
+import { newCornerRays, newOrthoFrame } from '../base/view.ts';
 import type { View } from '../base/view.ts';
 import type { Uniforms } from '../base/material.ts';
 import type { ColorTarget, Device, Program, Texture } from '../gpu/index.ts';
@@ -1176,6 +1177,9 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
   /** The eye is under the clouds' base and the rain under them is drawn (`rainShafts`). */
   private under = false;
   private readonly rays: { center: Vec3; right: Vec3; up: Vec3; eye: Vec3; rel: Vec3 } = { center: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], eye: [0, 0, 0], rel: [0, 0, 0] };
+  /** Scratch of `prepare`: the view's corner rays and axes. */
+  private readonly corners = newCornerRays();
+  private readonly frameAxes = newOrthoFrame();
   private readonly ref: [number, number, number, number] = [0, 0, 0, 0];
   /** The camera of the last frame (`prev`) and of this one (`now`), swapped after every frame. */
   private prev: FrameCamera = newCamera();
@@ -1391,9 +1395,13 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     }
     const r = this.renderer;
     const rays = this.rays;
-    const corner = view.cornerRays();
+    const corner = view.cornerRays(this.corners);
     const o = corner[0]!.origin;
-    rays.eye = [o[0], o[1], o[2]];
+    // The rays' arrays are written in place: `noteCamera` copies what the next frame needs, the uniforms read them
+    // in this frame only.
+    rays.eye[0] = o[0];
+    rays.eye[1] = o[1];
+    rays.eye[2] = o[2];
     const c = r.upCenter();
     const radius = c && r.radialUp ? r.radialUp.radiusM : 0;
     const wo = r.worldOrigin;
@@ -1402,16 +1410,29 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     this.ref[1] = ref[1];
     this.ref[2] = ref[2];
     this.ref[3] = radius;
-    rays.rel = [o[0] - ref[0], o[1] - ref[1], o[2] - ref[2]];
+    rays.rel[0] = o[0] - ref[0];
+    rays.rel[1] = o[1] - ref[1];
+    rays.rel[2] = o[2] - ref[2];
     // Rays at depth 1 along the view: left-bottom, left-top, right-bottom.
-    const f = view.axes().forward;
-    const [lb, lt, rb] = corner.map((ray) => {
-      const k = 1 / (ray.dir[0] * f[0] + ray.dir[1] * f[1] + ray.dir[2] * f[2]);
-      return [ray.dir[0] * k, ray.dir[1] * k, ray.dir[2] * k] as Vec3;
-    }) as [Vec3, Vec3, Vec3, Vec3];
-    rays.right = [(rb[0] - lb[0]) / 2, (rb[1] - lb[1]) / 2, (rb[2] - lb[2]) / 2];
-    rays.up = [(lt[0] - lb[0]) / 2, (lt[1] - lb[1]) / 2, (lt[2] - lb[2]) / 2];
-    rays.center = [lb[0] + rays.right[0] + rays.up[0], lb[1] + rays.right[1] + rays.up[1], lb[2] + rays.right[2] + rays.up[2]];
+    const f = view.axes(this.frameAxes).forward;
+    const b = corner[0]!.dir;
+    const kb = 1 / (b[0] * f[0] + b[1] * f[1] + b[2] * f[2]);
+    const lb0 = b[0] * kb;
+    const lb1 = b[1] * kb;
+    const lb2 = b[2] * kb;
+    const t = corner[1]!.dir;
+    const kt = 1 / (t[0] * f[0] + t[1] * f[1] + t[2] * f[2]);
+    const rr = corner[2]!.dir;
+    const kr = 1 / (rr[0] * f[0] + rr[1] * f[1] + rr[2] * f[2]);
+    rays.right[0] = (rr[0] * kr - lb0) / 2;
+    rays.right[1] = (rr[1] * kr - lb1) / 2;
+    rays.right[2] = (rr[2] * kr - lb2) / 2;
+    rays.up[0] = (t[0] * kt - lb0) / 2;
+    rays.up[1] = (t[1] * kt - lb1) / 2;
+    rays.up[2] = (t[2] * kt - lb2) / 2;
+    rays.center[0] = lb0 + rays.right[0] + rays.up[0];
+    rays.center[1] = lb1 + rays.right[1] + rays.up[1];
+    rays.center[2] = lb2 + rays.right[2] + rays.up[2];
     this.noteCamera(view, f, r);
 
     const height = radius > 0 ? Math.hypot(rays.rel[0], rays.rel[1], rays.rel[2]) - radius : rays.rel[1];
@@ -1686,8 +1707,11 @@ export class CloudVolumeLayer implements Layer, CloudShadowSource {
     const p = this.composite();
     device.setState({ depthTest: true, depthWrite: false, cullBack: false, blend: { src: 'one', dst: 'one-minus-src-alpha' }, alphaToCoverage: false, polygonOffset: null });
     device.use(p);
-    const uniforms = { ...this.viewUniforms(ctx.view), ...this.sceneUniforms(SCENE_UNIT) };
-    for (const name in uniforms) p.set(name, uniforms[name]!);
+    // The two sets one after the other, in the order the merged object had (their names differ).
+    const viewU = this.viewUniforms(ctx.view);
+    for (const name in viewU) p.set(name, viewU[name]!);
+    const sceneU = this.sceneUniforms(SCENE_UNIT);
+    for (const name in sceneU) p.set(name, sceneU[name]!);
     const [tx, ty] = cloudVolumeTiles(picture.width, picture.height);
     p.set('u_cvTiling', { vec4: [tx, CLOUD_VOLUME_TILE, this.renderer.depthNearM * 1.5, this.tileDepth ? 1 : 0] });
     device.texture(COLOR_UNIT, picture.textures[0]!);

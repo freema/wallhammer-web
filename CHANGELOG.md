@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Changed
+
+- `StreamedWorld` culls and draws with less work on the CPU, drawing the same: each cell keeps its render-space box (placed again when the render origin moves) and the level of detail of each batch (chosen again when the eye, the ranges or the box change); `cull` fills reused lists and, per material, the cells that draw with it (no scan of the list per material); the draw order of the materials is kept (made again when a cell brings a material not met before); the per-material and per-cell closures, the `{ vec4 }` objects per draw, the copies of the frame's counters and the strings of the shadow bands' signatures are gone. A pass sets `u_cellOffset`, `u_cellLevel`, `u_cellMorph` and `u_whFade` once per cell and program instead of before every mesh and batch, so fewer `uniform*` calls reach WebGL; every draw sees the same values as before. Measured on a fake device in Node (1,100 to 1,800 draws per colour pass, one colour and three shadow passes a frame): cull and draw 0.30 → 0.20 ms a frame without the blend, 0.61 → 0.40 ms with it, and about 0.75 → 0.08 MB (1.6 → 0.17 MB with the blend) of short-lived objects a frame.
+- `StreamingManager` plans a step with less work while the viewer moves, deciding the same: its records are kept in cell order as cells are tracked and dropped instead of copied and sorted twice in every step that plans, and the jobs in flight, the candidates, the refreshes and the uploads are found in one pass. `StreamedWorld.step` fills kept lists for the waiting uploads and the cells ahead of need (`uploadAhead`) instead of new arrays and a new `Set` every frame. Measured along the planet example's scripted flight (Node, the manager alone, five runs each, interleaved): `update` 985 [956–1024] → 836 [808–894] ms over 661 steps; in Chrome on a desktop GPU, 600 frames of a moving camera, three runs each: the plan 2.3 → 2.1 ms a frame on `planet`, 0.5 → 0.4 ms on `endless` (timer steps of 0.1 ms).
+- Less short-lived garbage per frame, drawing the same (the same WebGL calls and uniform values on a fake device, the same pixels on a desktop GPU up to the pages' own run-to-run noise): `FreeRig.key()` makes its text again only when a number in it changed; `FreeRig.axes(out)`, `cornerRays(out)` and `cullVolume(out)` (a frustum of five planes) write into `out`, so the renderer's own scratch is used with a free camera too; the shadow areas compare their light key (the direction in steps of 1e-4, `Number(x.toFixed(4))` bit for bit) and depth range as numbers and write the Frame block's tail in place; the atmosphere, the cloud weather map (its inputs' text is made again only when one of its numbers changed) and the cloud volume (its rays) reuse their storage. Measured in Chrome on a desktop GPU, a still view, three runs each, interleaved: 51.3 → 43.2 KiB allocated a frame on `planet`, 26.9 → 24.2 on `endless`, `rivers` unchanged (11 KiB); the frame time did not change beyond the noise.
+
+### Added
+
+- `StreamedWorldStats.uploadCellMsLast` and `uploadCellMsMax`: the time of the last upload of one cell and the longest since the start, so that a frame over `uploadMsPerFrame` can be read as one large cell.
+
 ## 0.13.0
 
 ### Added

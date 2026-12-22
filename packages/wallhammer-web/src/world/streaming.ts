@@ -296,6 +296,10 @@ export class StreamingManager {
   private countersCache: { version: number; value: StreamingCounters } | null = null;
   private readonly passes = { planned: 0, skipped: 0 };
   private readonly cells = new Map<string, CellRecord>();
+  /** The records of `cells` in cell order (`compareCells`), kept so as records are made and dropped. */
+  private readonly sorted: CellRecord[] = [];
+  /** Records made by the step in progress (reused). */
+  private readonly addedRecords: CellRecord[] = [];
   private tickets: Ticket[] = [];
   private plan: Plan = { wanted: new Map(), prefetch: new Map(), preload: new Set(), split: new Set(), roots: [], levels: new Map() };
   private drawnList: CellId[] = [];
@@ -427,18 +431,16 @@ export class StreamingManager {
       this.pendingEvictions = [];
     }
 
-    // Records for every wanted or prefetched cell.
-    for (const [key, cell] of [...plan.wanted, ...plan.prefetch]) {
-      let r = this.cells.get(key);
-      if (!r) {
-        r = { cell, key, state: 'NONE', want: 'none', epoch: 0, inFlight: false, cpuBytes: 0, gpuBytes: 0, lastWanted: 0, level: 0, failures: 0, retryAt: 0 };
-        this.cells.set(key, r);
-      }
-    }
+    // Records for every wanted or prefetched cell, wanted first (the map keeps that order of insertion).
+    const added = this.addedRecords;
+    added.length = 0;
+    for (const [key, cell] of plan.wanted) this.track(key, cell, added);
+    for (const [key, cell] of plan.prefetch) this.track(key, cell, added);
+    if (added.length > 0) this.insertSorted(added);
 
-    // What each tracked cell is wanted for now.
+    // What each tracked cell is wanted for now, in cell order (kept in that order as records come and go).
     this.keepBand.clear();
-    const records = this.sortedRecords();
+    const records = this.sorted;
     for (const r of records) {
       const wantBefore = r.want;
       const levelBefore = r.level;
@@ -467,11 +469,25 @@ export class StreamingManager {
       }
     }
 
-    // New requests, most urgent first, up to the in-flight limit.
-    const inFlight = records.filter((r) => r.inFlight).length;
+    // New requests, most urgent first, up to the in-flight limit. One pass over the records finds the jobs in flight,
+    // the candidates, the cells drawn with out-of-date content and the cells to upload, each list in cell order.
     const ok = this.eligible;
-    const candidates = records.filter((r) => (r.want === 'resident' || r.want === 'meshed') && RANK[r.state] < RANK.MESHED && !r.inFlight && r.retryAt <= this.stepNo && (ok === null || ok(r.key)));
-    const keyed = candidates.map((r) => ({ r, k: this.priority(r) }));
+    let inFlight = 0;
+    const keyed: { r: CellRecord; k: number[] }[] = [];
+    const refreshing: CellRecord[] = [];
+    const meshedWanted: CellRecord[] = [];
+    for (const r of records) {
+      if (r.want === 'resident' && r.state === 'MESHED') meshedWanted.push(r);
+      if (r.inFlight) {
+        inFlight++;
+        continue;
+      }
+      if (r.retryAt > this.stepNo) continue;
+      // A candidate is not loaded yet, a cell drawn with out-of-date content is RESIDENT: never both.
+      if ((r.want === 'resident' || r.want === 'meshed') && RANK[r.state] < RANK.MESHED) {
+        if (ok === null || ok(r.key)) keyed.push({ r, k: this.priority(r) });
+      } else if (r.refresh && r.state === 'RESIDENT' && (ok === null || ok(r.key))) refreshing.push(r);
+    }
     // Keep uncovered cells and resident demand ahead of refinement. Within each class a
     // complete set of root children can release visible cover before deeper work starts.
     const preferred = inFlight < cfg.maxInFlight && this.preferRootChildren?.(plan.split, plan.wanted);
@@ -483,8 +499,6 @@ export class StreamingManager {
     }
     keyed.sort((a, b) => comparePriority(a.k, b.k) || compareCells(a.r.cell, b.r.cell));
     // Cells drawn with out-of-date content go ahead of every other candidate, in cell order.
-    const refreshing = records.filter((r) => r.refresh && r.state === 'RESIDENT' && !r.inFlight && r.retryAt <= this.stepNo && (ok === null || ok(r.key)));
-    const order = refreshing.length > 0 ? [...refreshing, ...keyed.map((x) => x.r)] : keyed.map((x) => x.r);
     let free = Math.max(0, cfg.maxInFlight - inFlight);
     // A cell fetched only ahead of need is requested only while it fits the memory budget beside what wanted and
     // prefetched cells hold and what the jobs in flight will bring. Otherwise the budget would forget it again in this
@@ -492,21 +506,20 @@ export class StreamingManager {
     this.noRoom.clear();
     const room = this.memoryRoom(records);
     const apart = this.preloadRoom(records, room.estimate);
-    for (const r of order) {
-      if (free <= 0) break;
+    const request = (r: CellRecord): void => {
       if (apart && r.want === 'meshed' && !r.refresh && plan.preload.has(r.key)) {
         // A cell of a preload ticket alone, with room of its own (`preloadBudgetBytes`).
         const need = room.estimate(r.cell);
         if (apart.used + need > apart.budget) {
           this.noRoom.add(r.key);
-          continue;
+          return;
         }
         apart.used += need;
       } else if (r.want === 'meshed' && !r.refresh) {
         const need = room.estimate(r.cell);
         if (room.used + need > cfg.memoryBudgetBytes) {
           this.noRoom.add(r.key);
-          continue;
+          return;
         }
         room.used += need;
       } else room.used += room.estimate(r.cell);
@@ -516,10 +529,12 @@ export class StreamingManager {
       actions.requests.push({ cell: r.cell, key: r.key, epoch: r.epoch });
       this.log.push(`${this.stepNo}:${r.key}`);
       this.totals.requested++;
-    }
+    };
+    for (let i = 0; i < refreshing.length && free > 0; i++) request(refreshing[i]!);
+    for (let i = 0; i < keyed.length && free > 0; i++) request(keyed[i]!.r);
 
     // Uploads: MESHED cells wanted on the GPU, coarse-first like the requests.
-    const up = records.filter((r) => r.want === 'resident' && r.state === 'MESHED').map((r) => ({ r, k: this.priority(r) }));
+    const up = meshedWanted.map((r) => ({ r, k: this.priority(r) }));
     up.sort((a, b) => comparePriority(a.k, b.k) || compareCells(a.r.cell, b.r.cell));
     actions.uploads = up.map((u) => u.r.cell);
 
@@ -832,8 +847,52 @@ export class StreamingManager {
 
   // --- internals ---------------------------------------------------------------------------------------------------
 
-  private sortedRecords(): CellRecord[] {
-    return [...this.cells.values()].sort((a, b) => compareCells(a.cell, b.cell));
+  /** A record for the cell, made when it is not tracked yet (then also listed in `added`). */
+  private track(key: string, cell: CellId, added: CellRecord[]): void {
+    if (this.cells.has(key)) return;
+    const r: CellRecord = { cell, key, state: 'NONE', want: 'none', epoch: 0, inFlight: false, cpuBytes: 0, gpuBytes: 0, lastWanted: 0, level: 0, failures: 0, retryAt: 0 };
+    this.cells.set(key, r);
+    added.push(r);
+  }
+
+  /**
+   * Puts new records into `sorted` at their place in cell order: a few one by one, many by one merge. A step that
+   * plans walks the records in this order without copying and sorting all of them.
+   */
+  private insertSorted(added: CellRecord[]): void {
+    const list = this.sorted;
+    const byCell = (a: CellRecord, b: CellRecord): number => compareCells(a.cell, b.cell);
+    if (added.length <= 8) {
+      for (const r of added) {
+        let lo = 0;
+        let hi = list.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (compareCells(list[mid]!.cell, r.cell) < 0) lo = mid + 1;
+          else hi = mid;
+        }
+        list.splice(lo, 0, r);
+      }
+      return;
+    }
+    added.sort(byCell);
+    // Merged from the back, in place.
+    let i = list.length - 1;
+    let j = added.length - 1;
+    for (let n = 0; n < added.length; n++) list.push(added[0]!);
+    let k = list.length - 1;
+    while (j >= 0) list[k--] = i >= 0 && compareCells(list[i]!.cell, added[j]!.cell) > 0 ? list[i--]! : added[j--]!;
+  }
+
+  /** Takes the records that are no longer tracked out of `sorted`, keeping the order of the others. */
+  private dropUntracked(): void {
+    const list = this.sorted;
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i]!;
+      if (this.cells.get(r.key) === r) list[n++] = r;
+    }
+    list.length = n;
   }
 
   /** The wanted quadtree: roots near the tickets, split while the ticket level allows it. */
@@ -1208,9 +1267,14 @@ export class StreamingManager {
     const within = apart > 0 && apart <= (this.config.preloadBudgetBytes ?? 0);
     const budget = this.config.memoryBudgetBytes;
     // Untouched cells with no data and no job are dropped from bookkeeping at once.
-    for (const r of this.sortedRecords()) {
+    const list = this.sorted;
+    let kept = 0;
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i]!;
       if (r.want === 'none' && r.state === 'NONE' && !r.inFlight) this.cells.delete(r.key);
+      else list[kept++] = r;
     }
+    list.length = kept;
     if (total <= budget) return;
     const order: Record<Want, number> = { none: 0, keep: 1, meshed: 2, resident: 3 };
     const victims = [...this.cells.values()]
@@ -1224,6 +1288,7 @@ export class StreamingManager {
       this.cells.delete(r.key);
       this.totals.evicted++;
     }
+    this.dropUntracked();
   }
 
   /**

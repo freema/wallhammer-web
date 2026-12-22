@@ -197,6 +197,8 @@ With `replan: 'changed'` a step skips its plan and returns empty actions when no
 - `planPasses()` returns `{ planned, skipped }`. `replan: 'always'` plans every step, for comparisons.
 - With `ticketMoveM` the plan lags the viewer by up to that distance; the blend between levels follows the newest tickets all the same.
 
+**Cost of a step that plans.** A moving viewer plans every step. The manager keeps its records in cell order as cells come and go (no copy and sort of every record per step) and finds the jobs in flight, the candidates, the refreshes and the uploads in one pass over them; what a step decides, and in which order, is the same. The rest of a plan is the selection itself (`screenError`: the walk down the quadtree) and the drawn cover.
+
 ## Selection by screen-space error
 
 Off by default. With `screenError` in the config the split distance follows from the screen instead of `splitLevel`:
@@ -273,6 +275,8 @@ A complete configuration is in the sample of [A sphere world](#a-sphere-world).
 
 **Render origin.** Render space is shifted: the origin snaps to `originGridM` near the focus (`setFocus`). Convert with `toRender` and `toWorld`. Shaders of streamed materials read `u_cellOffset` (vec3, cell origin minus render origin) and may read `u_cellLevel` (float). Cell origins and the eye stay doubles on the CPU.
 
+**What a draw sets.** In every pass the world puts each material's program in use once and sets the uniforms of a cell (`u_cellOffset`, `u_cellLevel`, with `morph` `u_cellMorph`, with `fade` `u_whFade`) once per cell and program, before the cell's first draw with it, not before every mesh and batch; `u_whFadeBand` is set per draw. A program shared by two materials gets them again at the second material's turn. The material names are put in draw order (`materialDrawOrder`) when the world is made, and again when a cell brings a material not met before.
+
 With `originAxes: 'all'` the origin follows the height of the focus too, so the numbers the GPU sees stay small at any height (a 32-bit float 400 km up has steps of 3 cm). `world.origin[1]` may then be non-zero: subtract it from heights handed to anything that works in render space (a view target, the fog layer, the cloud height). Clouds, fog and sky shift slightly when the origin is rebased.
 
 Layers of your own keep positions in doubles and hand the GPU `toRenderSpace(position, world.origin)` (module `base`). A `FreeRig` takes the same origin (`rig.origin`). `snapRenderOrigin` is the grid rule itself, for a renderer without a streamed world (set `renderer.worldOrigin` to the same origin).
@@ -324,6 +328,8 @@ const stop = streamSolids(world, index, { level: 10 });
 | `stalled` | Not settled only because of failing cells that are wanted now. | Wait for `settled \|\| stalled`, then read `stats().failures`. |
 
 `preloaded` can be false for several frames while a loaded cell may still make the plan want more. `stats()` adds counts and timings to the manager's `counters()`.
+
+**Upload times.** `stats().uploadMs` and `uploads` are the frame's; `uploadMsAvg` averages one cell's upload; `uploadCellMsLast` is the last cell's and `uploadCellMsMax` the longest since the start (wanted cells, cells uploaded ahead of need and swaps of refreshed cells alike). A frame uploads at least one cell, and a cell is uploaded whole, so one cell much larger than the rest makes a frame over `uploadMsPerFrame`: `uploadCellMsMax` names that cost.
 
 ## Registering a procedural shape
 

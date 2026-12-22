@@ -64,8 +64,10 @@ export function observeCanvasSize(canvas: HTMLCanvasElement, target: CanvasSizeT
   const observer = new ResizeObserver((entries) => {
     const entry = entries[0];
     if (!entry) return;
-    const box = entry.devicePixelContentBoxSize?.[0];
     const dpr = window.devicePixelRatio || 1;
+    const device = entry.devicePixelContentBoxSize?.[0];
+    // A browser that imitates a phone (the device mode of its developer tools) gives CSS pixels here: not believed.
+    const box = device && Math.abs(device.inlineSize - entry.contentRect.width * dpr) <= 2 ? device : undefined;
     let changed: boolean;
     if (maxPixelRatio === undefined) {
       changed = box

@@ -268,9 +268,12 @@ export function compositeCpu(scene: FloatImage, glow: FloatImage, strength: numb
   return out;
 }
 
-/** Bytes of the chain's targets (half floats, four channels): the levels down and the levels back up but the last. */
-export function bloomBytes(levels: readonly LevelSize[]): number {
+/**
+ * Bytes of the chain's targets, `texel` bytes each (8: half floats, four channels): the levels down and the levels
+ * back up but the last.
+ */
+export function bloomBytes(levels: readonly LevelSize[], texel = 8): number {
   let texels = 0;
   levels.forEach((l, i) => (texels += l.width * l.height * (i < levels.length - 1 ? 2 : 1)));
-  return texels * 8;
+  return texels * texel;
 }

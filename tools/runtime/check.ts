@@ -18,15 +18,19 @@
 // the first system waking an idle loop, a system removed inside a tick. `renderNow` passes no time to the extraction;
 // an engine whose making fails leaves no listener and no graphics object; `dispose` releases the cloud weather map;
 // the script interface's `ready` after its `dispose`.
+// The cap of the pixel ratio changed while running; tweens and the pixel budget of `core`.
 // A filter that selects no case is a failure, not a pass.
 
+import { EASES, PixelBudget, Tweens } from '../../packages/wallhammer-web/src/core/index.ts';
 import { fakeCanvas, installPageStandIns } from '../post/gl-trace.ts';
 import type { FakeGlState } from '../post/gl-trace.ts';
 import { CloudWeatherMap, createEngine, createHeadlessEngine } from '../../packages/wallhammer-web/src/runtime/index.ts';
 import type { Engine, EngineView } from '../../packages/wallhammer-web/src/runtime/index.ts';
 import { FreeRig, PerspectiveOrbitRig } from '../../packages/wallhammer-web/src/camera/index.ts';
 import { definePalette, hexColor } from '../../packages/wallhammer-web/src/core/index.ts';
+import { PieceLayer } from '../../packages/wallhammer-web/src/render/index.ts';
 import type { DrawContext, Layer } from '../../packages/wallhammer-web/src/render/index.ts';
+import { DECK_CASES } from './deck-cases.ts';
 import { DEFAULT_WEATHER, WEATHER_PRESETS } from '../../packages/wallhammer-web/src/env/index.ts';
 import { Simulation } from '../../packages/wallhammer-web/src/sim/index.ts';
 import { exposeScriptApi } from '../../packages/wallhammer-web/src/tools/index.ts';
@@ -108,6 +112,113 @@ const CASES: [string, () => Result | Promise<Result>][] = [
       queued.splice(0);
       const ok = ran === 10 && whileWalking === 10 && after === 1;
       return verdict(ok, `paused simulation and clocks, a condition holding: ${whileWalking} of ${ran} frames drawn; after it turned false ${after} frame ran`);
+    },
+  ],
+  [
+    'max-pixel-ratio-while-running',
+    () => {
+      const engine = engineWith({ maxPixelRatio: 1 });
+      const before = observers.observing;
+      const same = engine.setMaxPixelRatio(1);
+      const changed = engine.setMaxPixelRatio(0.5);
+      const cap = engine.maxPixelRatio;
+      const watching = observers.observing === before;
+      let refused = false;
+      try {
+        engine.setMaxPixelRatio(0);
+      } catch {
+        refused = true;
+      }
+      engine.dispose();
+      const ok = !same && changed && cap === 0.5 && watching && refused && observers.observing === 0;
+      return verdict(ok, `same cap ${same}, new cap ${changed} (${cap}), one observer kept ${watching}, 0 refused ${refused}; after dispose ${observers.observing} observing`);
+    },
+  ],
+  [
+    'tweens',
+    () => {
+      const tweens = new Tweens();
+      const seen: number[] = [];
+      let done = 0;
+      tweens.add({ from: 10, to: 20, seconds: 1, delay: 0.5, ease: 'linear', update: (v) => void seen.push(v), done: () => void done++ });
+      let chained = 0;
+      tweens.add({ seconds: 0, update: () => {}, done: () => void tweens.add({ seconds: 1, update: () => void chained++ }) });
+      const dropped = tweens.add({ seconds: 1, update: () => void seen.push(NaN) });
+      dropped.cancel();
+      tweens.advance(0.25);
+      const early = seen.length;
+      const chainedEarly = chained;
+      tweens.advance(0.75);
+      tweens.advance(2);
+      const ends = Object.values(EASES).every((e) => Math.abs(e(0)) < 1e-9 && Math.abs(e(1) - 1) < 1e-9);
+      const ok = early === 0 && chainedEarly === 0 && chained === 2 && seen.length === 2 && seen[0] === 15 && seen[1] === 20 && done === 1 && !tweens.busy && ends;
+      return verdict(ok, `delayed tween reported ${seen.join(', ')}, done ${done}×; one added in a callback ran ${chained}×; every curve ends at 0 and 1: ${ends}`);
+    },
+  ],
+  [
+    'pixel-budget',
+    () => {
+      const budget = new PixelBudget({ steps: [2, 1.5, 1], window: 10, calm: 2 });
+      const feed = (ms: number, windows: number): number => {
+        for (let i = 0; i < windows * 10; i++) budget.frame(ms / 1000);
+        return budget.ratio;
+      };
+      const start = feed(16.7, 5);
+      const late = feed(30, 1);
+      const stall = budget.frame(3);
+      const back = feed(16.7, 2);
+      const again = feed(30, 1);
+      const settled = feed(16.7, 20);
+      // A slow device: one decision within about a second, down to where the pixels fit, not one step at a time.
+      const slow = new PixelBudget({ steps: [2, 1.6, 1.3, 1, 0.75, 0.5] });
+      let frames = 0;
+      while (!slow.frame(0.11)) frames++;
+      const jump = slow.ratio;
+      // An easy picture gives no room, a slow one still takes some.
+      const menu = new PixelBudget({ steps: [2, 1.5, 1], start: 1.5, window: 10, calm: 2 });
+      for (let i = 0; i < 200; i++) menu.frame(0.0167, false);
+      const held = menu.ratio;
+      for (let i = 0; i < 10; i++) menu.frame(0.03, false);
+      const eased = menu.ratio;
+      const started = new PixelBudget({ steps: [2, 1.5, 1], start: 1.5 }).ratio;
+      const below = new PixelBudget({ steps: [2, 1.5, 1], start: 0.2 }).ratio;
+      const ok = start === 2 && late === 1.5 && !stall && back === 2 && again === 1.5 && settled === 1.5 && frames < 11 && jump === 0.75 && started === 1.5 && below === 1 && held === 1.5 && eased === 1;
+      return verdict(ok, `in time ${start}, late ${late}, calm again ${back}, late after the climb ${again}, then kept at ${settled}; 9 fps from the start: ${jump} after ${frames + 1} frames; started at ${started} and ${below}; under an easy picture kept at ${held}, late ${eased}`);
+    },
+  ],
+  [
+    'cull-without-shadow-map',
+    () => {
+      // Without a shadow map nothing is fitted to the view, and the layers must still select what is in it.
+      const seen: Record<string, string> = {};
+      for (const kind of ['off', 'blob', 'full'] as const) {
+        const view = new FreeRig({ fovYDeg: 50 }, { state: { position: [0, 0, 0], yawDeg: 0, pitchDeg: 0 } });
+        const engine = engineWith({ view, renderer: { shadows: { kind } } });
+        engine.renderer.bounds = { min: [-50, -50, -50], max: [50, 50, 50] };
+        const material = engine.renderer.material({ name: `plain ${kind}`, attribs: { a_pos: 0 }, passes: { color: { vs: 'void main() {}', fs: 'void main() {}' } } });
+        const mesh = engine.renderer.createMesh({ layout: { stride: 12, attribs: [{ name: 'a_pos', size: 3, type: 'f32', offset: 0 }] }, vertices: new Float32Array(9), indices: null, count: 3 }, material);
+        const layer = new PieceLayer({ name: 'pieces', material });
+        const box = (z: number) => ({ mesh, min: [-1, -1, z - 1] as [number, number, number], max: [1, 1, z + 1] as [number, number, number] });
+        layer.add(box(-20));
+        layer.add(box(-30));
+        layer.add(box(20));
+        engine.add(layer);
+        const counts: number[] = [];
+        const draw = (): void => {
+          engine.renderNow();
+          counts.push(layer.drawn);
+        };
+        draw();
+        view.setState({ yawDeg: 180 });
+        draw();
+        layer.add(box(40));
+        draw();
+        draw();
+        engine.dispose();
+        seen[kind] = counts.join(' ');
+      }
+      const ok = new Set(Object.values(seen)).size === 1 && ['2 1 2 2', '1 2 3 3'].includes(seen.off!);
+      return verdict(ok, `pieces drawn at the start, turned round, with one more, once more: ${Object.entries(seen).map(([k, v]) => `${k} ${v}`).join('; ')}`);
     },
   ],
   [
@@ -925,6 +1036,7 @@ const CASES: [string, () => Result | Promise<Result>][] = [
       return verdict(ok, `ready after dispose before the first frame: ${early} (${leftA} hook taken off); with the page's promise still pending: ${pendingPage}, ${lateHooks} hooks added when it resolves later; without dispose: ${waiting} until a frame, then ${drawn}`);
     },
   ],
+  ...DECK_CASES,
 ];
 
 const filter = process.argv[2] ?? '';

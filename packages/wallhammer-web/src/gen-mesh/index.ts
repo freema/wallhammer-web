@@ -21,6 +21,7 @@ export { BISECT_SURFACE_ATTRIBS, BISECT_SURFACE_LAYOUT, bisectSurface } from './
 export type { BisectSurface, BisectSurfaceOptions } from './bisect-surface.ts';
 export { STRIP_ATTRIBS, STRIP_GLSL, STRIP_LAYOUT, stripGrow, stripMesh } from './strip-mesh.ts';
 export type { StripMesh, StripMeshOptions } from './strip-mesh.ts';
+export { weldMesh } from './weld-mesh.ts';
 export { chunkMeshes } from './chunk-mesh.ts';
 export type { ChunkOptions, MeshChunk } from './chunk-mesh.ts';
 export { MeshBuilder, faceNormal } from './mesh-builder.ts';

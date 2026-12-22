@@ -110,11 +110,31 @@ export function computeSky(E: FrameEnvironment, p: SkyParams): SkyValues {
  * clouds near the horizon do not shimmer. With `fw = 0` it is exactly the field of the ground's cloud shadows. */
 const CLOUD_FIELD_AA = CLOUD_OCTAVES.map(([w, f, o, seed]) => `${w} * mix(0.5, vnoise(q * ${f} + ${o}, ${seed}u), 1.0 - smoothstep(0.3, 0.7, fw * ${f}))`).join('\n    + ');
 
+/** The octaves' seeds run on from the first, so one noise tile (`noiseTileTexture`) of that seed holds them all. */
+export const SKY_TILE_SEED = CLOUD_OCTAVES[0]![3];
+const SKY_CLOUD_FIELD = `float skyCloudField(vec2 q, float fw) {
+  return ${CLOUD_FIELD_AA};
+}`;
+const SKY_CLOUD_FIELD_TILE = `uniform highp sampler2D u_skyTile;
+float skyCloudField(vec2 q, float fw) {
+  return ${CLOUD_OCTAVES.map(([w, f, o, seed]) => `${w} * mix(0.5, noiseTile(u_skyTile, q * ${f} + ${o})[${seed - SKY_TILE_SEED}], 1.0 - smoothstep(0.3, 0.7, fw * ${f}))`).join('\n    + ')};
+}`;
+
+const SKY_VIEW_UP = '  float up = smoothstep(-0.5 * pa, 0.5 * pa, dir.y);';
+
+/**
+ * A sky shader with the clouds' noise read from the texture `u_skyTile` (`noiseTileTexture(SKY_TILE_SEED)`) instead of
+ * computed, and done with a pixel below the horizon as soon as it has its colour (the same picture there);
+ * `tileGlsl` is `NOISE_TILE_GLSL`. Throws for a source without `<sky>`.
+ */
+export function skyCloudsFromTile(source: string, tileGlsl: string): string {
+  if (!source.includes(SKY_CLOUD_FIELD) || !source.includes(SKY_VIEW_UP)) throw new Error('skyCloudsFromTile: the source has no cloud field of the sky');
+  return source.replace(SKY_CLOUD_FIELD, `${tileGlsl}\n${SKY_CLOUD_FIELD_TILE}`).replace(SKY_VIEW_UP, `  if (dir.y < -pa) return c;\n${SKY_VIEW_UP}`);
+}
+
 /** GLSL of the slot, registered as `<sky>` (it needs `<noise>`, which a source that lacks it gets before it). */
 export const SKY_GLSL = /* glsl */ `
-float skyCloudField(vec2 q, float fw) {
-  return ${CLOUD_FIELD_AA};
-}
+${SKY_CLOUD_FIELD}
 
 // Unit direction from a world point toward the eye.
 vec3 skyToEye(vec3 worldPos) {

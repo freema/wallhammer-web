@@ -26,3 +26,6 @@ export { FALL_ATTRIBS, FALL_LAYOUT, fallPieces, retimeFall } from './damage/fall
 export type { FallChange, FallEvent, FallInput, FallOutput } from './damage/fall.ts';
 export { MASSING_ATTRIBS, MASSING_LAYOUT, buildMassingMesh, massingMaterial, roofTones, stampFootprints } from './structure/distant.ts';
 export type { MassingMesh, MassingOptions } from './structure/distant.ts';
+export { TOWER_ATTRIBS, TOWER_DIM, TOWER_LAYOUT, TOWER_WALL, buildTowerMesh } from './towers/tower-mesh.ts';
+export type { TowerFacade, TowerForm, TowerMesh, TowerSpec, TowerTop } from './towers/tower-mesh.ts';
+export { FACADE_GLSL } from './towers/facade-glsl.ts';

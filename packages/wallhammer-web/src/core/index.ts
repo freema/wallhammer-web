@@ -25,3 +25,7 @@ export type { AdaptiveLodUpdate } from './adaptive-lod.ts';
 export { pointLightFlicker } from './light-flicker.ts';
 export { DEFAULT_DISPLAY_GRADE, applyDisplayGrade } from './display-grade.ts';
 export type { DisplayGrade } from './display-grade.ts';
+export { EASES, Tweens } from './ease.ts';
+export type { Ease, EaseName, Tween, TweenOptions } from './ease.ts';
+export { PixelBudget } from './pixel-budget.ts';
+export type { PixelBudgetOptions } from './pixel-budget.ts';

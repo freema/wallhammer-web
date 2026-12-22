@@ -680,7 +680,7 @@ Each is plain data you own; the engine selects, packs and draws it. Cut static m
 
 ### Particles
 
-`ParticleLayer(renderer, sources, { budget?, burstCapacity?, name? })` draws looping `ParticleSource`s and fired bursts.
+`ParticleLayer(renderer, sources, { budget?, burstCapacity?, noiseTile?, name? })` draws looping `ParticleSource`s and fired bursts.
 
 | `ParticleSource` field | Meaning |
 | --- | --- |
@@ -699,6 +699,7 @@ Each is plain data you own; the engine selects, packs and draws it. Cut static m
 - **Bursts.** `fire(burst)` takes a `ParticleBurst` (`gen-core`): the source's fields plus `time`, an optional `velocity` and a `seed`. Each particle's place, direction, speed and life (80–120 %) come from the seed. It returns the number of records written. Bursts go into a ring per blend mode of `burstCapacity` particles (default 1024); the newest replace the oldest.
 - **Two clocks.** A burst particle's age is `burstTime` minus its birth time: set `layer.burstTime` every frame from your simulation's time. The flicker of `'core'` still reads `u_time.x`: hold both clocks for a still frame.
 - The shader draws a burst particle for at least 0.05 s; `burstsBusy()` and `burstStats()` use the life as given. `burstsBusy()` tells whether a burst may still be alive (keep frames coming); `clearBursts()` forgets them.
+- **Noise from a tile.** The option `noiseTile: true` reads the soft puffs' noise from a texture of 256 KB instead of computing it in every pixel ([For a phone](#for-a-phone)).
 - **Draws.** Colour pass only, depth test without depth write: add the layer after the opaque layers. At most two draws for loops (blended, then added) and two more for bursts.
 
 <!-- check: wrap -->
@@ -846,7 +847,7 @@ layer.view(eye, [gain]);
 
 ## The sky
 
-`createEngine({ sky: true })` or `sky: { … }` adds the sky slot and `SkyLayer` as the first layer; `engine.sky` is `null` otherwise. Perspective views only. Materials end with `aerialPerspective(display, worldPos)` to fade into it. [Sky and atmosphere](environment.md#sky-and-atmosphere) has its params, what the weather does to it and when to take the atmosphere. With `cloudVolume` a requested sky draws no flat cloud deck.
+`createEngine({ sky: true })` or `sky: { … }` adds the sky slot and `SkyLayer` as the first layer; `engine.sky` is `null` otherwise. Perspective views only. Materials end with `aerialPerspective(display, worldPos)` to fade into it. [Sky and atmosphere](environment.md#sky-and-atmosphere) has its params, what the weather does to it and when to take the atmosphere. With `cloudVolume` a requested sky draws no flat cloud deck. `skyTile: true` reads the clouds' noise from a texture ([For a phone](#for-a-phone)); the clouds then have other shapes than the ground's cloud shadows.
 
 **Behind the scene.** `engine.add(engine.sky, { before: layer })` moves the sky to just before `layer` and sets `SkyLayer.behindScene`: it then draws at the far end of the depth range with the depth test on, so only the pixels nothing has covered pay for the sky. The image is the same as long as every layer before the sky is opaque: give it the first layer that blends or does not write depth (water, glass, particles). `{ stage: 'world' }` puts it after every world layer added so far; `{ stage: 'sky' }` puts it back in front.
 
@@ -894,11 +895,30 @@ Limits: no clouds and no moon. Across one triangle the air is interpolated, so a
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `createEngine({ maxPixelRatio })` | none: the device's ratio | Caps the canvas's pixels per CSS pixel; the browser scales the canvas up. The view's `dpr` is the ratio in effect. By hand: pass the cap to `observeCanvasSize` and `syncCanvasSize`; `canvasPixelRatio(max)` gives the ratio. |
+| `engine.setMaxPixelRatio(ratio)` | | Changes that cap while running (`undefined`: none). A `PixelBudget` (`core`) picks the ratio from frame times: `if (budget.frame(engine.frameSeconds)) engine.setMaxPixelRatio(budget.ratio);` Pass `false` as its second argument while a menu or a still is on: they cost less than the scene and must not raise the ratio. |
 | `renderer: { samples }` | the canvas's own antialiasing in the standard mode; 4 offscreen | Samples per pixel of the main target: 0, 2 or 4. In the standard mode on the canvas, 0 and 4 create the canvas without or with antialiasing, and 2 draws offscreen. Offscreen, the device uses the nearest count it supports and can fall back to 0: read `device.mainSamples()`. |
 | `renderer: { readableDepth: true }` | false | The standard mode draws into the offscreen target (32-bit float depth) and copies it to the canvas in `present`, so `device.sceneDepth()` can copy the depth for a layer. |
 
 - The standard mode draws offscreen when `readableDepth`, a grade, bloom or 2 samples asks for it. `createEngine` turns `readableDepth` on for the precipitation's landing marks ([Rain and snow](environment.md#rain-and-snow)) and for a grade. The reversed and logarithmic modes always draw offscreen.
 - By hand, create the context to match: `createContext(canvas, depth, samples, readableDepth)`.
+- Offscreen without samples (`samples: 0`) the scene is drawn straight into the texture that `present` and the bloom read. With samples it is resolved into it first.
+
+### For a phone
+
+A phone has as many pixels as a desktop screen and a much slower graphics card. These settings change the picture a little or not at all. Test for one with `matchMedia('(pointer: coarse)')`.
+
+| Setting | What it saves |
+| --- | --- |
+| `renderer: { samples: 0 }` | The samples and their resolve: 13 ms of a frame at 1.6 pixels per CSS pixel on a Mali-G52. Small pixels hide most of the stairs. |
+| `PixelBudget` with `setMaxPixelRatio` | What is left: the frame time follows the number of pixels. Give it `start: 1` and keep the ratio it found for the next visit. |
+| `renderer: { packedColor: true }` | Half the main target's and the bloom's memory traffic (`'rg11b10f'`); smooth bright gradients show faint steps. |
+| `skyTile: true`, `ParticleLayer`'s `noiseTile` | The noise of clouds and smoke, computed in every pixel otherwise ([Noise from a tile](generators.md#noise-from-a-tile)). |
+| `weldMesh`, then `chunkMeshes` and a `PieceLayer` | Vertices drawn three times, and everything outside the view. |
+
+- **In a material's shader** compute what may be coarse in `mediump`, keep places in the world and texture coordinates in `highp`, and leave a branch early where a light cannot reach.
+- **Smoke near the eye** covers the screen many times over: use fewer puffs there.
+- **The page over the canvas** can cost more than the scene. Reading a size (`clientWidth`, `getBoundingClientRect`) in a frame makes the browser lay out the page; move things with `transform`, write text with `liveText`, and leave out blurred shadows on what changes.
+- **Measure on the phone**, in the running application, and look at the picture while you do: a layer that draws nothing is fast too.
 
 ## A grade of the picture
 
@@ -935,7 +955,7 @@ Start from `{ ...DEFAULT_DISPLAY_GRADE, saturation: 1.1 }` and call `engine.inva
 - **Emission.** `#include <emission>` gives `vec3 emission(vec3 c)`: `c` (not below 0) when the renderer was made with bloom on a card with half-float targets, else `vec3(0)`. Add it to the display colour after `toDisplay` and the fog: `o_color = vec4(c + emission(vec3(1.6, 0.5, 0.2)), 1.0);`. In `gen-arch`: `structureMaterial(…, { emission: true })`, `massingMaterial(dims, { emission: true })`.
 - **Stats.** `renderer.bloom?.stats()`: `active`, `format`, the settings, the level count, `bytes`, and with `measure = true` the pass's GPU time where `EXT_disjoint_timer_query_webgl2` exists.
 - **Fallbacks.** A driver that will not complete the half-float target gets it without samples, then an `RGBA8` target and no glow (`stats().format`).
-- **Memory.** The main target takes width × height × (max(1, samples) × 12 + 8) bytes; the chain `bloomBytes(levels)`.
+- **Memory.** The main target takes width × height × (max(1, samples) × 12 + 8) bytes, without samples × 12; the chain `bloomBytes(levels)`. With `renderer: { packedColor: true }` a colour takes 4 bytes instead of 8, here and in the chain (`bloomBytes(levels, 4)`).
 - **Limits.** No volumetric light, lens flares or automatic exposure. The sun and moon discs do not call `emission`. Emission is not fogged. Leave `measure` off while a tool times whole frames.
 - **A pass of your own after the scene** implements `PresentPass` (`gpu`): `program(graded)`, `bind(program)` (units from 1; unit 0 holds the picture), `done()`. It reads the resolved picture from `Device.resolveScene()` and fills its targets with `Device.fill`.
 

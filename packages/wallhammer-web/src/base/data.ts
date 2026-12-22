@@ -119,6 +119,8 @@ export type TextureFormat = 'r8' | 'r8ui' | 'rg8' | 'rgba8';
 export interface TextureSampling {
   filter?: 'nearest' | 'linear' | 'mipmap';
   anisotropy?: number;
+  /** Outside 0–1: the edge's texel (default), or the texture again. */
+  wrap?: 'clamp' | 'repeat';
 }
 
 /** A 2D texture as data. Rows go from texture coordinate 0 upward; one byte per channel. */

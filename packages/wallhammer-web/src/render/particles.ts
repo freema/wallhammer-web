@@ -24,6 +24,8 @@ import type { Disposer, MaterialDesc, MeshData, VertexLayout } from '../base/ind
 import { PARTICLE_FLOATS, ParticleBurstRing } from '../gen-core/index.ts';
 import type { ParticleBurst } from '../gen-core/index.ts';
 import type { InstanceBuffer, Mesh, Program } from '../gpu/index.ts';
+import { NOISE_TILE_GLSL } from '../gen-tex/index.ts';
+import { deviceNoiseTile } from './noise-tile.ts';
 import type { Layer } from './renderer.ts';
 import { MeshLayer } from './renderer.ts';
 import type { DrawContext, Renderer } from './renderer.ts';
@@ -69,6 +71,11 @@ export interface ParticleLayerOptions {
   budget?: number;
   /** Particles of fired bursts kept per blend mode (the ring's capacity; the oldest give way). Default 1024. */
   burstCapacity?: number;
+  /**
+   * The soft puffs read their noise from a texture of 256 KB (`deviceNoiseTile`) instead of computing it in every pixel
+   * (default off): for phones, where smoke close to the eye covers the screen many times over.
+   */
+  noiseTile?: boolean;
   /** Layer name for profiles and statistics. */
   name?: string;
 }
@@ -163,11 +170,16 @@ void main() {
   gl_Position = u_viewProj * vec4(w, 1.0);
 }`;
 
-function particleFs(add: boolean): string {
+/** First seed of the noise tile the soft puffs may read: they use this one and the next. */
+const TILE_SEED = 61;
+const PUFF = 'vnoise(v_uv * 2.2 + v_seed, 61u) * 0.6 + vnoise(v_uv * 5.0 + v_seed * 0.3, 62u) * 0.4';
+const PUFF_TILE = 'noiseTile(u_noiseTile, v_uv * 2.2 + v_seed).r * 0.6 + noiseTile(u_noiseTile, v_uv * 5.0 + v_seed * 0.3).g * 0.4';
+
+function particleFs(add: boolean, tile: boolean): string {
   return /* glsl */ `#include <header>
 #include <noise>
 #include <lighting>
-in vec4 v_color;
+${tile ? `${NOISE_TILE_GLSL}uniform highp sampler2D u_noiseTile;\n` : ''}in vec4 v_color;
 in vec2 v_uv;
 in float v_shape;
 in float v_seed;
@@ -180,7 +192,7 @@ void main() {
   float a;
   if (v_shape < 0.5) {
     // Soft puff lit by the sky and the sun, darker underneath.
-    float puff = vnoise(v_uv * 2.2 + v_seed, 61u) * 0.6 + vnoise(v_uv * 5.0 + v_seed * 0.3, 62u) * 0.4;
+    float puff = ${tile ? PUFF_TILE : PUFF};
     a = c.a * smoothstep(1.0, 0.25, r) * (0.55 + 0.6 * puff);
     rgb = toDisplay(c.rgb * u_warmTint.rgb * lightOn(normalize(vec3(v_uv.x, 0.6 + v_uv.y, 0.5)), 0.85, 1.0));
   } else {
@@ -193,19 +205,21 @@ void main() {
 }`;
 }
 
-const PARTICLE_BLEND_MATERIAL: MaterialDesc = {
-  name: 'particles-blend',
+const blendMaterial = (tile: boolean): MaterialDesc => ({
+  name: tile ? 'particles-blend-tile' : 'particles-blend',
   attribs: PARTICLE_ATTRIBS,
-  passes: { color: { vs: PARTICLE_VS, fs: particleFs(false) } },
+  passes: { color: { vs: PARTICLE_VS, fs: particleFs(false, tile) } },
   state: { color: { depthWrite: false, cullBack: false, blend: { src: 'src-alpha', dst: 'one-minus-src-alpha', srcAlpha: 'one', dstAlpha: 'one-minus-src-alpha' } } },
-};
+});
 
-const PARTICLE_ADD_MATERIAL: MaterialDesc = {
-  name: 'particles-add',
+const addMaterial = (tile: boolean): MaterialDesc => ({
+  name: tile ? 'particles-add-tile' : 'particles-add',
   attribs: PARTICLE_ATTRIBS,
-  passes: { color: { vs: PARTICLE_VS, fs: particleFs(true) } },
+  passes: { color: { vs: PARTICLE_VS, fs: particleFs(true, tile) } },
   state: { color: { depthWrite: false, cullBack: false, blend: { src: 'one', dst: 'one', srcAlpha: 'zero', dstAlpha: 'one' } } },
-};
+});
+const PARTICLE_BLEND_MATERIAL = [blendMaterial(false), blendMaterial(true)] as const;
+const PARTICLE_ADD_MATERIAL = [addMaterial(false), addMaterial(true)] as const;
 
 /** What `ParticleLayer.burstStats` reports. */
 export interface ParticleBurstStats {
@@ -256,14 +270,20 @@ export class ParticleLayer implements Layer {
     this.budget = Math.max(0, Math.floor(o.budget ?? 4096));
     this.burstCapacity = Math.max(1, Math.floor(o.burstCapacity ?? 1024));
     if (o.name !== undefined) this.name = o.name;
+    const tile = o.noiseTile ? deviceNoiseTile(renderer.device, TILE_SEED) : null;
+    const kind = tile ? 1 : 0;
     this.bind = (program: Program): void => {
+      if (tile) {
+        renderer.device.texture(1, tile);
+        program.int('u_noiseTile', 1);
+      }
       program.vec4v('u_particleGain', this.gains);
       program.float('u_burstTime', this.burstTime);
     };
     const bind = this.bind;
     this.layers = [
-      new ParticleDraw({ material: renderer.material(PARTICLE_BLEND_MATERIAL), bind }),
-      new ParticleDraw({ material: renderer.material(PARTICLE_ADD_MATERIAL), bind }),
+      new ParticleDraw({ material: renderer.material(PARTICLE_BLEND_MATERIAL[kind]), bind }),
+      new ParticleDraw({ material: renderer.material(PARTICLE_ADD_MATERIAL[kind]), bind }),
     ];
     this.setSources(sources);
     this.stopUpload = renderer.onBeforeFrame(() => this.uploadBursts());

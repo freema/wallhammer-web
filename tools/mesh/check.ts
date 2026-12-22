@@ -10,7 +10,7 @@
 // mirroring transform flips the winding and keeps the volume positive, that `append` keeps payloads, determinism,
 // and that two very different vertex formats (52 bytes with a per-vertex direction computed after building, panel
 // coordinates and a tone; 24 bytes with an 8-bit normal, colour with occlusion and four flag bytes) can be written.
-// Also the rig meshes (rig-cases.ts), the sphere patch's split, coarse extra and ground extra channel
+// Also the rig meshes (rig-cases.ts), the tower generator (tower-cases.ts, cases `tower-…`), the sphere patch's split, coarse extra and ground extra channel
 // (sphere-patch-cases.ts, cases `sphere-…`), declared grid topology and format 3 of the cell file
 // (grid-topology-cases.ts, cases `grid-…`), the octahedral normals of the sphere patch (sphere-oct-cases.ts,
 // cases `oct-…`), patch masks and their bound (patch-mask-cases.ts, `patch-…`), groups round the eye, their habits
@@ -25,6 +25,8 @@ import type { ShapeVertex } from '../../packages/wallhammer-web/src/gen-mesh/bar
 import { MeshBuilder } from '../../packages/wallhammer-web/src/gen-mesh/mesh-builder.ts';
 import type { VertexFormat } from '../../packages/wallhammer-web/src/gen-mesh/mesh-builder.ts';
 import { RIG_CASES } from './rig-cases.ts';
+import { TOWER_CASES } from './tower-cases.ts';
+import { WELD_CASES } from './weld-cases.ts';
 import { GRID_TOPOLOGY_CASES } from './grid-topology-cases.ts';
 import { SPHERE_PATCH_CASES } from './sphere-patch-cases.ts';
 import { SPHERE_OCT_CASES } from './sphere-oct-cases.ts';
@@ -407,7 +409,7 @@ const cases: [string, () => Result][] = [
   }],
 ];
 
-cases.push(...RIG_CASES, ...SPHERE_PATCH_CASES, ...GRID_TOPOLOGY_CASES, ...SPHERE_OCT_CASES);
+cases.push(...RIG_CASES, ...TOWER_CASES, ...WELD_CASES, ...SPHERE_PATCH_CASES, ...GRID_TOPOLOGY_CASES, ...SPHERE_OCT_CASES);
 cases.push(...PATCH_MASK_CASES, ...NEAR_GROUP_CASES, ...LEVEL_SHEET_CASES, ...SOUNDNESS_CASES, ...SILHOUETTE_CASES);
 
 const filter = process.argv[2] ?? '';

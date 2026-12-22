@@ -188,7 +188,8 @@ async function offTrace(): Promise<Result> {
   if (!existsSync(file)) return fail(`no digest of the engine before bloom at ${file.pathname}`);
   const want = JSON.parse(readFileSync(file, 'utf8')) as ReturnType<typeof traceDigest>;
   if (want.calls === 0 || want.draws === 0) return fail('the committed digest is empty');
-  const got = traceDigest(await traceRuns(SRC));
+  // Since then the frame gives up its depth and samples once they are resolved: hints that change no pixel.
+  const got = traceDigest((await traceRuns(SRC)).filter((l) => !l.startsWith('invalidateFramebuffer(')));
   if (got.sha256 !== want.sha256 || got.calls !== want.calls) {
     const chunk = got.chunks.findIndex((c, i) => c !== want.chunks[i]);
     return fail(`${got.calls} calls (${got.draws} draws) against ${want.calls} (${want.draws}); first differing chunk ${chunk} (calls ${chunk * want.chunkCalls} …)`);
@@ -332,14 +333,21 @@ function checkKind(log: readonly string[]): 'main' | 'resolve' | 'chain' | 'othe
   const prev = log[log.length - 2] ?? '';
   if (prev.startsWith('framebufferRenderbuffer(')) return 'main';
   if (prev.startsWith('drawBuffers(')) return 'chain';
-  if (prev.startsWith('framebufferTexture2D(')) return 'resolve';
+  if (prev.startsWith('framebufferTexture2D(')) return lastSceneColor(log)?.samples === 0 ? 'main' : 'resolve';
   return 'other';
 }
+/** True when that framebuffer has just got the scene's texture as its colour: the resolve target, or the main target without samples. */
+const takesTexture = (log: readonly string[]): boolean => (log[log.length - 2] ?? '').startsWith('framebufferTexture2D(');
 /** The colour storage of the main target allocated last: its format constant and samples. */
 function lastSceneColor(log: readonly string[]): { format: string; samples: number } | null {
   for (let i = log.length - 1; i >= 0; i--) {
     if (!log[i]!.startsWith('renderbufferStorageMultisample(')) continue;
     const a = argsOf(log[i]!);
+    // Without samples the scene is drawn into the texture made right after the depth.
+    if (Number(a[1]) === 0) {
+      const made = log.slice(i).find((l) => l.startsWith('texImage2D(') || l.startsWith('texStorage2D('));
+      if (made) return { format: argsOf(made)[2]!, samples: 0 };
+    }
     if (a[2] === RGBA16F || a[2] === RGBA8) return { format: a[2], samples: Number(a[1]) };
   }
   return null;
@@ -394,7 +402,7 @@ async function targetFailures(): Promise<Result> {
   const variants: V[] = [
     { name: 'main target incomplete with samples', hooks: () => ({ status: (log) => !(checkKind(log) === 'main' && lastSceneColor(log)?.format === RGBA16F && lastSceneColor(log)!.samples > 0) }), format: 'rgba16f', active: true, samples: 0, live: refOn },
     { name: 'main target incomplete in half floats', hooks: () => ({ status: (log) => !(checkKind(log) === 'main' && lastSceneColor(log)?.format === RGBA16F) }), format: 'rgba8', active: false, live: refPlain },
-    { name: 'resolve target incomplete in half floats', hooks: () => ({ status: (log) => !(checkKind(log) === 'resolve' && lastSceneColor(log)?.format === RGBA16F) }), format: 'rgba8', active: false, live: refPlain },
+    { name: 'resolve target incomplete in half floats', hooks: () => ({ status: (log) => !(takesTexture(log) && lastSceneColor(log)?.format === RGBA16F) }), format: 'rgba8', active: false, live: refPlain },
     {
       name: 'second chain target incomplete',
       hooks: () => {

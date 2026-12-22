@@ -310,6 +310,11 @@ export interface RendererOptions {
    */
   bloom?: boolean | BloomOptions;
   /**
+   * With `bloom`: the main target and the glow take 32 bits a pixel (`'rg11b10f'`) instead of 64. For phones: a
+   * tenth of the frame time on a Mali-G52 with two samples; smooth bright gradients show faint steps. Default false.
+   */
+  packedColor?: boolean;
+  /**
    * What happens when a layer leaves a held texture unit (`TEXTURE_UNITS` of base: the shadow map, the cloud shadow
    * texture, the atmosphere's tables, the light horizon) with another texture after its `prepare` or `draw`. Default
    * `'restore'`: the renderer binds the held texture again, so the layers after it still find it, and writes one
@@ -826,7 +831,7 @@ export class Renderer {
     if (options.samples !== undefined) device.setMainSamples(options.samples);
     if (options.readableDepth) device.setReadableDepth(true);
     if (options.bloom) {
-      device.setSceneFormat('rgba16f');
+      device.setSceneFormat(options.packedColor ? 'rg11b10f' : 'rgba16f');
       this.bloom = new BloomPass(device, options.bloom === true ? {} : options.bloom);
       // Without half floats now, the renderer stays without them: the `emission` include is fixed below, so a context
       // restored with them must not start glowing either.
@@ -1968,7 +1973,10 @@ export class Renderer {
     if (!plan && hasDynamic !== this.hadDynamic) shadowStale = true;
     this.hadDynamic = hasDynamic;
     // Without a map (`kind` `'off'`, `'blob'`): one fit whose pass draws no caster clears the map, then nothing.
+    // The layers still select for the view, whenever it moved or one of their lists changed.
+    let selectAgain = named;
     if (this.noShadowMap) {
+      for (const layer of this.layers) if (layer.cullStale?.()) selectAgain = true;
       shadowStale = !this.noShadowMapCleared;
       this.noShadowMapCleared = true;
     }
@@ -2103,8 +2111,9 @@ export class Renderer {
       if (again) this.staticVisible = staticVisible;
       this.instancesVisible = this.staticVisible + dynamicVisible;
       shadowUpdates = parts ? parts.length / 4 + (hasDynamic ? 1 : 0) : 1;
-    } else if (kept && !plan && this.lightVolume && (named || view.key() !== this.viewVolumeKey)) {
-      // A kept map with nothing to draw while the view moved or the layers changed: they select for the view again.
+    } else if ((kept || this.noShadowMap) && !plan && this.lightVolume && (selectAgain || view.key() !== this.viewVolumeKey)) {
+      // A kept map with nothing to draw, or no map, while the view moved or the layers changed: they select for the
+      // view again.
       const viewVolume = (this.viewVolume = view.cullVolume());
       this.viewVolumeKey = view.key();
       let staticVisible = 0;

@@ -90,7 +90,7 @@ export {
   cloudWeatherKind,
 } from './cloud-volume.ts';
 export type { CloudVolumeQuality, CloudVolumeShape, CloudWeatherRules } from './cloud-volume.ts';
-export { DEFAULT_SKY, SKY_FALLBACK, SKY_GLSL, computeSky, skySlot } from './sky.ts';
+export { DEFAULT_SKY, SKY_FALLBACK, SKY_GLSL, SKY_TILE_SEED, computeSky, skyCloudsFromTile, skySlot } from './sky.ts';
 export type { SkyParams, SkyValues } from './sky.ts';
 export {
   ATMOSPHERE_FALLBACK,

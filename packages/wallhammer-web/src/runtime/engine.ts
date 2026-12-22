@@ -114,6 +114,12 @@ export interface EngineOptions<V extends EngineView> extends HeadlessEngineOptio
    */
   sky?: boolean | Partial<SkyParams>;
   /**
+   * The sky's clouds read their noise from a texture of 256 KB instead of computing it in every pixel (default off):
+   * for phones, whose graphics cards are slow at integer hashes. The clouds have other shapes than the ground's cloud
+   * shadows then, so leave it off where both are seen together.
+   */
+  skyTile?: boolean;
+  /**
    * Adds air as a shell around a sphere (perspective views only; default off): the atmosphere slot in the Frame block
    * and the atmosphere layer, drawn first. `true` for the default air, or its params (for a sphere of another size
    * spread `atmosphereFor(radiusM, heightM)` into them). The sphere is the renderer's `radialUp` sphere; without it
@@ -337,8 +343,9 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
   readonly cloudVolume: CloudVolumeLayer | null;
   /** The stage of every layer `add` placed (an index of `STAGE_INDEX`, or the precipitation's). */
   private readonly stageOf = new WeakMap<Layer, number>();
-  /** The cap of the canvas's pixel ratio (`EngineOptions.maxPixelRatio`), undefined for none. */
-  readonly maxPixelRatio: number | undefined;
+  private _maxPixelRatio: number | undefined;
+  /** Watches the canvas size again with the current cap (`setMaxPixelRatio`). */
+  private rewatchSize: () => void = () => {};
   /** The palette the background names a row of (`setBackground`). */
   private readonly palette: Pick<Palette<string>, 'keys' | 'color'>;
 
@@ -361,7 +368,7 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
     const plainCanvas = readableDepth || (o.renderer?.bloom !== undefined && o.renderer.bloom !== false);
     this.device = new Device(createContext(o.canvas, o.renderer?.depth ?? 'standard', o.renderer?.samples, plainCanvas));
     this.device.shareShaderStages = o.shareShaderStages ?? false;
-    this.maxPixelRatio = o.maxPixelRatio;
+    this._maxPixelRatio = o.maxPixelRatio;
     // From here on things are made that outlive a constructor that throws (listeners on the canvas, observers, objects
     // on the graphics card): a failure takes them away again before it is passed on.
     try {
@@ -387,7 +394,7 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
       if (o.grade) this.device.grade = o.grade;
       if (o.bounds) this.renderer.bounds = o.bounds;
       this.link = new EnvironmentLink(this.renderer, this.env, { background, block: this.block });
-      this.sky = sky ? new SkyLayer(this.renderer, sky, { clouds: !o.cloudVolume }) : null;
+      this.sky = sky ? new SkyLayer(this.renderer, sky, { clouds: !o.cloudVolume, tile: o.skyTile }) : null;
       if (this.sky) this.place(this.sky, STAGE_INDEX.sky);
       this.atmosphere = air ? new AtmosphereLayer(this.renderer, air) : null;
       if (this.atmosphere) this.place(this.atmosphere, STAGE_INDEX.sky);
@@ -462,7 +469,13 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
           engine._view.dpr = d;
         },
       };
-      this.undo.push(observeCanvasSize(o.canvas, sizeTarget, () => (o.renderOnResize ? this.loop.renderNow() : this.loop.invalidate()), o.maxPixelRatio));
+      const watchSize = (): Disposer => observeCanvasSize(o.canvas, sizeTarget, () => (o.renderOnResize ? this.loop.renderNow() : this.loop.invalidate()), this._maxPixelRatio);
+      let unwatchSize = watchSize();
+      this.rewatchSize = () => {
+        unwatchSize();
+        unwatchSize = watchSize();
+      };
+      this.undo.push(() => unwatchSize());
       if (o.orbitControls) {
         const orbitOptions = o.orbitControls === true ? {} : o.orbitControls;
         const onChange = orbitOptions.onChange;
@@ -494,6 +507,24 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
       this.device.dispose();
       throw e;
     }
+  }
+
+  /** The cap of the canvas's pixel ratio (`EngineOptions.maxPixelRatio`, `setMaxPixelRatio`), undefined for none. */
+  get maxPixelRatio(): number | undefined {
+    return this._maxPixelRatio;
+  }
+
+  /**
+   * Changes the cap of the canvas's pixel ratio while running (undefined: no cap) and draws at the new size from the
+   * next frame on. For a quality setting, or fed by a `PixelBudget`. Returns whether the cap changed.
+   */
+  setMaxPixelRatio(ratio: number | undefined): boolean {
+    if (ratio !== undefined && !(ratio > 0)) throw new Error('setMaxPixelRatio: the ratio must be a positive number');
+    if (ratio === this._maxPixelRatio) return false;
+    this._maxPixelRatio = ratio;
+    this.rewatchSize();
+    this.loop.invalidate();
+    return true;
   }
 
   /** The view the renderer draws through. */

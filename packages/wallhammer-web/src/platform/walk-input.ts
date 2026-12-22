@@ -3,7 +3,8 @@
 // distance. Only events, the gamepad and the view, no on-screen elements. What the movement does is the caller's
 // business: it reads the state once per frame and turns it into world movement with the view's heading.
 //
-// Touch is not built yet: a touch drag turns the view like a mouse drag, but there is no on-screen stick to walk with.
+// On a touch screen one finger turns the view as a mouse drag does; the pads to walk with are `TouchDeck`'s, added to
+// the state by the caller.
 
 import { trackHeldKeys } from './keys.ts';
 import type { Canvas } from './canvas.ts';
@@ -149,12 +150,16 @@ export function bindWalkInput(canvas: Canvas, view: WalkView, options: WalkInput
     { signal },
   );
 
-  let dragging = false;
+  /** The pointer that turns the view, null for none: a second finger on the picture does not take over. */
+  let dragging: number | null = null;
   let lastX = 0;
   let lastY = 0;
   const stopDrag = (): void => {
-    dragging = false;
+    dragging = null;
     canvas.classList.remove(draggingClass);
+  };
+  const letGo = (e: PointerEvent): void => {
+    if (e.pointerId === dragging) stopDrag();
   };
   canvas.addEventListener(
     'pointerdown',
@@ -168,7 +173,8 @@ export function bindWalkInput(canvas: Canvas, view: WalkView, options: WalkInput
         }
         return;
       }
-      dragging = true;
+      if (dragging !== null) return;
+      dragging = e.pointerId;
       lastX = e.clientX;
       lastY = e.clientY;
       canvas.setPointerCapture(e.pointerId);
@@ -186,7 +192,7 @@ export function bindWalkInput(canvas: Canvas, view: WalkView, options: WalkInput
         changed();
         return;
       }
-      if (!dragging) return;
+      if (e.pointerId !== dragging) return;
       view.turnPixels((e.clientX - lastX) * view.dpr, (e.clientY - lastY) * view.dpr);
       lastX = e.clientX;
       lastY = e.clientY;
@@ -194,8 +200,8 @@ export function bindWalkInput(canvas: Canvas, view: WalkView, options: WalkInput
     },
     { signal },
   );
-  canvas.addEventListener('pointerup', stopDrag, { signal });
-  canvas.addEventListener('pointercancel', stopDrag, { signal });
+  canvas.addEventListener('pointerup', letGo, { signal });
+  canvas.addEventListener('pointercancel', letGo, { signal });
   canvas.addEventListener(
     'wheel',
     (e) => {

@@ -15,9 +15,12 @@ import type { Vec3 } from '../base/math.ts';
 import { newCornerRays, newOrthoFrame } from '../base/view.ts';
 import type { View } from '../base/view.ts';
 import type { EnvSlot } from '../base/env-slot.ts';
-import type { Program } from '../gpu/index.ts';
+import type { Program, Texture } from '../gpu/index.ts';
 import type { DrawContext, Layer, Renderer } from '../render/index.ts';
+import { SKY_TILE_SEED, skyCloudsFromTile } from '../env/index.ts';
 import type { SkyParams, SkyValues } from '../env/index.ts';
+import { NOISE_TILE_GLSL } from '../gen-tex/index.ts';
+import { deviceNoiseTile } from '../render/index.ts';
 
 export const SKY_VS = /* glsl */ `#version 300 es
 void main() {
@@ -59,17 +62,20 @@ export class SkyLayer implements Layer {
   private readonly rays = newCornerRays();
   private readonly eye: Vec3 = [0, 0, 0];
   private readonly clouds: boolean;
+  private readonly tile: Texture | null;
   private disposed = false;
   private readonly stopEye: Disposer;
 
   /**
    * The slot must be part of the renderer's Frame block (and its `EnvironmentLink`), so `<sky>` is the real one.
    * `clouds: false` leaves out the flat cloud deck of `skyView` (for volumetric clouds drawn by another layer).
+   * `tile: true` reads the clouds' noise from a texture of 256 KB instead of computing it in every pixel.
    */
-  constructor(renderer: Renderer, slot: EnvSlot<SkyParams, SkyValues>, o: { clouds?: boolean } = {}) {
+  constructor(renderer: Renderer, slot: EnvSlot<SkyParams, SkyValues>, o: { clouds?: boolean; tile?: boolean } = {}) {
     this.slot = slot;
     this.renderer = renderer;
     this.clouds = o.clouds ?? true;
+    this.tile = this.clouds && o.tile ? deviceNoiseTile(renderer.device, SKY_TILE_SEED) : null;
     this.program = renderer.device.program('sky', SKY_VS, this.source('main'));
     // Before the environment is packed, so the eye of this frame's view goes into this frame's block.
     this.stopEye = renderer.onBeforeFrame(this.handEye, { early: true });
@@ -91,8 +97,8 @@ export class SkyLayer implements Layer {
 
   /**
    * Stops drawing for good and takes the layer's hook out of the renderer's frame (the slot's eye is no longer
-   * handed over). The layer holds no texture, target or mesh of its own; its programs stay with the device, which
-   * keeps every program it made. Calling it again does nothing.
+   * handed over). The layer holds no texture, target or mesh of its own; its programs and the noise tile stay with
+   * the device. Calling it again does nothing.
    */
   dispose(): void {
     if (this.disposed) return;
@@ -103,6 +109,7 @@ export class SkyLayer implements Layer {
   /** The fragment shader, without the cloud deck when `clouds` is off. */
   private source(kind: 'main' | 'other'): string {
     const src = this.renderer.resolve(SKY_FS, kind);
+    if (this.tile) return skyCloudsFromTile(src, NOISE_TILE_GLSL);
     if (this.clouds) return src;
     const call = 'vec4 cl = skyClouds(dir);';
     if (!src.includes(call)) throw new Error('SkyLayer: the sky shader has no cloud deck to leave out');
@@ -151,6 +158,10 @@ export class SkyLayer implements Layer {
     program.vec3('u_rayRight', rx, ry, rz);
     program.vec3('u_rayUp', ux, uy, uz);
     program.vec2('u_screen', view.width, view.height);
+    if (this.tile) {
+      ctx.device.texture(1, this.tile);
+      program.int('u_skyTile', 1);
+    }
     ctx.device.drawFullscreen();
     ctx.count(1);
   }

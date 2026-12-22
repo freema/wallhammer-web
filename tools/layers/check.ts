@@ -18,7 +18,7 @@
 //   [content-imports-content] a content module imports another content module (they are one layer)
 //   [content-imports-engine]  a content module imports an engine module other than the generator layers
 //                             (base, core, gen-core, gen-mesh, gen-tex) or the engine's root entry
-//   [subfolder-order]  inside a module with a subfolder order (SUBFOLDER_ORDER: gen-arch structure <- interior <- damage),
+//   [subfolder-order]  inside a module with a subfolder order (SUBFOLDER_ORDER: gen-arch structure <- interior <- damage <- towers),
 //                      a file imports a later subfolder or a file of the module root (the root ranks after all
 //                      subfolders; a self-import through `wallhammer-web/<module>` counts as the root), or a file sits
 //                      in a subfolder the order does not list; type imports and re-exports count
@@ -94,7 +94,7 @@ export const CONTENT_MAY_IMPORT: ReadonlySet<string> = new Set(['base', 'core', 
  * Modules whose subfolders depend one way: a file imports only its own subfolder and the ones listed before it. Files
  * directly in the module folder (index.ts, build.ts) rank after all subfolders and may import every one of them.
  */
-export const SUBFOLDER_ORDER: Readonly<Record<string, readonly string[]>> = { 'gen-arch': ['structure', 'interior', 'damage'] };
+export const SUBFOLDER_ORDER: Readonly<Record<string, readonly string[]>> = { 'gen-arch': ['structure', 'interior', 'damage', 'towers'] };
 /**
  * Engine modules that run only in Node (a dev server, a command-line tool), never in a page: the only ones that may
  * import Node's built-ins. Nothing else in the engine imports them; an example imports them only in its vite.config.ts.

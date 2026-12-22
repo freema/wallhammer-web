@@ -16,6 +16,14 @@ export type { KeyedShareOptions, KeyedShareStats, ShareCodec, SharedKeyStats } f
 export { forgetSharedValue, hasSharedValue, provideShared, sharedValue, threadShareTotals } from './share-thread.ts';
 export { trackHeldKeys } from './keys.ts';
 export type { HeldKeys } from './keys.ts';
+export { bindPresses } from './press-input.ts';
+export type { PressOptions, PressZone, Presses } from './press-input.ts';
+export { liveText } from './live-text.ts';
+export { TouchDeck } from './touch-deck.ts';
+export type { DeckLayout, DeckPad, DeckPadOptions, TouchDeckOptions } from './touch-deck.ts';
+export { Haptics, keepAwake } from './handheld.ts';
+export { SoundDesk } from './sound.ts';
+export type { Drone, DroneOptions, NoiseOptions, SoundBus, StepClock, ToneOptions } from './sound.ts';
 export { bindKeys } from './bind-keys.ts';
 export type { BindKeysOptions } from './bind-keys.ts';
 export { pageParams } from './page-params.ts';

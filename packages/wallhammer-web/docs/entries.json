@@ -99,7 +99,8 @@
       "loads": [
         "base",
         "core",
-        "gen-core"
+        "gen-core",
+        "gen-mesh"
       ],
       "purpose": "Content: structures from recipes (walls, roofs, openings, interiors, damage) and their material."
     },

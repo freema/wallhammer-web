@@ -13,7 +13,7 @@
 // (`Device.resolveScene`) and its own targets, and the composite adds its part; see docs/rendering.md.
 
 import type { View } from '../base/view.ts';
-import type { ColorTarget, Device, GpuTimer, PresentPass, Program, Texture } from '../gpu/index.ts';
+import type { ColorTarget, Device, GpuTimer, PresentPass, Program, SceneFormat, Texture } from '../gpu/index.ts';
 import { FULLSCREEN_VS } from '../gpu/index.ts';
 import type { UniformValue } from '../base/material.ts';
 import { BLOOM_DOWN_FS, BLOOM_PREFILTER_FS, BLOOM_UP_FS, bloomCompositeFs } from './bloom-glsl.ts';
@@ -30,7 +30,7 @@ export interface BloomStats {
   /** True when the last frame added a glow (a half-float main target, `strength` above 0, the colour mode). */
   active: boolean;
   /** Colour format of the main target. */
-  format: 'rgba8' | 'rgba16f';
+  format: SceneFormat;
   /** The settings in effect. */
   settings: BloomSettings;
   /** Levels of the chain allocated now and the size of the first, `"w×h"` (0 and empty while none is). */
@@ -48,6 +48,8 @@ type U = Record<string, UniformValue>;
 interface Chain {
   width: number;
   height: number;
+  /** Format of the targets, the main target's when the chain was made. */
+  format: SceneFormat;
   sizes: LevelSize[];
   down: ColorTarget[];
   up: ColorTarget[];
@@ -66,7 +68,7 @@ function whole(targets: readonly ColorTarget[]): boolean {
 
 export class BloomPass implements PresentPass {
   private settings: BloomSettings;
-  /** True when the main target holds half floats: bloom can work (fixed when the renderer was made, see `active`). */
+  /** True when the main target holds floats: bloom can work (fixed when the renderer was made, see `active`). */
   readonly halfFloat: boolean;
   private readonly prefilter: Program;
   private readonly down: Program;
@@ -94,7 +96,7 @@ export class BloomPass implements PresentPass {
   constructor(device: Device, options: BloomOptions = {}) {
     this.device = device;
     this.settings = resolveBloom(options);
-    this.halfFloat = device.sceneFormat === 'rgba16f';
+    this.halfFloat = device.sceneFormat !== 'rgba8';
     this.prefilter = device.program('bloom prefilter', FULLSCREEN_VS, BLOOM_PREFILTER_FS);
     this.down = device.program('bloom down', FULLSCREEN_VS, BLOOM_DOWN_FS);
     this.up = device.program('bloom up', FULLSCREEN_VS, BLOOM_UP_FS);
@@ -131,12 +133,12 @@ export class BloomPass implements PresentPass {
     this.lastActive = false;
     const c = this.chain;
     // A chain that no longer fits (another size, an `RGBA8` main target) is not kept for later.
-    if (c && (c.width !== view.width || c.height !== view.height || device.sceneFormat !== 'rgba16f')) this.dropChain();
-    if (this.disposed || s.strength <= 0 || !this.halfFloat || device.sceneFormat !== 'rgba16f') {
+    if (c && (c.width !== view.width || c.height !== view.height || c.format !== device.sceneFormat)) this.dropChain();
+    if (this.disposed || s.strength <= 0 || !this.halfFloat || device.sceneFormat === 'rgba8') {
       device.present();
       return;
     }
-    const scene = device.resolveScene();
+    const scene = device.resolveScene(true);
     if (!scene) {
       device.present();
       return;
@@ -213,7 +215,7 @@ export class BloomPass implements PresentPass {
       settings: { ...this.settings },
       levels: c ? c.sizes.length : 0,
       first: c ? `${c.sizes[0]!.width}×${c.sizes[0]!.height}` : '',
-      bytes: c ? bloomBytes(c.sizes) : 0,
+      bytes: c ? bloomBytes(c.sizes, c.format === 'rg11b10f' ? 4 : 8) : 0,
       gpuMs: this.measure ? (this.timer?.ms ?? null) : null,
     };
   }
@@ -241,6 +243,7 @@ export class BloomPass implements PresentPass {
     const s = this.settings;
     const sizes = bloomLevels(width, height, s);
     const device = this.device;
+    const format = device.sceneFormat;
     const down: ColorTarget[] = [];
     const up: ColorTarget[] = [];
     const drop = (): null => {
@@ -248,12 +251,12 @@ export class BloomPass implements PresentPass {
       return null;
     };
     for (const l of sizes) {
-      const t = device.colorTarget(l.width, l.height, 1, 'rgba16f', NOT_RESTORED);
+      const t = device.colorTarget(l.width, l.height, 1, format, NOT_RESTORED);
       if (!t) return drop();
       down.push(t);
     }
     for (let i = 0; i < sizes.length - 1; i++) {
-      const t = device.colorTarget(sizes[i]!.width, sizes[i]!.height, 1, 'rgba16f', NOT_RESTORED);
+      const t = device.colorTarget(sizes[i]!.width, sizes[i]!.height, 1, format, NOT_RESTORED);
       if (!t) return drop();
       up.push(t);
     }
@@ -267,7 +270,7 @@ export class BloomPass implements PresentPass {
       const low = sizes[i + 1]!;
       return { u_src: { int: 0 }, u_add: { int: 1 }, u_srcTexel: { vec2: [1 / low.width, 1 / low.height] }, u_dstSize: { vec2: [sizes[i]!.width, sizes[i]!.height] } };
     });
-    this.chain = { width, height, sizes, down, up, downU, upU };
+    this.chain = { width, height, format, sizes, down, up, downU, upU };
     return this.chain;
   }
 

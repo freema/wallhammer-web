@@ -716,6 +716,102 @@ o_color = vec4(c + emission(vec3(2.0, 0.4, 0.9) * on), 1.0);
 - GPU timings (`measure`) depend on the device and the browser: compare them with whole frames measured by `tools/bench` on the target machine.
 - The page's own UI (the DOM over the canvas) does not glow.
 
+## Sound, presses and tweens
+
+**Goal.** What a game page needs beside the picture: sounds without files, buttons that work with keys and several fingers, values that ease.
+
+1. **Sound.** Make one `SoundDesk` per page. `tone` and `noise` are single sounds; `drone` is a held one whose pitch, level and brightness you set every frame; `steps` calls you a little ahead of every step of a rhythm, with the exact time to hand on as `at`.
+2. **Presses.** `bindPresses` turns keys and elements into named actions. An action held by a key and a finger at once is released with the last of them.
+3. **Tweens.** Advance a `Tweens` with the frame's seconds and keep frames coming while it is `busy`.
+
+<!-- check: wrap -->
+```ts
+import { Tweens } from 'wallhammer-web/core';
+import { SoundDesk, bindPresses } from 'wallhammer-web/platform';
+import type { Engine } from 'wallhammer-web/runtime';
+declare const engine: Engine;
+declare const button: HTMLElement;
+declare function openGate(share: number): void;
+
+const sound = new SoundDesk({ volume: 0.8 });
+const motor = sound.drone({ partials: [1, 0.6, 0.35, 0.2], noise: 0.15, drive: 0.4 });
+const tweens = new Tweens();
+const presses = bindPresses({
+  keys: { Space: 'open' },
+  zones: [{ element: button, action: 'open' }],
+  onPress: () => {
+    sound.tone({ freq: 440, slideTo: 880, seconds: 0.15 });
+    tweens.add({ seconds: 0.6, ease: 'outBack', update: openGate });
+    engine.invalidate();
+  },
+});
+const beat = sound.steps(0.125, (step, at) => {
+  if (step % 4 === 0) sound.tone({ freq: 90, slideTo: 40, seconds: 0.18, level: 0.4, at, bus: 'music' });
+});
+beat.start();
+engine.onExtract(() => {
+  tweens.advance(engine.frameSeconds);
+  motor.set(80, presses.has('open') ? 0.2 : 0, 900);
+});
+engine.animateWhile(() => tweens.busy || presses.has('open'));
+```
+
+**Pitfalls.**
+
+- Browsers keep a page silent until its first press. Calls made before it are dropped, not queued; a drone and a step clock begin with it.
+- The desk holds every sound while the page is hidden. For a pause menu set `sound.paused`.
+- Give an element of `zones` the style `touch-action: none`, or the browser may take the finger for scrolling.
+- `dispose` the desk and the presses with the page's engine.
+
+## A picture in the hand
+
+**Goal.** An application for thumbs: big pads that no hand covers the picture with, a tick under the finger, a screen that stays lit, and a frame rate that holds.
+
+1. **Pads.** `TouchDeck` lays out one pad per action. On an upright screen they are a panel at the bottom and the `picture` element ends above it; on a sideways one they lie in the lower corners. A key can press the same action, and `zones` adds elements such as the picture itself.
+2. **Cues.** `pad(action).cue = true` lights a pad up when it is time to press; `disabled` greys it out and turns presses away.
+3. **Touch.** Give the deck a `Haptics` for a tick with every press. Call `keepAwake()` while something runs and the function it returns when it is over.
+4. **Text over the picture.** Write what changes every frame through `liveText`.
+5. **Frame rate.** Take the settings of [For a phone](rendering.md#for-a-phone).
+
+**Example.** `movement` (`src/hands.ts`, `src/sounds.ts`) and `neon-city` (`src/craft-input.ts`, `src/sounds.ts`); `#touch=1` shows their pads on a desktop screen.
+
+<!-- check: wrap -->
+```ts
+import { PixelBudget } from 'wallhammer-web/core';
+import { Haptics, TouchDeck, keepAwake, liveText } from 'wallhammer-web/platform';
+import type { Engine } from 'wallhammer-web/runtime';
+declare const engine: Engine;
+declare const stage: HTMLElement, canvas: HTMLCanvasElement, height: HTMLElement;
+declare const lift: { up: boolean; heightM: number; moving: boolean };
+
+const deck = new TouchDeck<'up' | 'stop'>({
+  stage, picture: canvas, haptics: new Haptics(),
+  pads: [{ action: 'stop', label: 'Stop' }, { action: 'up', label: 'Up', span: 1.6, key: 'Space' }],
+  keys: { Space: 'up' },
+  onPress: (action) => { lift.up = action === 'up'; },
+  onRelease: (action) => { if (action === 'up') lift.up = false; },
+});
+const showHeight = liveText(height);
+const budget = new PixelBudget({ steps: [2, 1.6, 1.3, 1, 0.8], start: 1 });
+const letSleep = keepAwake();
+engine.onExtract(() => {
+  deck.pad('stop').disabled = !lift.moving;
+  showHeight(`${lift.heightM.toFixed(1)} m`);
+  // Only the moving scene tells how many pixels there is time for.
+  if (budget.frame(engine.frameSeconds, lift.moving)) engine.setMaxPixelRatio(budget.ratio);
+});
+addEventListener('pagehide', () => { letSleep(); deck.dispose(); });
+```
+
+The look is set with CSS variables on the stage or above it: `--wh-deck-panel`, `--wh-deck-line`, `--wh-pad-fill`, `--wh-pad-line`, `--wh-pad-ink`, `--wh-pad-held`, `--wh-pad-cue`, `--wh-pad-cue-ink`, `--wh-pad-font`, `--wh-pad-radius`, `--wh-pad-gap`, `--wh-pad-height`, `--wh-pad-height-corner` and `--wh-pad-width`. The deck sets `--wh-deck` on the stage to the panel's height (`0px` in the corners), for whatever stands on it.
+
+**Pitfalls.**
+
+- `deck.visible = false` also stops its presses and lets go of what is held.
+- A camera that frames for an upright screen should ask `deck.layout`, not the canvas's proportions: above a panel the canvas of a short phone is wider than high.
+- Safari on iOS has no vibration for pages, and elsewhere a page vibrates only after the first press. Show with the picture too what the hand is told.
+- A container query cannot style the container itself: set the variables on its children.
+
 ## Performance and budgets
 
 **Goal.** Know where the frame time goes and keep memory and work within limits you set.
@@ -725,6 +821,7 @@ o_color = vec4(c + emission(vec3(2.0, 0.4, 0.9) * on), 1.0);
 | Where | Knob | Kind | What it bounds |
 | --- | --- | --- | --- |
 | `createEngine` | `maxPixelRatio` | Hard limit | Pixels drawn on a high-density screen. |
+| `PixelBudget` | `steps`, `start` | Time budget | Pixels, by the measured frame time. |
 | `StreamingConfig` | `memoryBudgetBytes` | Budget | Bytes of streamed cells kept, CPU and GPU. |
 | `StreamingConfig` | `maxInFlight` | Hard limit | Cell jobs at once (default 8). |
 | `StreamingConfig` | `screenError.maxCells` | Target | Cells the plan wants on the GPU (default no limit). |

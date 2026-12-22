@@ -24,3 +24,4 @@ export {
   worleyTile,
 } from './noise-volume.ts';
 export type { NoiseVolumeRecipe } from './noise-volume.ts';
+export { NOISE_TILE_CELLS, NOISE_TILE_GLSL, noiseTileTexture } from './noise-tile.ts';

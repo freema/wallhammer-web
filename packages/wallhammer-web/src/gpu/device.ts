@@ -84,8 +84,12 @@ interface DepthTargetImpl extends DepthTarget {
   repeat: boolean;
 }
 
-/** What a colour target stores per texel. `'rgba16f'` holds values outside 0–1 with about three decimal digits. */
-export type ColorTargetFormat = 'rgba8' | 'rgba16f';
+/**
+ * What a colour target stores per texel. `'rgba16f'` holds values outside 0–1 with about three decimal digits.
+ * `'rg11b10f'` holds colours from 0 up in half the memory (32 bits, no alpha, nothing negative) with about two digits:
+ * steps of 1/128 (blue 1/64) between 0.5 and 1, finer the darker the colour.
+ */
+export type ColorTargetFormat = 'rgba8' | 'rgba16f' | 'rg11b10f';
 
 /**
  * Colour render target: textures of one size and format that a program draws into again and again (`Device.fill`),
@@ -337,7 +341,7 @@ class QueryTimer implements GpuTimer {
 }
 
 /** Colour format of the offscreen main target (`Device.setSceneFormat`). */
-export type SceneFormat = 'rgba8' | 'rgba16f';
+export type SceneFormat = ColorTargetFormat;
 
 /**
  * A copy of the main target to the canvas that adds something of its own (`Device.present`), such as bloom. Its
@@ -536,6 +540,9 @@ export class Device {
    * format in effect. Call it once, before the first frame, and create the context as for `setReadableDepth`
    * (`createContext(canvas, mode, samples, true)`). With `'rgba16f'` the samples are at most what the format allows
    * (`MAX_SAMPLES` of RGBA16F). The target is resolved to a texture of the same format with linear filtering.
+   * `'rg11b10f'` does the same in 32 bits a pixel, without alpha: for phones, whose graphics cards keep the picture
+   * in a small tile memory that half floats with several samples do not fit. It needs `EXT_color_buffer_float`;
+   * without it `'rgba16f'` is tried.
    */
   setSceneFormat(format: SceneFormat): SceneFormat {
     if (format !== this.sceneFormatWanted) {
@@ -547,17 +554,18 @@ export class Device {
 
   /**
    * The colour format of the main target: `'rgba16f'` where `setSceneFormat('rgba16f')` was called and the context
-   * can draw half floats (also after a context loss, in the fresh context), otherwise `'rgba8'`.
+   * can draw half floats (also after a context loss, in the fresh context), `'rg11b10f'` likewise, otherwise `'rgba8'`.
    */
   get sceneFormat(): SceneFormat {
     if (this.scene) return this.scene.format;
-    return this.sceneFormatWanted === 'rgba16f' && this.halfFloatColor() ? 'rgba16f' : 'rgba8';
+    return this.floatFormats()[0] ?? 'rgba8';
   }
 
-  /** True where half-float colour can be drawn into (asking for the extension switches it on). */
-  private halfFloatColor(): boolean {
-    const gl = this.gl;
-    return !gl.isContextLost() && (gl.getExtension('EXT_color_buffer_float') !== null || gl.getExtension('EXT_color_buffer_half_float') !== null);
+  /** The float formats to try for the wanted main target, best first (asking for the extension switches it on). */
+  private floatFormats(): SceneFormat[] {
+    const want = this.sceneFormatWanted;
+    if (want === null || want === 'rgba8' || this.gl.isContextLost()) return [];
+    return (want === 'rg11b10f' ? (['rg11b10f', 'rgba16f'] as const) : (['rgba16f'] as const)).filter((f) => drawable(this.gl, f));
   }
 
   /** True when the main target is the device's offscreen target rather than the canvas. */
@@ -618,9 +626,10 @@ export class Device {
     if (this.scene && this.scene.width === width && this.scene.height === height) return this.scene;
     this.dropScene();
     let s: SceneTarget | string | null = null;
-    if (this.sceneFormatWanted === 'rgba16f' && this.halfFloatColor()) {
-      s = this.makeScene(width, height, 'rgba16f', () => this.halfFloatSamples());
-      if (typeof s === 'string' && s !== NO_OBJECTS) s = this.makeScene(width, height, 'rgba16f', () => 0);
+    for (const f of this.floatFormats()) {
+      s = this.makeScene(width, height, f, () => this.floatSamples(f));
+      if (typeof s === 'string' && s !== NO_OBJECTS) s = this.makeScene(width, height, f, () => 0);
+      if (typeof s !== 'string' || s === NO_OBJECTS) break;
     }
     if (s === null || typeof s === 'string') {
       let samples = 0;
@@ -634,8 +643,8 @@ export class Device {
       throw new Error(`The offscreen main target cannot be made in any format (${s})`);
     }
     // Four bytes of colour (eight in half floats) and four of depth per sample, and the resolved colour.
-    const colorBytes = s.format === 'rgba16f' ? 8 : 4;
-    this.track(s, 'targets', width * height * (Math.max(1, s.samples) * (colorBytes + 4) + colorBytes));
+    const colorBytes = targetTexel(s.format);
+    this.track(s, 'targets', width * height * (s.samples > 0 ? s.samples * (colorBytes + 4) + colorBytes : colorBytes + 4));
     this.presentProgram ??= this.program('present', FULLSCREEN_VS, PRESENT_FS);
     this.scene = s;
     return s;
@@ -660,37 +669,41 @@ export class Device {
     };
     if (!fbo || !resolveFbo || !color || !depth) return undo(NO_OBJECTS);
     const samples = samplesOf();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, color);
-    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format === 'rgba16f' ? gl.RGBA16F : gl.RGBA8, width, height);
+    // Without samples there is nothing to resolve: the scene is drawn straight into the texture (`direct`).
+    const direct = samples <= 0;
+    if (!direct) {
+      gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, storage(gl, format).internalFormat, width, height);
+    }
     gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
     gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT32F, width, height);
     gl.bindRenderbuffer(gl.RENDERBUFFER, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+    if (!direct) gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return undo('The offscreen main target is incomplete');
+    if (!direct && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return undo('The offscreen main target is incomplete');
     // The texture is created on the active unit; the renderer and the layers bind what they need before every draw.
     resolved =
-      format === 'rgba16f'
-        ? tryCreateTexture(gl, { internalFormat: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT, width, height, minFilter: gl.LINEAR, magFilter: gl.LINEAR })
-        : tryCreateTexture(gl, { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, width, height });
+      format === 'rgba8'
+        ? tryCreateTexture(gl, { ...storage(gl, format), width, height })
+        : tryCreateTexture(gl, { ...storage(gl, format), width, height, minFilter: gl.LINEAR, magFilter: gl.LINEAR });
     if (!resolved) return undo('Cannot create the resolve texture');
     gl.bindTexture(gl.TEXTURE_2D, null);
     this.noteBind(0, null);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, resolveFbo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, direct ? fbo : resolveFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, resolved, 0);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return undo('The resolve target is incomplete');
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return undo(direct ? 'The offscreen main target is incomplete' : 'The resolve target is incomplete');
     return { fbo, color, depth, resolveFbo, resolved, width, height, format, samples, depthCopy: null };
   }
 
   /**
-   * Samples of a half-float main target: the asked count, at most the largest the format allows, and one that the
+   * Samples of a main target in floats: the asked count, at most the largest the format allows, and one that the
    * depth format allows too (colour and depth must have the same count); the smallest common count above the asked
    * one where none is below it, 0 where they share none.
    */
-  private halfFloatSamples(): number {
+  private floatSamples(format: SceneFormat): number {
     const gl = this.gl;
-    const colors = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) as Int32Array | null;
+    const colors = gl.getInternalformatParameter(gl.RENDERBUFFER, storage(gl, format).internalFormat, gl.SAMPLES) as Int32Array | null;
     const depths = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, gl.SAMPLES) as Int32Array | null;
     const cap = Math.min(this.sceneSamples, gl.getParameter(gl.MAX_SAMPLES) as number);
     if (cap <= 0 || !colors) return 0;
@@ -782,7 +795,7 @@ export class Device {
     else program = grade ? (this.gradeProgram ??= this.program('present (graded)', FULLSCREEN_VS, PRESENT_GRADE_FS)) : this.presentProgram;
     const gl = this.gl;
     // Samples → one colour per pixel. Same size and same format on both sides, as a multisample resolve requires.
-    if (!this.sceneResolved) this.resolveSamples(s);
+    if (!this.sceneResolved) this.resolveSamples(s, true);
     this.sceneResolved = false;
     // Resolved colour → canvas, as a plain draw: valid whatever format and antialiasing the canvas has.
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -804,25 +817,37 @@ export class Device {
     gl.bindVertexArray(null);
   }
 
-  /** Blits the samples of the main target into its resolved texture. */
-  private resolveSamples(s: SceneTarget): void {
+  /**
+   * Blits the samples of the main target into its resolved texture (without samples the scene is there already).
+   * `last`: nothing is drawn into the target after this, so its depth and then its samples are given up. A tiled GPU
+   * (every phone) keeps them in its tiles and would otherwise write them to memory at the end of the pass.
+   */
+  private resolveSamples(s: SceneTarget, last: boolean): void {
     const gl = this.gl;
+    if (last) {
+      if (this.boundFbo !== s.fbo) gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
+      gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]);
+    }
+    if (s.samples <= 0) return;
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, s.fbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, s.resolveFbo);
     gl.blitFramebuffer(0, 0, s.width, s.height, 0, 0, s.width, s.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    if (last) gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]);
   }
 
   /**
    * The main target as drawn so far, one colour per pixel: resolves its samples into a texture of the drawing
-   * surface's size and format (`sceneFormat`; linear filtering for `'rgba16f'`) and returns it, for a pass after the
+   * surface's size and format (`sceneFormat`; linear filtering for the float formats) and returns it, for a pass after the
    * scene that reads it before `present`. The framebuffer bound before is bound again; `present` then does not resolve
    * a second time unless something is drawn into the main target in between (`target`). Null where the main target is
-   * the canvas or nothing was drawn, and while the context is lost.
+   * the canvas or nothing was drawn, and while the context is lost. Without samples the texture is the main target
+   * itself: do not draw into the one while reading the other. `last`: nothing more is drawn into the main target in
+   * this frame; its depth and samples are given up, which spares a phone's GPU writing them to memory.
    */
-  resolveScene(): Texture | null {
+  resolveScene(last = false): Texture | null {
     const s = this.scene;
     if (!s || !this.offscreen() || this.gl.isContextLost()) return null;
-    this.resolveSamples(s);
+    this.resolveSamples(s, last);
     this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, this.boundFbo);
     this.sceneResolved = true;
     return s.resolved;
@@ -1087,6 +1112,7 @@ export class Device {
   /**
    * A colour target of `count` textures (one per output of the fragment shader that fills it). Returns null where
    * the format cannot be drawn into: `'rgba16f'` needs `EXT_color_buffer_float` or `EXT_color_buffer_half_float`,
+   * `'rg11b10f'` the first of the two,
    * and nothing can be made while the context is lost. The caller then does without the target. A restore makes it
    * again in place, unless `options.restore` is false.
    */
@@ -1104,8 +1130,8 @@ export class Device {
   private makeColorTarget(width: number, height: number, count: number, format: ColorTargetFormat): { textures: Texture[]; fbo: WebGLFramebuffer } | null {
     const gl = this.gl;
     // Asking for the extension is what switches it on, also in a context made again after a loss.
-    if (format === 'rgba16f' && !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
-    const f = format === 'rgba16f' ? { internalFormat: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT } : { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE };
+    if (!drawable(gl, format)) return null;
+    const f = storage(gl, format);
     const textures: Texture[] = [];
     for (let i = 0; i < count; i++) {
       const t = tryCreateTexture(gl, { ...f, width, height, minFilter: gl.LINEAR, magFilter: gl.LINEAR });
@@ -1221,14 +1247,13 @@ export class Device {
     const kind = cube ? gl.TEXTURE_CUBE_MAP : gl.TEXTURE_3D;
     if (cube) {
       if (t.size > (gl.getParameter(gl.MAX_CUBE_MAP_TEXTURE_SIZE) as number)) return null;
-      if (t.format === 'rgba16f' && !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
+      if (!drawable(gl, t.format)) return null;
     } else if (Math.max(t.width, t.height, t.depth) > (gl.getParameter(gl.MAX_3D_TEXTURE_SIZE) as number)) return null;
     const texture = gl.createTexture();
     if (!texture) return null;
     gl.bindTexture(kind, texture);
     if (cube) {
-      const f = t.format === 'rgba16f' ? { internal: gl.RGBA16F, type: gl.HALF_FLOAT } : { internal: gl.RGBA8, type: gl.UNSIGNED_BYTE };
-      gl.texStorage2D(gl.TEXTURE_CUBE_MAP, 1, f.internal, t.size, t.size);
+      gl.texStorage2D(gl.TEXTURE_CUBE_MAP, 1, storage(gl, t.format).internalFormat, t.size, t.size);
       gl.texParameteri(kind, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(kind, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     } else {
@@ -2034,7 +2059,7 @@ export class Device {
    */
   mainSamples(): number {
     const gl = this.gl;
-    if (this.offscreen()) return this.scene ? this.scene.samples : this.sceneFormat === 'rgba16f' ? this.halfFloatSamples() : Math.min(this.sceneSamples, gl.getParameter(gl.MAX_SAMPLES) as number);
+    if (this.offscreen()) return this.scene ? this.scene.samples : this.sceneFormat !== 'rgba8' ? this.floatSamples(this.sceneFormat) : Math.min(this.sceneSamples, gl.getParameter(gl.MAX_SAMPLES) as number);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     const samples = gl.getParameter(gl.SAMPLES) as number;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.boundFbo);
@@ -2057,14 +2082,30 @@ function textureBytes(width: number, height: number, texel: number, mipmaps: boo
   return mipmaps ? Math.round((base * 4) / 3) : base;
 }
 
+/** Bytes of a texel of a colour target. */
+const targetTexel = (f: ColorTargetFormat): number => (f === 'rgba16f' ? 8 : 4);
+
+/** What WebGL calls a colour format. */
+function storage(gl: WebGL2RenderingContext, f: ColorTargetFormat): { internalFormat: number; format: number; type: number } {
+  if (f === 'rgba16f') return { internalFormat: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT };
+  if (f === 'rg11b10f') return { internalFormat: gl.R11F_G11F_B10F, format: gl.RGB, type: gl.HALF_FLOAT };
+  return { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE };
+}
+
+/** True where the context can draw into the format; asking for the extension is what switches it on. */
+function drawable(gl: WebGL2RenderingContext, f: ColorTargetFormat): boolean {
+  if (f === 'rgba8') return true;
+  return gl.getExtension('EXT_color_buffer_float') !== null || (f === 'rgba16f' && gl.getExtension('EXT_color_buffer_half_float') !== null);
+}
+
 /** Bytes of the textures of a colour target. */
 function colorTargetBytes(t: ColorTarget): number {
-  return t.width * t.height * t.textures.length * (t.format === 'rgba16f' ? 8 : 4);
+  return t.width * t.height * t.textures.length * targetTexel(t.format);
 }
 
 /** Bytes of a volume or cube target. */
 function layeredBytes(t: VolumeTarget | CubeTarget): number {
-  if (t.kind === 'cube') return 6 * t.size * t.size * (t.format === 'rgba16f' ? 8 : 4);
+  if (t.kind === 'cube') return 6 * t.size * t.size * targetTexel(t.format);
   return t.width * t.height * t.depth * (t.format === 'r8' ? 1 : 4);
 }
 
@@ -2125,8 +2166,9 @@ function textureFormat(gl: GL, f: TextureFormat): { internalFormat: number; form
   }
 }
 
-function sampling(gl: GL, s: TextureSampling): { minFilter: number; magFilter: number } {
-  if (s.filter === 'mipmap') return { minFilter: gl.LINEAR_MIPMAP_LINEAR, magFilter: gl.LINEAR };
-  if (s.filter === 'linear') return { minFilter: gl.LINEAR, magFilter: gl.LINEAR };
-  return { minFilter: gl.NEAREST, magFilter: gl.NEAREST };
+function sampling(gl: GL, s: TextureSampling): { minFilter: number; magFilter: number; wrap?: number } {
+  const wrap = s.wrap === 'repeat' ? { wrap: gl.REPEAT } : {};
+  if (s.filter === 'mipmap') return { minFilter: gl.LINEAR_MIPMAP_LINEAR, magFilter: gl.LINEAR, ...wrap };
+  if (s.filter === 'linear') return { minFilter: gl.LINEAR, magFilter: gl.LINEAR, ...wrap };
+  return { minFilter: gl.NEAREST, magFilter: gl.NEAREST, ...wrap };
 }

@@ -66,6 +66,7 @@ The 3D forms, sampled at the points of a curved surface, have no seam and no pol
 | `packMesh(mesh, frame, { spans? })` | The mesh with `a_pos` (three floats required) as 16-bit steps. Returns `{ mesh, spans, clamped }`. See [Packed meshes](streaming.md#packed-meshes). |
 | `bisectSurface(heights, options)` | A square height grid as a packed mesh, subdivided by a tolerance. See [A surface within a tolerance](streaming.md#a-surface-within-a-tolerance). |
 | `chunkMeshes(meshes, { cellM?, cellKey?, position?, padM? })` | Triangle meshes of one layout cut into spatial chunks: every triangle goes to the cell of its centroid (square cells of `cellM`, 64 m, or `cellKey(x, y, z)`). The position attribute (`position`, default `a_pos`) must be floats of at least three components. Returns `MeshChunk[]` (`{ key, min, max, data, triangles }`); upload each `data` with `renderer.createMesh` before adding it to a `PieceLayer`. |
+| `weldMesh(mesh)` | The same triangles with every vertex stored once: vertices equal in all their bytes become one, triangles that lose a corner by it go. A mesh written face by face has three vertices to a triangle and the card computes each. Weld first, then `chunkMeshes`. |
 | `PropBox` (type) | A small oriented box prop. |
 
 ## Building meshes in your own vertex format
@@ -270,6 +271,12 @@ Water standing in a hollow is a still surface at one height, a piece of the sphe
 | `new SurfaceRaster(cols, rows, step, base?)`, `lightHorizon(surface, toLight)`, `horizonTexture(horizon, surface)` | The light horizon of a surface, the far term of the renderer's [shadow modes](rendering.md#shadow-modes). The raster holds a height per square cell, from `base(x, z)` and raised by `raisePolygon(rings, top)` and `raiseDisc(x, z, radius, top)`. `lightHorizon` gives per cell the height below which it is hidden from the light (`-Infinity` where nothing hides it). `horizonTexture` packs it as `rg8` with `baseY` and `rangeM`. |
 | `new CodeStamp(region, codes, seed)` | Stamps shapes into a rectangle (`CodeRegion`) of a byte raster of class codes (exactly `cols × rows` bytes): `polygon(rings, code, salt)` (even-odd) and `disc(x, z, radius, code, salt)`. A cell's cover is estimated on 4 × 4 samples and a seeded hash is compared with it, so many small shapes keep about their total area, and a raster stamped rectangle by rectangle equals one stamped at once. |
 
+### Noise from a tile
+
+`vnoise` of `<noise>` works out four integer hashes per call, which a phone's graphics card pays for in every pixel. `noiseTileTexture(seed)` holds those hashes for 256 × 256 lattice points and four seeds (`seed` to `seed + 3`, red to alpha), so one lookup gives four smooth fields: channel c of `noiseTile(tile, p)` is `vnoise(p, seed + c)` to one step of 8 bits, for `p` from 0 to 255 cells. Outside that square the tile repeats.
+
+`deviceNoiseTile(device, seed)` (`render`) makes the texture once per device. Bind it in the layer's `bind`, put `NOISE_TILE_GLSL` in front of the shader and declare the sampler `highp`. The sky (`skyTile`) and the soft particles (`noiseTile`) can use it.
+
 ## Content module `gen-arch`
 
 Import from `wallhammer-web/gen-arch`. It turns structure recipes into one mesh with walls, roofs, façades, entrances, balconies, cornices and chimneys, and describes the material that draws it.
@@ -364,6 +371,21 @@ A wall along a line is an ordinary structure over `lineRing(points, halfWidth)`;
 The vertices of a structure are consecutive in the massing mesh (`spans`). Hide one by writing zeros over its span; show it again with the bytes of the same structure built alone with the same origin.
 
 The generator does not choose a level. Which one is drawn, and the cross-fade between two, is `LevelFade` with `withFade`: [Levels of detail with a fade](rendering.md#levels-of-detail-with-a-fade). The massing material already contains the fade. The plain full material casts its shadow with the built-in depth program, which stays whole during a fade; its `framed` and `damage` variants have shadow programs of their own.
+
+### Tall buildings
+
+`buildTowerMesh(specs)` makes a district of tall buildings: one indexed mesh (`TOWER_LAYOUT`, 40 bytes per vertex) from a footprint, a height, a wall colour and a seed each. The seed chooses what the recipe leaves out: `form` (`slab`, `steps`, `cut`, `notched`, `pair`), `facade` (`punched`, `ribbon`, `glass`, `fins`) and `top` (`flat`, `machinery`, `lantern`, `mast`). Below 32 m a building is a plain block. It returns `{ mesh, tops, spans }`; `tops` holds the highest point of each building.
+
+The mesh has no windows. Every wall knows its size in metres, and `FACADE_GLSL` draws the façade from it in your fragment shader: whole bays and storeys, panes set back behind the wall, rooms behind the glass, lights by room and by floor. Patterns are integrated over the pixel and fade to their mean, so a far skyline is calm. Reflections, light and air stay yours.
+
+```glsl
+// a_wall and a_code come from the vertex; t is the direction along the wall.
+vec3 t = vec3(n.z, 0.0, -n.x);
+vec3 toEye = vec3(dot(eye, t), eye.y, dot(eye, n));
+Facade f = facade(v_wall.xy, v_wall.zw, v_code, v_color, toEye, share);
+```
+
+`share` is the share of rooms with a light on, 0–1. The example `destruction` has such a town on its horizon (`src/skyline.ts`).
 
 ## Content module `gen-ground`
 

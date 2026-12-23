@@ -267,7 +267,7 @@ Only `packages/wallhammer-web` is published. The examples are private workspace 
 Publishing runs on GitHub ([`publish.yml`](.github/workflows/publish.yml)) when a release is published:
 
 1. Set the version in `packages/wallhammer-web/package.json`, and the same one in the root `package.json`, in `ENGINE_VERSION` (`packages/wallhammer-web/src/base/version.ts`) and in the plugin (`plugins/wallhammer/.claude-plugin/plugin.json`; `check:docs` fails while they differ), commit and push to `main`.
-2. Publish a GitHub release with the tag `v<version>`, e.g. `gh release create v0.13.1 --generate-notes`.
+2. Publish a GitHub release with the tag `v<version>`, e.g. `gh release create v0.13.2 --generate-notes`.
 3. The workflow runs all checks but the shader check ([`checks.yml`](.github/workflows/checks.yml), the same ones as in the dev container, section "Checks"; the workflow has no trigger of its own and runs neither on a push nor on a pull request, so run the checks locally first), compares the tag with the package version, packs with `pnpm pack` and publishes the tarball with `npm publish`. A prerelease version (`1.2.3-beta.1`) goes under the `beta` dist-tag.
 
 It signs in through npm trusted publishing (OIDC), so there is no token and no secret. This is set once on npmjs.com, in the settings of the package under "Trusted Publisher": GitHub Actions, owner `freema`, repository `wallhammer-web`, workflow `publish.yml`. npm offers that setting only for a package that exists, so the very first version is published by hand (below).
@@ -283,7 +283,7 @@ docker compose exec dev sh -c 'cd /app/packages/wallhammer-web && pnpm publish -
 ```
 
 - Publish with `pnpm publish`, not `npm publish`: only pnpm applies `publishConfig.exports`. A package from `npm publish` would point to `src/`, which it does not contain.
-- Set the version beforehand in `packages/wallhammer-web/package.json` (now `0.13.1`). A version once published cannot be overwritten on npm.
+- Set the version beforehand in `packages/wallhammer-web/package.json` (now `0.13.2`). A version once published cannot be overwritten on npm.
 - `--no-git-checks`: the container has no git, so pnpm cannot check the branch there. Check on the host beforehand that the working tree is clean and on `main` (`git status`).
 - A new entry `wallhammer-web/<module>` is written twice: in `exports` and in `publishConfig.exports`. `check:pack` finds a missing twin.
 

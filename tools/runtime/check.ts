@@ -22,7 +22,7 @@
 // A filter that selects no case is a failure, not a pass.
 
 import { EASES, PixelBudget, Tweens } from '../../packages/wallhammer-web/src/core/index.ts';
-import { fakeCanvas, installPageStandIns } from '../post/gl-trace.ts';
+import { constant, fakeCanvas, installPageStandIns } from '../post/gl-trace.ts';
 import type { FakeGlState } from '../post/gl-trace.ts';
 import { CloudWeatherMap, createEngine, createHeadlessEngine } from '../../packages/wallhammer-web/src/runtime/index.ts';
 import type { Engine, EngineView } from '../../packages/wallhammer-web/src/runtime/index.ts';
@@ -246,6 +246,27 @@ const CASES: [string, () => Result | Promise<Result>][] = [
       engine.dispose();
       const ok = volumeDisposed === 1 && mineDisposed === 0 && engine.renderer.layers.length === 0 && observers.observing === 0;
       return verdict(ok, `engine.dispose twice: the cloud volume disposed ${volumeDisposed}×, the app's layer ${mineDisposed}×, ${engine.renderer.layers.length} layers left, ${observers.observing} resize observers observing`);
+    },
+  ],
+  [
+    'scene-depth-kept-across-frames',
+    () => {
+      // The cloud volume reads the last frame's depth at the start of the next frame (`sceneDepth` in `prepare`), so no
+      // frame may end by giving the main target's depth up, with bloom or without.
+      const seen: string[] = [];
+      for (const bloom of [false, true]) {
+        const log: string[] = [];
+        const engine = engineWith({ cloudVolume: true, ...(bloom ? { bloom: { strength: 0.5 } } : {}) }, log);
+        engine.renderNow();
+        engine.renderNow();
+        engine.dispose();
+        const given = log.filter((l) => l.startsWith('invalidateFramebuffer('));
+        const depthNames = ['DEPTH_ATTACHMENT', 'DEPTH_STENCIL_ATTACHMENT', 'DEPTH'].map((n) => String(constant(n)));
+        const depth = given.filter((l) => (l.match(/\[([^\]]*)\]/)?.[1] ?? '').split(',').some((v) => depthNames.includes(v)));
+        seen.push(`${bloom ? 'bloom' : 'plain'}: ${given.length} given up, ${depth.length} of them depth${depth.length ? ` (${depth[0]})` : ''}`);
+        if (depth.length) return verdict(false, seen.join('; '));
+      }
+      return verdict(true, seen.join('; '));
     },
   ],
   [

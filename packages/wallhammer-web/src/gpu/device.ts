@@ -819,15 +819,13 @@ export class Device {
 
   /**
    * Blits the samples of the main target into its resolved texture (without samples the scene is there already).
-   * `last`: nothing is drawn into the target after this, so its depth and then its samples are given up. A tiled GPU
-   * (every phone) keeps them in its tiles and would otherwise write them to memory at the end of the pass.
+   * `last`: nothing is drawn into the target after this, so its samples are given up. A tiled GPU (every phone) keeps
+   * them in its tiles and would otherwise write them to memory at the end of the pass. The depth is kept: the next
+   * frame may read it before its clear (`sceneDepth` from a layer's `prepare`, as the cloud volume does to end its
+   * rays on the scene), and given-up depth is undefined there.
    */
   private resolveSamples(s: SceneTarget, last: boolean): void {
     const gl = this.gl;
-    if (last) {
-      if (this.boundFbo !== s.fbo) gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
-      gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]);
-    }
     if (s.samples <= 0) return;
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, s.fbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, s.resolveFbo);

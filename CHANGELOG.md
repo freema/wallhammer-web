@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.13.2
+
+### Fixed
+
+- The main target keeps its depth after `present` and after bloom's last resolve. Since 0.13.0 the device gave it up there (`invalidateFramebuffer`), while the cloud volume reads the previous frame's depth at the start of the next frame (`sceneDepth` in `prepare`) to end its rays on the scene. That depth was undefined: on desktop GPUs every ray ended at the near plane, so the volumetric clouds were missing except in columns that had just entered the view while the camera turned; on other GPUs the clouds could flicker. The multisample colour is still given up.
+
 ## 0.13.1
 
 ### Changed

@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.14.0
+
+### Added
+
+- `StreamingConfig.releaseUploaded` (off by default): `StreamedWorld` gives up a cell's meshes on the CPU once they are on the GPU. They count once in `memoryBudgetBytes` instead of twice, so where cells are mostly meshes the same budget holds about twice as many and the detail is lowered later. A cell that leaves the GPU is then requested from the provider again, and `forEachResident` gives cells with empty `meshes`. `StreamingManager.resident`, `residentAll` and `swapped` take the CPU bytes that were kept. See [Giving up the CPU copy](packages/wallhammer-web/docs/streaming.md#giving-up-the-cpu-copy). The planet example shows it with `#membudget=48&release=1`.
+
 ## 0.13.2
 
 ### Fixed

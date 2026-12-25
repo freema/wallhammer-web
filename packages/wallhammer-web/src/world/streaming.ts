@@ -129,6 +129,15 @@ export interface StreamingConfig {
    * counted apart, up to this many bytes, so a second place can be held ready without a change to the place in view.
    */
   preloadBudgetBytes?: number;
+  /**
+   * The execution part gives up a cell's meshes on the CPU once they are on the GPU (`StreamedWorld` does; it keeps
+   * the instances, which solids are read from). Default off. A cell on the GPU then counts in `memoryBudgetBytes` by
+   * its GPU bytes and what is left on the CPU, so up to twice the cells fit. The
+   * price: a cell that leaves the GPU is forgotten (state NONE, listed in `evictions`) instead of falling back to
+   * MESHED, and is generated or loaded again when it is wanted again. Set it before the first step. `StreamedWorld`
+   * leaves it off on a device that keeps its uploads (`EngineOptions.contextRecovery`), which would free nothing.
+   */
+  releaseUploaded?: boolean;
   /** Selection by screen-space error with a budget of cells. Default off: levels follow `splitLevel`. */
   screenError?: ScreenErrorConfig;
   /**
@@ -189,8 +198,11 @@ interface CellRecord {
   want: Want;
   epoch: number;
   inFlight: boolean;
+  /** CPU bytes held now: only what was kept after the upload with `releaseUploaded`. */
   cpuBytes: number;
   gpuBytes: number;
+  /** CPU bytes the loaded content had when it arrived, for the estimates; also after they were given up. */
+  contentBytes: number;
   /** Last step in which the cell was wanted (resident or meshed). */
   lastWanted: number;
   /** Ticket level of the cell in the last step. */
@@ -218,7 +230,7 @@ export interface StreamingActions {
   cancels: CellRequest[];
   /** Cells that are MESHED and wanted on the GPU, most urgent first. Upload within the budget and call `resident`. */
   uploads: CellId[];
-  /** Release the GPU data of these cells (they fall back to MESHED). */
+  /** Release the GPU data of these cells (they fall back to MESHED; with `releaseUploaded` they are in `evictions` too). */
   releases: CellId[];
   /** Forget these cells completely (GPU and CPU data). */
   evictions: CellId[];
@@ -463,8 +475,7 @@ export class StreamingManager {
         }
         if (r.state === 'RESIDENT') {
           actions.releases.push(r.cell);
-          r.state = 'MESHED';
-          r.gpuBytes = 0;
+          this.leaveGpu(r, actions.evictions);
         }
       }
     }
@@ -607,6 +618,7 @@ export class StreamingManager {
     if (r.refresh && r.state === 'RESIDENT') r.refresh = false;
     else r.state = 'MESHED';
     r.cpuBytes = cpuBytes;
+    r.contentBytes = cpuBytes;
     r.failures = 0;
     if (errorM !== undefined && errorM >= 0) r.errorM = errorM;
     else delete r.errorM;
@@ -649,24 +661,26 @@ export class StreamingManager {
     return n;
   }
 
-  /** The execution part uploaded a MESHED cell. */
-  resident(cell: CellId, gpuBytes: number): void {
+  /** The execution part uploaded a MESHED cell. `keptBytes`: with `releaseUploaded`, the CPU bytes it keeps. */
+  resident(cell: CellId, gpuBytes: number, keptBytes = 0): void {
     const r = this.cells.get(cellKey(cell));
     if (!r || r.state !== 'MESHED') return;
     this.touch();
     r.state = 'RESIDENT';
     r.gpuBytes = gpuBytes;
+    if (this.config.releaseUploaded) r.cpuBytes = keptBytes;
     this.computeCover();
   }
 
   /** `resident` for several cells at once (cells that were uploaded ahead of need): the cover is worked out once. */
-  residentAll(cells: readonly { cell: CellId; gpuBytes: number }[]): void {
+  residentAll(cells: readonly { cell: CellId; gpuBytes: number; keptBytes?: number }[]): void {
     let any = false;
     for (const c of cells) {
       const r = this.cells.get(cellKey(c.cell));
       if (!r || r.state !== 'MESHED') continue;
       r.state = 'RESIDENT';
       r.gpuBytes = c.gpuBytes;
+      if (this.config.releaseUploaded) r.cpuBytes = c.keptBytes ?? 0;
       any = true;
     }
     if (any) {
@@ -679,11 +693,12 @@ export class StreamingManager {
    * The execution part swapped the GPU data of a RESIDENT cell for the new content `complete` accepted after a
    * `refresh`. The cell stays RESIDENT and drawn throughout.
    */
-  swapped(cell: CellId, gpuBytes: number): void {
+  swapped(cell: CellId, gpuBytes: number, keptBytes = 0): void {
     const r = this.cells.get(cellKey(cell));
     if (!r || r.state !== 'RESIDENT') return;
     this.touch();
     r.gpuBytes = gpuBytes;
+    if (this.config.releaseUploaded) r.cpuBytes = keptBytes;
   }
 
   /**
@@ -719,6 +734,7 @@ export class StreamingManager {
         this.pendingEvictions.push(r.cell);
         r.state = 'NONE';
         r.cpuBytes = 0;
+        r.contentBytes = 0;
         delete r.errorM;
         if (this.config.screenError) this.planStale = true;
         touched++;
@@ -850,7 +866,7 @@ export class StreamingManager {
   /** A record for the cell, made when it is not tracked yet (then also listed in `added`). */
   private track(key: string, cell: CellId, added: CellRecord[]): void {
     if (this.cells.has(key)) return;
-    const r: CellRecord = { cell, key, state: 'NONE', want: 'none', epoch: 0, inFlight: false, cpuBytes: 0, gpuBytes: 0, lastWanted: 0, level: 0, failures: 0, retryAt: 0 };
+    const r: CellRecord = { cell, key, state: 'NONE', want: 'none', epoch: 0, inFlight: false, cpuBytes: 0, gpuBytes: 0, contentBytes: 0, lastWanted: 0, level: 0, failures: 0, retryAt: 0 };
     this.cells.set(key, r);
     added.push(r);
   }
@@ -1061,20 +1077,20 @@ export class StreamingManager {
 
   /**
    * Means of the CPU bytes of loaded cells, by level and over all of them, for cells whose bytes are not known yet.
-   * A cell on the GPU holds its CPU data too, and its GPU bytes are about its CPU bytes before it is uploaded.
+   * A cell on the GPU holds its CPU data too (unless `releaseUploaded`), and its GPU bytes are about its CPU bytes before it is uploaded.
    */
   private cpuMeans(): (cell: CellId) => number {
     const sum = new Map<number, { n: number; bytes: number }>();
     let n = 0;
     let all = 0;
     for (const r of this.cells.values()) {
-      if (RANK[r.state] < RANK.MESHED || r.cpuBytes <= 0) continue;
+      if (RANK[r.state] < RANK.MESHED || r.contentBytes <= 0) continue;
       const s = sum.get(r.cell.level) ?? { n: 0, bytes: 0 };
       s.n++;
-      s.bytes += r.cpuBytes;
+      s.bytes += r.contentBytes;
       sum.set(r.cell.level, s);
       n++;
-      all += r.cpuBytes;
+      all += r.contentBytes;
     }
     const mean = n > 0 ? all / n : 0;
     return (cell) => {
@@ -1120,21 +1136,36 @@ export class StreamingManager {
    */
   private planMemoryEstimator(): (p: Plan) => number {
     const estimate = this.cpuMeans();
+    // Beside its GPU data a cell on the GPU holds its CPU data too; with `releaseUploaded` only a share of them, and
+    // the cells not there yet are taken to keep the share the ones there keep.
+    const share = this.config.releaseUploaded ? this.keptShare() : 1;
     return (p) => {
       let total = 0;
       for (const [key, cell] of p.wanted) {
         const r = this.cells.get(key);
-        if (r && RANK[r.state] >= RANK.MESHED && r.cpuBytes > 0) total += r.cpuBytes + (r.gpuBytes > 0 ? r.gpuBytes : r.cpuBytes);
-        else total += 2 * estimate(cell);
+        if (r && RANK[r.state] >= RANK.MESHED && r.contentBytes > 0) total += (share === 1 ? r.contentBytes : r.state === 'RESIDENT' ? r.cpuBytes : share * r.contentBytes) + (r.gpuBytes > 0 ? r.gpuBytes : r.contentBytes);
+        else total += (1 + share) * estimate(cell);
       }
       for (const [key, cell] of p.prefetch) {
         // Cells of preload tickets alone have room of their own (`preloadBudgetBytes`).
         if (p.preload.has(key)) continue;
         const r = this.cells.get(key);
-        total += r && RANK[r.state] >= RANK.MESHED && r.cpuBytes > 0 ? r.cpuBytes : estimate(cell);
+        total += r && RANK[r.state] >= RANK.MESHED && r.contentBytes > 0 ? r.contentBytes : estimate(cell);
       }
       return total;
     };
+  }
+
+  /** With `releaseUploaded`: the share of their CPU bytes the cells on the GPU kept. */
+  private keptShare(): number {
+    let kept = 0;
+    let all = 0;
+    for (const r of this.cells.values()) {
+      if (r.state !== 'RESIDENT') continue;
+      kept += r.cpuBytes;
+      all += r.contentBytes;
+    }
+    return all > 0 ? kept / all : 0;
   }
 
   private planAtDetail(se: ScreenErrorConfig, step: number): Plan {
@@ -1305,7 +1336,8 @@ export class StreamingManager {
 
   /**
    * The execution part lost every GPU object (a lost graphics context): cells on the GPU are MESHED again, so the
-   * next step lists them as uploads and they are made again from their CPU data.
+   * next step lists them as uploads and they are made again from their CPU data. With `releaseUploaded` there are
+   * none: the cells are forgotten and requested again.
    */
   dropResident(): void {
     this.touch();
@@ -1316,10 +1348,24 @@ export class StreamingManager {
         this.forgetRefreshing(r, this.pendingCancels, null, this.pendingEvictions);
         continue;
       }
-      r.state = 'MESHED';
-      r.gpuBytes = 0;
+      this.leaveGpu(r, this.pendingEvictions);
+      if (this.config.releaseUploaded && this.config.screenError) this.planStale = true;
     }
     this.computeCover();
+  }
+
+  /** A cell's GPU data are gone: it waits on the CPU again, or, without its CPU data (`releaseUploaded`), is forgotten. */
+  private leaveGpu(r: CellRecord, evictions: CellId[]): void {
+    r.gpuBytes = 0;
+    if (!this.config.releaseUploaded) {
+      r.state = 'MESHED';
+      return;
+    }
+    evictions.push(r.cell);
+    r.state = 'NONE';
+    r.cpuBytes = 0;
+    r.contentBytes = 0;
+    delete r.errorM;
   }
 
   /** A cell with out-of-date content leaves the GPU: its job is cancelled and it is forgotten (state NONE). */
@@ -1335,6 +1381,7 @@ export class StreamingManager {
     r.state = 'NONE';
     r.cpuBytes = 0;
     r.gpuBytes = 0;
+    r.contentBytes = 0;
     r.refresh = false;
     delete r.errorM;
     if (this.config.screenError) this.planStale = true;
@@ -1369,8 +1416,7 @@ export class StreamingManager {
           this.forgetRefreshing(r, actions.cancels, actions.releases, actions.evictions);
           continue;
         }
-        r.state = 'MESHED';
-        r.gpuBytes = 0;
+        this.leaveGpu(r, actions.evictions);
         if (!actions.releases.some((c) => cellKey(c) === r.key)) actions.releases.push(r.cell);
       }
     }

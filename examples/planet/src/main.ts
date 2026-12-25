@@ -323,7 +323,10 @@ const provider: CellProvider = stripOn
 // No `face`: cells of all six faces are streamed. Every root is always wanted, so the far side stays covered. The
 // headless check of the flight (flight-check.ts) runs on the same configuration.
 const streaming = flightStreaming(Math.max(64, Math.round(num('cells', SELECTION.maxCells))));
-const config: StreamingConfig = { ...streaming, screenError: { ...streaming.screenError!, maxErrorPx: Math.max(0.25, num('px', SELECTION.maxErrorPx)) } };
+/** `membudget=` the cells' memory budget in MB; `release=1` gives up a cell's meshes on the CPU once they are on the GPU. */
+const memBudgetMb = Math.max(0, num('membudget', 0));
+const releaseOn = q.text('release') === '1';
+const config: StreamingConfig = { ...streaming, ...(memBudgetMb > 0 ? { memoryBudgetBytes: memBudgetMb * MB } : {}), ...(releaseOn ? { releaseUploaded: true } : {}), screenError: { ...streaming.screenError!, maxErrorPx: Math.max(0.25, num('px', SELECTION.maxErrorPx)) } };
 const [terrain, object, tree, water] = [terrainMaterial(cellOptions.extra, cellOptions.normals, q.text('canopy') === 'cover'), OBJECT_MATERIAL, TREE_MATERIAL, WATER_MATERIAL].map((m) => renderer.material(m)) as [Material, Material, Material, Material];
 /** Where a tree changes to its coarse mesh: at 700 m a crown is 10 to 15 pixels wide on a screen 900 pixels high. */
 const TREE_FINE_M = 700;
@@ -848,7 +851,7 @@ function panelText(): string {
     `place   lat ${fmt(lat, 3)}°  lon ${fmt(lon, 3)}°  origin ${fmt(world.origin[0])}, ${fmt(world.origin[1])}, ${fmt(world.origin[2])}`,
     `cells   MESHED ${st.MESHED}  RESIDENT ${st.RESIDENT}  drawn ${s.drawn}/${s.wanted} wanted  holes ${s.holes}  visible ${s.cellsVisible}  behind the horizon ${horizonOn ? s.horizonCulled : 'off'}`,
     `work    in flight ${s.inFlight}  queued ${s.queued}  done ${s.completed}  failed ${s.failed}  evicted ${s.evicted}   ${provider.name}`,
-    `memory  cpu ${mb(s.cpuBytes)}  gpu cells ${mb(s.gpuBytes)}  buffers ${mb(m.buffers)}  textures ${mb(m.textures)}  targets ${mb(m.targets)}   detail ${fmt(s.detail * 100)} %   ${s.settled ? 'settled' : 'streaming…'}`,
+    `memory  budget ${mb(config.memoryBudgetBytes)}${releaseOn ? ' (CPU copies released)' : ''}  cpu ${mb(s.cpuBytes)}  gpu cells ${mb(s.gpuBytes)}  buffers ${mb(m.buffers)}  textures ${mb(m.textures)}  targets ${mb(m.targets)}   detail ${fmt(s.detail * 100)} %   ${s.settled ? 'settled' : 'streaming…'}`,
     `draw    ${r.drawCalls} draws  ${fmt(r.triangles)} tris  shadow ${r.shadowDrawCalls} draws  ${engine.loop.fps ? `${engine.loop.fps.toFixed(0)} fps` : 'idle'}`,
     `clouds  ${cloudsText()}`,
     ...(seaState.nearM > 0 ? [`sea     eye ${seaState.aboveSurfaceM.toFixed(2)} m above the waves, ${seaState.aboveLevelM.toFixed(2)} m above the level`] : []),

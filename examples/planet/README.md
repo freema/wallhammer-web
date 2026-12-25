@@ -58,6 +58,8 @@ URL hash (kept up to date while flying by hand):
 | `horizon` | 1 | `0` switches the culling behind the horizon off. |
 | `px`, `cells` | 2, 900 | Tolerated error in pixels and the budget of cells. |
 | `gpu` | 560 | Ceiling of GPU memory in MB; `0` for none. |
+| `membudget` | the page's own | The cells' memory budget in MB (`StreamingConfig.memoryBudgetBytes`). Over it the detail is lowered; the panel shows the budget and the detail. |
+| `release` | 0 | `1` gives up a cell's meshes on the CPU once they are on the GPU (`StreamingConfig.releaseUploaded`), so more cells fit the same budget: compare `#membudget=48` with `#membudget=48&release=1`. |
 | `levels` | 0 | `1` tints the cells by level. |
 | `strip` | 1 | `0` switches the strips off: the page without them (its generator, worker and materials). |
 | `split` | `fixed` | `shorter` cuts every quad of the surface along its diagonal whose ends differ less in height (`SpherePatchOptions.split`); objects and strips stand on the triangles drawn so. To judge it, compare the view `split-crest` with and without it (see [The split of the quads](#the-split-of-the-quads)). |

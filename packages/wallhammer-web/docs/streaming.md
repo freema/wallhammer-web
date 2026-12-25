@@ -182,6 +182,7 @@ The *ticket level* of a cell is `base + sqrt(distanceM² + altitude²) / edgeM`;
 | `maxInFlight` | jobs | 8 | Most requests in flight at once. |
 | `memoryBudgetBytes` | bytes | 128 MiB | CPU and GPU bytes the cells may hold together. |
 | `preloadBudgetBytes` | bytes | unset | Room of their own for cells only preload tickets ask for. |
+| `releaseUploaded` | boolean | false | [Giving up the CPU copy](#giving-up-the-cpu-copy) of a cell's meshes once they are on the GPU. |
 | `screenError` | `ScreenErrorConfig` | unset | [Selection by screen-space error](#selection-by-screen-space-error). |
 | `gpuBudgetBytes` | bytes | unset | [A ceiling of GPU memory](#a-ceiling-of-gpu-memory). |
 | `replan` | `'changed' \| 'always'` | `'changed'` | When a step plans (below). |
@@ -232,6 +233,17 @@ A complete configuration is in the sample of [A sphere world](#a-sphere-world).
 - **Lowering the detail** (screen-space error only). When the plan does not fit `maxCells`, the memory budget or the GPU room, the split distance shrinks in steps of 2^−¼ (about 16 % each), several in one update if needed, down to 1/16. It comes back one step (about 19 %) when the finer plan would use at most 85 % of each budget. `counters().detail` is the share in use. All blend ranges change with it in the same frame.
 - **Roots are exempt.** The wanted roots can exceed every budget, so a budget never makes a hole.
 - **Without `preloadBudgetBytes`** preloaded cells share `memoryBudgetBytes` with the plan and count in the fit that lowers the detail. With it they are counted apart, so a second place of up to that size is held ready beside the place in view.
+
+### Giving up the CPU copy
+
+By default a cell on the GPU keeps its CPU data, so it can return to the GPU without a new job, and it counts in `memoryBudgetBytes` twice. With `releaseUploaded: true` in the config, `StreamedWorld` drops the meshes right after the upload. It keeps the instances (copied out of the cell's buffer), which `streamSolids` reads:
+
+- **Budget.** The meshes of a cell on the GPU count once. Where cells are mostly meshes the same budget holds about twice as many, so with `screenError` the detail is lowered later. Cells fetched ahead still wait on the CPU and count as before.
+- **Price.** A cell that leaves the GPU is forgotten and requested from the provider again when it is wanted again: after a turn back beyond `hysteresis`, when the GPU ceiling takes it, and after a lost graphics context. A provider that keeps its cells (`CachedCellProvider`) makes that cheap.
+- **Listeners.** `onResident` and `listen` still hand over the content at the upload; a listener that keeps the reference keeps the memory. `forEachResident` gives cells whose `meshes` are empty: a follower that reads meshes must be added before the first step.
+- **With `contextRecovery`** the device keeps every uploaded array for a lost context. Nothing would be freed, so `StreamedWorld` leaves the option off.
+
+Compare the two in the planet example: `#membudget=48` and `#membudget=48&release=1`.
 
 ### A ceiling of GPU memory
 

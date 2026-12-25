@@ -822,7 +822,7 @@ The look is set with CSS variables on the stage or above it: `--wh-deck-panel`, 
 | --- | --- | --- | --- |
 | `createEngine` | `maxPixelRatio` | Hard limit | Pixels drawn on a high-density screen. |
 | `PixelBudget` | `steps`, `start` | Time budget | Pixels, by the measured frame time. |
-| `StreamingConfig` | `memoryBudgetBytes` | Budget | Bytes of streamed cells kept, CPU and GPU. |
+| `StreamingConfig` | `memoryBudgetBytes` | Budget | Bytes of streamed cells kept, CPU and GPU. With `releaseUploaded` a cell on the GPU counts once. |
 | `StreamingConfig` | `maxInFlight` | Hard limit | Cell jobs at once (default 8). |
 | `StreamingConfig` | `screenError.maxCells` | Target | Cells the plan wants on the GPU (default no limit). |
 | `StreamedWorld` | `uploadMsPerFrame`, `blockingMsPerFrame` | Time budget | Uploads (3 ms) and main-thread generation (6 ms) per frame. At least one piece of work runs, so one job can overrun. |

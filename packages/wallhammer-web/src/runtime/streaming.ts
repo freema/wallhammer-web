@@ -53,6 +53,21 @@ export interface StreamArchetype {
   lods: readonly { mesh: MeshData; maxDistanceM: number }[];
 }
 
+/** CPU bytes a cell keeps once its meshes are given up (`StreamingConfig.releaseUploaded`). */
+function keptBytes(c: CellContent): number {
+  let n = 0;
+  for (const i of c.instances) n += i.data.data.byteLength + i.ids.byteLength;
+  return n;
+}
+
+/**
+ * The content without its meshes. The instances are copied: a cell from a worker or a file is one buffer with views
+ * into it, and a view left in use would keep the whole of it.
+ */
+function withoutMeshes(c: CellContent): CellContent {
+  return { ...c, meshes: [], instances: c.instances.map((i) => ({ ...i, data: { ...i.data, data: i.data.data.slice() }, ids: i.ids.slice() })) };
+}
+
 export interface StreamedWorldOptions {
   renderer: Renderer;
   /** The streaming's config; fields left out are those of `DEFAULT_STREAMING`. */
@@ -509,7 +524,11 @@ export class StreamedWorld implements Layer {
 
   constructor(o: StreamedWorldOptions) {
     this.renderer = o.renderer;
-    this.manager = new StreamingManager(o.gpuCeilingBytes === undefined ? o.config : { ...o.config, gpuBudgetBytes: o.gpuCeilingBytes });
+    const config: StreamingOptions = { ...o.config, ...(o.gpuCeilingBytes === undefined ? {} : { gpuBudgetBytes: o.gpuCeilingBytes }) };
+    // A device that keeps its uploads for a lost context holds the same arrays: giving up this layer's reference would
+    // free nothing, and counting the cells once would be wrong.
+    if (this.renderer.device.retainUploads) config.releaseUploaded = false;
+    this.manager = new StreamingManager(config);
     this.gpuCeiling = o.gpuCeilingBytes;
     this.uploadAhead = o.uploadAhead ?? false;
     this.aheadBudget = o.uploadAheadBudgetBytes;
@@ -602,7 +621,7 @@ export class StreamedWorld implements Layer {
 
   /**
    * Forgets every GPU object of the cells without deleting it and has the manager list the cells for upload again
-   * (from the CPU data this layer keeps). For a fresh graphics context after a loss, on a device that did not keep
+   * (from the CPU data this layer keeps; with `releaseUploaded` they are requested from the provider again). For a fresh graphics context after a loss, on a device that did not keep
    * the uploads; the cover fills in again within the upload budget of the next frames.
    */
   reupload(): void {
@@ -864,7 +883,7 @@ export class StreamedWorld implements Layer {
     // 4. Uploads within the budget (at least one), most urgent first.
     // A wanted cell that was uploaded ahead of need is there already: the manager is told, nothing is uploaded.
     if (this.aheadGpu.size > 0) {
-      const there: { cell: CellId; gpuBytes: number }[] = [];
+      const there: { cell: CellId; gpuBytes: number; keptBytes: number }[] = [];
       for (const c of a.uploads) {
         const k = cellKey(c);
         const bytes = this.aheadGpu.get(k);
@@ -872,10 +891,14 @@ export class StreamedWorld implements Layer {
         this.aheadGpu.delete(k);
         this.aheadBytes -= bytes;
         if (this.aheadBases.size) for (const b of this.gpu.get(k)!.batches) this.adoptBase(b.archetype);
-        there.push({ cell: c, gpuBytes: bytes });
+        there.push({ cell: c, gpuBytes: bytes, keptBytes: keptBytes(this.cpu.get(k)!) });
       }
       m.residentAll(there);
-      for (const { cell } of there) this.emitResident(cell, this.gpu.get(cellKey(cell))!.meshes, this.cpu.get(cellKey(cell))!);
+      for (const { cell } of there) {
+        const k = cellKey(cell);
+        this.emitResident(cell, this.gpu.get(k)!.meshes, this.cpu.get(k)!);
+        this.uploadedData(k);
+      }
     }
     // The list is kept and filled again: its cells in their order of urgency, keys worked out once.
     const pending = this.pendingUploads;
@@ -900,8 +923,9 @@ export class StreamedWorld implements Layer {
       const g = this.upload(content);
       this.gpu.set(k, g);
       this.gpuChanges++;
-      m.resident(c, g.bytes);
+      m.resident(c, g.bytes, keptBytes(content));
       this.emitResident(c, g.meshes, content);
+      this.uploadedData(k);
       this.uploadedCell(this.now() - tu);
       ups++;
     }
@@ -1081,13 +1105,21 @@ export class StreamedWorld implements Layer {
     const g = this.upload(content);
     this.gpu.set(k, g);
     this.gpuChanges++;
-    this.manager.swapped(cell, g.bytes);
+    this.manager.swapped(cell, g.bytes, keptBytes(content));
     this.emitResident(cell, g.meshes, content);
+    this.uploadedData(k);
     if (this.renderer.shadowReuse) {
       if (before) this.shadowChangedAt(before);
       this.shadowChangedAt(g);
     } else this.renderer.invalidateShadows();
     this.uploadedCell(this.now() - tu);
+  }
+
+  /** A wanted cell's data are on the GPU and its listeners were told: with `releaseUploaded` its meshes go. */
+  private uploadedData(key: string): void {
+    if (!this.manager.config.releaseUploaded) return;
+    const content = this.cpu.get(key);
+    if (content) this.cpu.set(key, withoutMeshes(content));
   }
 
   /** Counts the upload of one cell that took `ms` (a wanted cell, a cell ahead of need, a swap). */
@@ -1112,7 +1144,10 @@ export class StreamedWorld implements Layer {
     };
   }
 
-  /** Calls `fn` for every cell that is resident now (announced and not released), with its content. */
+  /**
+   * Calls `fn` for every cell that is resident now (announced and not released), with its content. With
+   * `StreamingConfig.releaseUploaded` its `meshes` are empty by then; everything else is there.
+   */
   forEachResident(fn: (cell: CellId, content: CellContent) => void): void {
     for (const [key, g] of this.gpu) {
       if (this.aheadGpu.has(key)) continue;

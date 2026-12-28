@@ -9,8 +9,8 @@
 // copied as without bloom. What the first context allowed is kept: a renderer made without half floats does not glow
 // after a restore into a context that has them (its `emission` include was fixed when it was made).
 //
-// A second pass after the scene would be another `PresentPass` and step here: it reads the resolved scene
-// (`Device.resolveScene`) and its own targets, and the composite adds its part; see docs/rendering.md.
+// A pass of the project's own (`RendererOptions.present`) comes after this one: the composite then goes into a target
+// of the device's and that pass draws it to the canvas (`Device.present(pass, after)`); see docs/rendering.md.
 
 import type { View } from '../base/view.ts';
 import type { ColorTarget, Device, GpuTimer, PresentPass, Program, SceneFormat, Texture } from '../gpu/index.ts';
@@ -125,9 +125,10 @@ export class BloomPass implements PresentPass {
 
   /**
    * Ends the frame: runs the chain over the resolved main target and shows the picture with the glow, or, where bloom
-   * cannot work or adds nothing, shows it as `Device.present` does.
+   * cannot work or adds nothing, shows it as `Device.present` does. `after`: a pass that draws the finished picture
+   * to the canvas (`Renderer.presentPass`), with the glow and without.
    */
-  present(view: View): void {
+  present(view: View, after?: PresentPass): void {
     const device = this.device;
     const s = this.settings;
     this.lastActive = false;
@@ -135,17 +136,17 @@ export class BloomPass implements PresentPass {
     // A chain that no longer fits (another size, an `RGBA8` main target) is not kept for later.
     if (c && (c.width !== view.width || c.height !== view.height || c.format !== device.sceneFormat)) this.dropChain();
     if (this.disposed || s.strength <= 0 || !this.halfFloat || device.sceneFormat === 'rgba8') {
-      device.present();
+      device.present(after);
       return;
     }
     const scene = device.resolveScene(true);
     if (!scene) {
-      device.present();
+      device.present(after);
       return;
     }
     const chain = this.chainFor(view.width, view.height);
     if (!chain) {
-      device.present();
+      device.present(after);
       return;
     }
     if (this.measure) {
@@ -178,7 +179,7 @@ export class BloomPass implements PresentPass {
     this.glowTexel.vec2[0] = 1 / chain.sizes[0]!.width;
     this.glowTexel.vec2[1] = 1 / chain.sizes[0]!.height;
     this.lastActive = true;
-    device.present(this);
+    device.present(this, after);
     if (this.measure) this.timer?.end();
   }
 

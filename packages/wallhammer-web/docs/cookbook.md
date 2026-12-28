@@ -812,6 +812,43 @@ The look is set with CSS variables on the stage or above it: `--wh-deck-panel`, 
 - Safari on iOS has no vibration for pages, and elsewhere a page vibrates only after the first press. Show with the picture too what the hand is told.
 - A container query cannot style the container itself: set the variables on its children.
 
+## A 3D scene as pixel art
+
+**Goal.** A real 3D scene that looks drawn: large even pixels, hard edges, a short palette with a dither, fast enough for a cheap phone.
+
+1. **Pixels.** `bindPixelSize` with 4 to 6 device pixels per drawn pixel, and `samples: 0` ([Whole drawn pixels](rendering.md#whole-drawn-pixels)).
+2. **Colours.** `renderer: { present }` with a `PalettePass` ([A pass that shows the picture](rendering.md#a-pass-that-shows-the-picture)).
+3. **Surfaces.** `vertexLitMaterial` with a `light` of its own: the colours reach the palette as you picked them, one even tone per face.
+4. **Water and effects.** Hard steps instead of soft ramps and noise; `discard` instead of blending. What is finer than a drawn pixel only flickers.
+5. **Frame rate.** A `PixelBudget` over `pixelSizeSteps`.
+
+**Example.** `pixel-look`; its hash turns each part off or on (`palette=0`, `k=6`, `dither=0`).
+
+<!-- check: wrap -->
+```ts
+import { definePalette } from 'wallhammer-web/core';
+import { FollowRig } from 'wallhammer-web/camera';
+import { bindPixelSize } from 'wallhammer-web/platform';
+import { PalettePass } from 'wallhammer-web/render';
+import { createEngine } from 'wallhammer-web/runtime';
+declare const canvas: HTMLCanvasElement; // in a parent with a size of its own and overflow: hidden
+
+const engine = createEngine({
+  canvas,
+  view: new FollowRig({ fovYDeg: 38, maxDistanceM: 120 }, { state: { pitchDeg: 52, distance: 90 } }),
+  palette: definePalette({ sky: '#6fc0cc' }),
+  bounds: { min: [-100, 0, -100], max: [100, 20, 100] },
+  renderer: { samples: 0, shadows: { kind: 'off' }, present: (device) => new PalettePass(device, { colors: ['#1f4a78', '#29699a', '#6fc0cc', '#6c9a38', '#e6c880'], dither: 0.4 }) },
+});
+bindPixelSize(canvas, { pixelSize: 5, onRatio: (ratio) => engine.setMaxPixelRatio(ratio) });
+```
+
+**Pitfalls.**
+
+- Edges step from pixel to pixel while a perspective camera moves. Holding the camera on the grid of drawn pixels does not cure it: only one distance fits the grid, and the camera's own motion begins to jerk (`#snap=1` in the example shows it). Large plain faces and few thin things help more.
+- The dither stands on the screen and faces slide under it. Large areas should have colours of the palette, so that only seams and gradients are dithered.
+- Text and buttons belong to the page above the canvas, at the screen's full resolution.
+
 ## A map on a phone
 
 **Goal.** A board or a map seen at a slant, moved with fingers, with thousands of things on it, names over places and panels at the edges.

@@ -55,6 +55,15 @@ export function ditherBandKept(h: number, ramps: readonly [number, number]): boo
   return h < ramps[0] && h >= ramps[1];
 }
 
+/** GLSL (any stage): `float ditherThreshold(vec2 frag)`, the 8 × 8 ordered dither at a fragment (`gl_FragCoord.xy`). */
+export const DITHER_THRESHOLD_GLSL = /* glsl */ `float ditherThreshold(vec2 frag) {
+  uvec2 p = uvec2(frag) & 7u;
+  uint d = p.x ^ p.y;
+  uint v = ((d & 1u) << 5) | ((p.y & 1u) << 4) | ((d & 2u) << 2) | ((p.y & 2u) << 1) | ((d & 4u) >> 1) | ((p.y & 4u) >> 2);
+  return (float(v) + 0.5) / 64.0;
+}
+`;
+
 /**
  * GLSL (any stage, needs nothing before it): `float ditherThreshold(vec2 frag)`, `uniform vec4 u_whFade` and
  * `bool ditherFadeKept(vec2 frag)`, the fade of the whole draw at a fragment (call with `gl_FragCoord.xy`), and
@@ -63,13 +72,7 @@ export function ditherBandKept(h: number, ramps: readonly [number, number]): boo
  */
 export const DITHER_FADE_GLSL = /* glsl */ `
 uniform vec4 u_whFade; // x threshold, y 1 = coming in, z 1 = fixed threshold 0.5 (a step), w unused
-float ditherThreshold(vec2 frag) {
-  uvec2 p = uvec2(frag) & 7u;
-  uint d = p.x ^ p.y;
-  uint v = ((d & 1u) << 5) | ((p.y & 1u) << 4) | ((d & 2u) << 2) | ((p.y & 2u) << 1) | ((d & 4u) >> 1) | ((p.y & 4u) >> 2);
-  return (float(v) + 0.5) / 64.0;
-}
-float ditherFadeCover() {
+${DITHER_THRESHOLD_GLSL}float ditherFadeCover() {
   return u_whFade.y > 0.5 ? u_whFade.x : 1.0 - u_whFade.x;
 }
 bool ditherFadeKept(vec2 frag) {

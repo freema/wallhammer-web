@@ -7,6 +7,7 @@
   "movement": 19,
   "neon-city": 23,
   "outpost": 7,
+  "pixel-look": 6,
   "planet": 32,
   "rivers": 11,
   "system": 44,
@@ -30,5 +31,7 @@
   "map#receive=vertex": 5,
   "map#receive=vertex&shadows=cascades": 5,
   "map#shadows=cascades": 5,
-  "map#lit=fixed": 5
+  "map#lit=fixed": 5,
+  "pixel-look#palette=0": 4,
+  "pixel-look#bloom=1": 10
 }

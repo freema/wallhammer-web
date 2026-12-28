@@ -13,6 +13,8 @@ export { litMaterial, slopeShadedMaterial, vertexLitMaterial } from './lit-mater
 export type { FixedLight, LitMaterialOptions, SlopeShadedOptions, VertexLitMaterialOptions } from './lit-material.ts';
 export { BloomPass } from './bloom.ts';
 export type { BloomStats } from './bloom.ts';
+export { PalettePass } from './palette-pass.ts';
+export type { PalettePassOptions } from './palette-pass.ts';
 export { BLOOM_MAX_LEVELS, DEFAULT_BLOOM, DOWN_BOXES, DOWN_TAPS, UP_TAPS, bloomBytes, bloomCpu, bloomLevels, compositeCpu, resolveBloom, softThreshold } from './bloom-plan.ts';
 export type { BloomOptions, BloomSettings, FloatImage, LevelSize, Tap } from './bloom-plan.ts';
 export { BLOOM_DOWN_FS, BLOOM_PREFILTER_FS, BLOOM_UP_FS, EMISSION_GLSL, EMISSION_OFF_GLSL, bloomCompositeFs } from './bloom-glsl.ts';

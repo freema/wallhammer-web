@@ -38,4 +38,7 @@ export const SHADER_VARIANTS = [
   'map#shadows=cascades',
   // The fixed light and the statements at the end of the pixel shader.
   'map#lit=fixed',
+  // The picture shown by the device's plain copy instead of the palette pass, and the pass after bloom.
+  'pixel-look#palette=0',
+  'pixel-look#bloom=1',
 ];

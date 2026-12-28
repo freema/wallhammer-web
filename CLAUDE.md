@@ -19,7 +19,7 @@ A web 3D engine on plain WebGL2 (`packages/wallhammer-web`, npm package `wallham
 ## Where things are
 
 - `packages/wallhammer-web/src/<module>/`: engine modules. `packages/wallhammer-web/docs/`: documentation (its samples are type-checked).
-- `examples/<name>/`: example pages (`minimal-3d`, `map`, `destruction`, `endless`, `planet`, `system`, `fantasy-village`, `movement`, `outpost`, `rivers`, `neon-city`), served by `dev` at http://localhost:5281/<name>/.
+- `examples/<name>/`: example pages (`minimal-3d`, `map`, `destruction`, `endless`, `planet`, `system`, `fantasy-village`, `movement`, `outpost`, `pixel-look`, `rivers`, `neon-city`), served by `dev` at http://localhost:5281/<name>/.
 - `examples/shared/`: code used by more than one example (the figures in `src/figures`, the compact car in `src/vehicles`, the shared GLSL of the streamed-cell pages in `src/glsl`), imported by relative path; not a page, not listed or built.
 - `tools/layers`, `tools/docs`, `tools/pack` (with `worker-urls-cases.mjs`, the cases of the build plugin that `check:pack` runs from the tarball), `tools/mesh`, `tools/motion`: checks of the engine. `tools/docs/entries.ts` writes `packages/wallhammer-web/docs/entries.json` (every entry with its layer, side and purpose; `check:docs` fails when it is stale). `tools/tsconfig.json`: the type check of `tools/**/*.ts` (`typecheck:tools`, part of `pnpm typecheck`).
 - `tools/golden/engine/` (engine recipes) and `tools/golden/` (recipes that need example code): golden hashes, each set with its own `hashes.json`.

@@ -36,6 +36,7 @@ services:
       - movement_node_modules:/app/examples/movement/node_modules
       - neon-city_node_modules:/app/examples/neon-city/node_modules
       - outpost_node_modules:/app/examples/outpost/node_modules
+      - pixel-look_node_modules:/app/examples/pixel-look/node_modules
       - planet_node_modules:/app/examples/planet/node_modules
       - rivers_node_modules:/app/examples/rivers/node_modules
       - shared_node_modules:/app/examples/shared/node_modules
@@ -109,6 +110,7 @@ volumes:
   movement_node_modules:
   neon-city_node_modules:
   outpost_node_modules:
+  pixel-look_node_modules:
   planet_node_modules:
   rivers_node_modules:
   shared_node_modules:

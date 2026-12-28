@@ -109,6 +109,7 @@ Then open <http://localhost:5281/>. It lists the examples, each at `http://local
 - [`neon-city`](examples/neon-city/) ([live](https://freema.github.io/wallhammer-web/neon-city/)): a whole planet of 25 km radius covered by a streamed procedural megacity by night, flown from orbit down to the street without a loading screen: lights of the districts seen from orbit, the skyline, towers up to a kilometre, lit windows, neon signs from code glyphs, wet streets with point lights and flying traffic, in rain and haze under a cloud deck, with bloom (`#bloom=0` turns it off), a scripted descent (`#fly=1`) and flying cars, also on a phone. Engine only.
 - [`minimal-3d`](examples/minimal-3d/) ([live](https://freema.github.io/wallhammer-web/minimal-3d/)): a perspective orbit view of an island with standing stones. Engine only.
 - [`map`](examples/map/) ([live](https://freema.github.io/wallhammer-web/map/)): a map for a phone: an orthographic view moved with fingers, a tool that shares the pointer, thousands of standing copies, labels pinned to places. Engine only.
+- [`pixel-look`](examples/pixel-look/) ([live](https://freema.github.io/wallhammer-web/pixel-look/)): a 3D scene drawn as pixel art for a phone: whole-number pixels, a palette with an ordered dither, a hull on a winding river under a chase camera. Engine only.
 
 ## Building with an AI agent
 
@@ -176,6 +177,7 @@ The one service `dev` installs the dependencies, serves every example on one por
 | <http://localhost:5281/fantasy-village/> | `examples/fantasy-village` |
 | <http://localhost:5281/movement/> | `examples/movement` |
 | <http://localhost:5281/outpost/> | `examples/outpost` |
+| <http://localhost:5281/pixel-look/> | `examples/pixel-look` |
 | <http://localhost:5281/rivers/> | `examples/rivers` |
 | <http://localhost:5281/neon-city/> | `examples/neon-city` |
 

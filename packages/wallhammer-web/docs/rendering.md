@@ -10,7 +10,7 @@ The renderer lives in `wallhammer-web/render`. It draws a list of layers through
 2. The `onBeforeFrame` hooks run, in the order they were added. `onBeforeFrame(fn, { early: true })` puts `fn` before every hook added so far, so it runs before the environment link computes the frame's light. The call returns the function that removes the hook.
 3. Without scene bounds (`renderer.bounds`, `createEngine({ bounds })`, a scene or a streamed world) the frame is cleared to the background and presented. Nothing else runs.
 4. The Frame block is uploaded, then every layer's `prepare(device, view)` runs.
-5. The passes run, then the frame is presented (bloom and the grade happen there).
+5. The passes run, then the frame is presented (bloom, the grade and [a pass of your own](#a-pass-that-shows-the-picture) happen there).
 
 | Pass | When | What |
 | --- | --- | --- |
@@ -975,9 +975,33 @@ Limits: no clouds and no moon. Across one triangle the air is interpolated, so a
 | `renderer: { samples }` | the canvas's own antialiasing in the standard mode; 4 offscreen | Samples per pixel of the main target: 0, 2 or 4. In the standard mode on the canvas, 0 and 4 create the canvas without or with antialiasing, and 2 draws offscreen. Offscreen, the device uses the nearest count it supports and can fall back to 0: read `device.mainSamples()`. |
 | `renderer: { readableDepth: true }` | false | The standard mode draws into the offscreen target (32-bit float depth) and copies it to the canvas in `present`, so `device.sceneDepth()` can copy the depth for a layer. |
 
-- The standard mode draws offscreen when `readableDepth`, a grade, bloom or 2 samples asks for it. `createEngine` turns `readableDepth` on for the precipitation's landing marks ([Rain and snow](environment.md#rain-and-snow)) and for a grade. The reversed and logarithmic modes always draw offscreen.
+- The standard mode draws offscreen when `readableDepth`, a grade, bloom, a present pass or 2 samples asks for it. `createEngine` turns `readableDepth` on for the precipitation's landing marks ([Rain and snow](environment.md#rain-and-snow)) and for a grade. The reversed and logarithmic modes always draw offscreen.
 - By hand, create the context to match: `createContext(canvas, depth, samples, readableDepth)`.
 - Offscreen without samples (`samples: 0`) the scene is drawn straight into the texture that `present` and the bloom read. With samples it is resolved into it first.
+
+### Whole drawn pixels
+
+A picture meant to be seen in its pixels (pixel art) looks even only when each drawn pixel covers the same whole number of the screen's. `bindPixelSize` (`platform`) does it: it sizes the canvas in whole drawn pixels, sets `image-rendering: pixelated` and tells the ratio.
+
+```ts
+import { PixelBudget, pixelSizeAt, pixelSizeSteps } from 'wallhammer-web/core';
+import { bindPixelSize } from 'wallhammer-web/platform';
+import type { Engine } from 'wallhammer-web/runtime';
+
+export function drawInPixels(engine: Engine): () => void {
+  const pixels = bindPixelSize(engine.canvas, { pixelSize: 4, onRatio: (ratio) => engine.setMaxPixelRatio(ratio) });
+  // A quality ladder that only knows whole sizes: 4, 5 or 6 device pixels.
+  const budget = new PixelBudget({ steps: pixelSizeSteps(devicePixelRatio, [4, 5, 6]) });
+  engine.onInput(() => {
+    if (budget.frame(engine.frameSeconds)) pixels.set(pixelSizeAt(devicePixelRatio, budget.ratio));
+  });
+  return () => pixels.dispose();
+}
+```
+
+- The canvas fills its parent and may reach past it on the right and at the bottom by less than one drawn pixel. The parent needs a size of its own and `overflow: hidden`.
+- Make the engine with `renderer: { samples: 0 }`: smoothed edges are what the look is without.
+- The steps belong to one `devicePixelRatio`. Make the budget again when it changes (the page zoomed, another screen); `bindPixelSize` follows such a change by itself.
 
 ### For a phone
 
@@ -1035,7 +1059,72 @@ Start from `{ ...DEFAULT_DISPLAY_GRADE, saturation: 1.1 }` and call `engine.inva
 - **Fallbacks.** A driver that will not complete the half-float target gets it without samples, then an `RGBA8` target and no glow (`stats().format`).
 - **Memory.** The main target takes width × height × (max(1, samples) × 12 + 8) bytes, without samples × 12; the chain `bloomBytes(levels)`. With `packedColor: true` beside `bloom` a colour takes 4 bytes instead of 8, here and in the chain (`bloomBytes(levels, 4)`).
 - **Limits.** No volumetric light, lens flares or automatic exposure. The sun and moon discs do not call `emission`. Emission is not fogged. Leave `measure` off while a tool times whole frames.
-- **A pass of your own after the scene** implements `PresentPass` (`gpu`): `program(graded)`, `bind(program)` (units from 1; unit 0 holds the picture), `done()`. It reads the resolved picture from `Device.resolveScene()` and fills its targets with `Device.fill`.
+- **A pass of your own** comes after bloom: [A pass that shows the picture](#a-pass-that-shows-the-picture).
+
+## A pass that shows the picture
+
+`renderer: { present }` gives the renderer a full-screen pass that draws the finished picture to the canvas in place of the plain copy. The option is a function from the device to a `PresentPass` (`gpu`), called once when the renderer is made, because a pass needs the device for its programs. Without it nothing changes, not a call to the graphics card.
+
+`PalettePass` is a ready one: it shows the picture in a list of 1 to 64 colours with the 8 × 8 ordered dither.
+
+```ts
+import { definePalette } from 'wallhammer-web/core';
+import { FollowRig } from 'wallhammer-web/camera';
+import { PalettePass } from 'wallhammer-web/render';
+import { createEngine } from 'wallhammer-web/runtime';
+
+const colors = ['#16283c', '#29699a', '#6fc0cc', '#eaf6ee', '#e6c880', '#6c9a38', '#2c5530', '#e2513a'];
+const engine = createEngine({
+  canvas: document.querySelector<HTMLCanvasElement>('canvas')!,
+  view: new FollowRig(),
+  palette: definePalette({ sky: '#6fc0cc' }),
+  renderer: { samples: 0, present: (device) => new PalettePass(device, { colors, dither: 0.4 }) },
+});
+```
+
+A pass of your own has `program(graded)`, `bind(program)` and `done()`, and may have `dispose()`. This one draws dark lines where the depth jumps:
+
+```ts
+import { FULLSCREEN_VS } from 'wallhammer-web/gpu';
+import type { Device, PresentPass, Program } from 'wallhammer-web/gpu';
+
+const FS = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D u_src;   // the picture, unit 0
+uniform sampler2D u_depth;
+out vec4 o_color;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  float d = texelFetch(u_depth, p, 0).r;
+  float r = texelFetch(u_depth, min(p + ivec2(1, 0), textureSize(u_depth, 0) - 1), 0).r;
+  vec3 c = texelFetch(u_src, p, 0).rgb;
+  o_color = vec4(clamp(abs(d - r) > 0.002 ? c * 0.3 : c, 0.0, 1.0), 1.0);
+}`;
+
+export function outlines(device: Device): PresentPass {
+  let program: Program | null = null;
+  return {
+    // This engine has no grade; a pass for one adds GRADE_UNIFORMS_GLSL and GRADE_GLSL to a second program.
+    program: () => (program ??= device.program('outlines', FULLSCREEN_VS, FS)),
+    bind(p) {
+      device.texture(1, device.sceneDepth());
+      p.int('u_depth', 1);
+    },
+    done: () => device.texture(1, null),
+  };
+}
+```
+
+- **The frame.** The pass draws once per image, whoever asks for it (the loop, `renderNow`, `step`), also before the scene has bounds. The `data` mode shows its values without it.
+- **The main target** is drawn offscreen, as with `readableDepth`, so `Device.sceneDepth()` works inside `bind`. It costs a copy of the depth; leave it out where you do not need it.
+- **With bloom** the two follow one another: the picture with its glow, graded and clamped, goes into an `RGBA8` target of the same size (4 bytes a pixel, one more full-screen draw), and the pass draws that to the canvas. It is then asked for `program(false)`. Where bloom adds nothing (strength 0, no half floats) the pass draws the main target itself.
+- **With a grade** and no glow the pass is asked for `program(true)` and applies the grade itself, before its own work.
+- **While running** `engine.setPresentPass(pass)` changes it and `null` takes it out. Give the option from the start where a pass will be used: a canvas made without it keeps antialiasing and depth it no longer needs.
+- **Loss of the context.** Programs come back by themselves; textures and targets of the pass follow the rules of [Loss of the graphics context](#loss-of-the-graphics-context). `PalettePass` has none.
+- **Dispose.** `engine.dispose()` disposes the pass the option made. One handed to `setPresentPass` is yours.
+- **Cost.** `PalettePass` walks the list twice for every pixel, so its time is pixels × colours. It is made for pictures of few, large pixels ([Whole drawn pixels](#whole-drawn-pixels)); at a phone's full resolution use another way.
+- **`dither`.** 0 shows the nearest colour alone, low values dither thin seams between flat areas, 1 mixes any two colours whose mean is nearest. The pattern stands on the screen while the scene moves under it. A surface whose colour is in the list is never dithered: pick the scene's colours and the list together.
 
 ## Allocation-free frames
 

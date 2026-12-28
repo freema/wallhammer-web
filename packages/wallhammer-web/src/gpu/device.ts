@@ -211,6 +211,8 @@ interface SceneTarget {
   samples: number;
   /** One depth value per pixel, made on the first `sceneDepth` call. */
   depthCopy: { texture: Texture; fbo: WebGLFramebuffer } | null;
+  /** The picture between two present passes in `RGBA8`, made on the first frame that has both. */
+  between: { texture: Texture; fbo: WebGLFramebuffer } | null;
 }
 
 /** Why `makeScene` failed when the context hands out no objects (lost): no other format is tried then. */
@@ -347,15 +349,24 @@ export type SceneFormat = ColorTargetFormat;
  * A copy of the main target to the canvas that adds something of its own (`Device.present`), such as bloom. Its
  * fragment shader reads the resolved main target from `u_src` on unit 0 at `gl_FragCoord` and writes the colour to
  * show, clamped to 0–1; with `graded` it also declares `GRADE_UNIFORMS_GLSL` and applies the exposure and
- * `GRADE_GLSL`, whose uniforms the device sets.
+ * `GRADE_GLSL`, whose uniforms the device sets. As the second pass of a frame (`present(pass, after)`) it reads the
+ * picture the first one made, already graded and clamped, and is asked for its program without the grade.
  */
 export interface PresentPass {
-  /** The program, with the grade (`graded`) or without. */
+  /** The program, with the grade (`graded`) or without. Make it once and hand out the same one every frame. */
   program(graded: boolean): Program;
-  /** Binds the pass's own textures (units 1 and up) and sets its uniforms, with `program` in use. */
+  /**
+   * Binds the pass's own textures (units 1 and up) and sets its uniforms, with `program` in use. It may call
+   * `Device.sceneDepth()` for the depth of the frame; it draws nothing itself.
+   */
   bind(program: Program): void;
   /** Called after the draw, to unbind what `bind` bound. */
   done(): void;
+  /**
+   * Optional. Frees what the pass made. `Engine.dispose` calls it for the pass made by `RendererOptions.present`; one
+   * handed over later (`Renderer.setPresentPass`) stays its maker's to dispose.
+   */
+  dispose?(): void;
 }
 
 /** Samples per pixel of the offscreen main target (what a canvas with antialiasing usually has). */
@@ -693,7 +704,7 @@ export class Device {
     gl.bindFramebuffer(gl.FRAMEBUFFER, direct ? fbo : resolveFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, resolved, 0);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return undo(direct ? 'The offscreen main target is incomplete' : 'The resolve target is incomplete');
-    return { fbo, color, depth, resolveFbo, resolved, width, height, format, samples, depthCopy: null };
+    return { fbo, color, depth, resolveFbo, resolved, width, height, format, samples, depthCopy: null, between: null };
   }
 
   /**
@@ -736,7 +747,36 @@ export class Device {
       this.textureGone(s.depthCopy.texture);
       this.untrack(s.depthCopy);
     }
+    if (s.between) {
+      gl.deleteFramebuffer(s.between.fbo);
+      gl.deleteTexture(s.between.texture);
+      this.textureGone(s.between.texture);
+      this.untrack(s.between);
+    }
     this.scene = null;
+  }
+
+  /** The `RGBA8` target between two present passes, of the main target's size; null when it cannot be made. */
+  private betweenTarget(s: SceneTarget): { texture: Texture; fbo: WebGLFramebuffer } | null {
+    if (s.between) return s.between;
+    const gl = this.gl;
+    const texture = tryCreateTexture(gl, { ...storage(gl, 'rgba8'), width: s.width, height: s.height });
+    if (!texture) return null;
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    this.noteBind(0, null);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    if (fbo) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    const complete = fbo !== null && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.boundFbo);
+    if (!complete) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(texture);
+      return null;
+    }
+    s.between = { texture, fbo };
+    this.track(s.between, 'targets', s.width * s.height * 4);
+    return s.between;
   }
 
   /**
@@ -784,33 +824,47 @@ export class Device {
    * target and copies the result to the canvas; in the standard mode the canvas was drawn directly and nothing
    * happens. Afterwards the canvas is the bound framebuffer in every mode, so `finish` reads from it. The copy changes
    * the viewport, the draw state and the texture on unit 0; the next frame sets them again. With `pass` the copy is
-   * drawn with the pass's program (`PresentPass`), which adds its own part, instead of the plain or graded copy.
+   * drawn with the pass's program (`PresentPass`), which adds its own part, instead of the plain or graded copy. With
+   * `after` too, the finished picture of `pass` goes into a target of its own (`RGBA8`, the drawing surface's size)
+   * and `after` copies that to the canvas; where that target cannot be made, `after` alone draws the main target.
    */
-  present(pass?: PresentPass): void {
+  present(pass?: PresentPass, after?: PresentPass): void {
     const s = this.scene;
     if (!s || !this.presentProgram || !this.offscreen()) return;
+    const between = pass && after ? this.betweenTarget(s) : null;
+    const first = after && !between ? after : pass;
     const grade = this.grade;
     let program: Program;
-    if (pass) program = pass.program(grade !== null);
+    if (first) program = first.program(grade !== null);
     else program = grade ? (this.gradeProgram ??= this.program('present (graded)', FULLSCREEN_VS, PRESENT_GRADE_FS)) : this.presentProgram;
-    const gl = this.gl;
     // Samples → one colour per pixel. Same size and same format on both sides, as a multisample resolve requires.
     if (!this.sceneResolved) this.resolveSamples(s, true);
     this.sceneResolved = false;
     // Resolved colour → canvas, as a plain draw: valid whatever format and antialiasing the canvas has.
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    this.boundFbo = null;
+    this.copyPicture(s, s.resolved, between ? between.fbo : null, program, grade, first);
+    if (between && after) this.copyPicture(s, between.texture, null, after.program(false), null, after);
+  }
+
+  /** Draws the picture `src` over the whole of `fbo` (null: the canvas) with `program`, the pass's when `pass` is given. */
+  private copyPicture(s: SceneTarget, src: Texture, fbo: WebGLFramebuffer | null, program: Program, grade: DisplayGrade | null, pass: PresentPass | undefined): void {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    this.boundFbo = fbo;
     gl.viewport(0, 0, s.width, s.height);
     this.setState({ depthTest: false, cullBack: false, blend: null, alphaToCoverage: false, polygonOffset: null });
     this.use(program);
-    this.texture(0, s.resolved);
+    this.texture(0, src);
     program.int('u_src', 0);
     if (grade) {
       program.set('u_gradeLift', { vec4: [grade.lift[0], grade.lift[1], grade.lift[2], grade.exposure] });
       program.set('u_gradeGamma', { vec4: [1 / Math.max(grade.gamma[0], 1e-3), 1 / Math.max(grade.gamma[1], 1e-3), 1 / Math.max(grade.gamma[2], 1e-3), grade.saturation] });
       program.set('u_gradeGain', { vec4: [grade.gain[0], grade.gain[1], grade.gain[2], grade.contrast] });
     }
-    if (pass) pass.bind(program);
+    if (pass) {
+      pass.bind(program);
+      // The first copy of the depth in `bind` (`sceneDepth`) empties the unit its texture is made on.
+      if (this.unitBinds[0] !== src) this.texture(0, src);
+    }
     this.drawFullscreen();
     this.texture(0, null);
     if (pass) pass.done();
@@ -905,6 +959,7 @@ export class Device {
     if (this.scene) {
       this.untrack(this.scene);
       if (this.scene.depthCopy) this.untrack(this.scene.depthCopy);
+      if (this.scene.between) this.untrack(this.scene.between);
       this.scene = null;
     }
     // The old context took every object with it. What is made again below is counted again there; what nobody can

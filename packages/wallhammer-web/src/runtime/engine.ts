@@ -20,7 +20,7 @@ import type { Canvas, CanvasSizeTarget, LoopClock, OrbitControl, OrbitInputOptio
 import { hexColor } from '../core/index.ts';
 import type { Palette } from '../core/index.ts';
 import { Device, createContext } from '../gpu/index.ts';
-import type { DisplayGrade, ProgramFault } from '../gpu/index.ts';
+import type { DisplayGrade, PresentPass, ProgramFault } from '../gpu/index.ts';
 import { Renderer } from '../render/index.ts';
 import type { BloomOptions, Layer, RendererOptions, SceneBounds } from '../render/index.ts';
 import { Environment, assembleFrameBlock, atmosphereSlot, cloudShadowSlot, skySlot } from '../env/index.ts';
@@ -364,8 +364,8 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
     // Precipitation with landing marks reads the depth, which a canvas in the standard mode cannot give.
     const precipitation = o.precipitation === true ? {} : o.precipitation ? o.precipitation : null;
     const readableDepth = (o.renderer?.readableDepth ?? false) || (precipitation !== null && precipitationNeedsDepth(precipitation, o.view)) || o.grade !== undefined;
-    // Bloom draws offscreen too (`RendererOptions.bloom`): the canvas is then made without antialiasing and depth.
-    const plainCanvas = readableDepth || (o.renderer?.bloom !== undefined && o.renderer.bloom !== false);
+    // Bloom and a present pass draw offscreen too: the canvas is then made without antialiasing and depth.
+    const plainCanvas = readableDepth || (o.renderer?.bloom !== undefined && o.renderer.bloom !== false) || o.renderer?.present !== undefined;
     this.device = new Device(createContext(o.canvas, o.renderer?.depth ?? 'standard', o.renderer?.samples, plainCanvas));
     this.device.shareShaderStages = o.shareShaderStages ?? false;
     this._maxPixelRatio = o.maxPixelRatio;
@@ -633,6 +633,18 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
   }
 
   /**
+   * Shows the frames through `pass` (a full-screen `PresentPass`, such as `PalettePass`), or as they are with null, and
+   * asks for a frame when that changed something; returns whether it did (`Renderer.setPresentPass`). Where a pass will
+   * be used, make the engine with one (`renderer.present`), so the canvas is made for it. The pass stays yours to
+   * dispose.
+   */
+  setPresentPass(pass: PresentPass | null): boolean {
+    const changed = this.renderer.setPresentPass(pass);
+    if (changed) this.loop.invalidate();
+    return changed;
+  }
+
+  /**
    * Renders right now with the current state (no ticks, no clock movement; the extraction hooks run with
    * `frameSeconds` 0). A frame asked for before it (`invalidate`, a clock or the weather that was set) is this one: no
    * second image follows.
@@ -695,8 +707,8 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
   /**
    * Stops the loop, detaches the observers and the input, takes every layer and every frame hook out of the renderer
    * and releases what the engine made itself: its own layers (sky, atmosphere, cloud shadows, cloud volume,
-   * precipitation; each through its `dispose`, where it has one) and bloom. Layers added through `add` stay the
-   * caller's to dispose. The device stays: `engine.device.dispose()` afterwards deletes everything it made.
+   * precipitation; each through its `dispose`, where it has one), bloom and the pass of `renderer.present`. Layers
+   * added through `add` stay the caller's to dispose. The device stays: `engine.device.dispose()` afterwards deletes everything it made.
    */
   override dispose(): void {
     if (this.disposed) return;
@@ -707,6 +719,7 @@ export class Engine<V extends EngineView = EngineView> extends HeadlessEngine {
     // The engine's own layers in the reverse of the order they were made.
     const own: (Layer | null)[] = [this.precipitation, this.cloudVolume, this.cloudShadows, this.atmosphere, this.sky];
     for (const layer of own) layer?.dispose?.();
+    this.renderer.disposePresentPass();
     this.renderer.bloom?.dispose();
     super.dispose();
   }

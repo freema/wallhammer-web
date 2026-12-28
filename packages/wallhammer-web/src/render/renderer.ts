@@ -29,7 +29,7 @@ import { depthViewProj, newCornerRays, newOrthoFrame } from '../base/view.ts';
 import type { CullVolume, DepthMode, DepthProjection, Ray, View } from '../base/view.ts';
 import type { InstanceBounds, InstanceData, MeshData, TextureData } from '../base/data.ts';
 import type { BakeDesc, DrawState, MaterialDesc, PassName, ShaderSource, Uniforms } from '../base/material.ts';
-import type { DepthTarget, Device, InstanceBuffer, MainSamples, Mesh, Program, Texture, UniformBlock } from '../gpu/index.ts';
+import type { DepthTarget, Device, InstanceBuffer, MainSamples, Mesh, PresentPass, Program, Texture, UniformBlock } from '../gpu/index.ts';
 import { UBO_BINDING } from '../gpu/index.ts';
 import { LOCAL_UP_DEFINE, LOCAL_UP_FLOATS, LOCAL_UP_GLSL, LOCAL_UP_MEMBER, LOG_DEPTH_EPILOGUE, LOG_DEPTH_PRELUDE, NOISE, PIXEL_SIZE_GLSL, frameBlockFloats, shaderHeader } from './glsl.ts';
 import type { RadialUp } from '../base/up.ts';
@@ -315,6 +315,15 @@ export interface RendererOptions {
    * it has no effect: the picture is then drawn in 8 bits a channel already. Default false.
    */
   packedColor?: boolean;
+  /**
+   * Makes the pass that draws the finished picture to the canvas (`PresentPass` of gpu) in place of the plain copy: a
+   * full-screen look such as `PalettePass`. Called once, when the renderer is made. The main target is then drawn
+   * offscreen as with `readableDepth`, so the pass may read `Device.sceneDepth()`; create the context with
+   * `createContext(canvas, depth, samples, true)` (the engine does). With `bloom` the pass gets the picture with the
+   * glow, already graded. The `data` mode skips it. Change or leave it out while running with
+   * `Renderer.setPresentPass`. Default: none, and nothing changes.
+   */
+  present?: (device: Device) => PresentPass;
   /**
    * What happens when a layer leaves a held texture unit (`TEXTURE_UNITS` of base: the shadow map, the cloud shadow
    * texture, the atmosphere's tables, the light horizon) with another texture after its `prepare` or `draw`. Default
@@ -717,6 +726,10 @@ export class Renderer {
   readonly heldClashes: HeldUnitClash[] = [];
   /** Bloom (`RendererOptions.bloom`), or null when it is off. */
   readonly bloom: BloomPass | null = null;
+  /** The pass that shows the picture now (`setPresentPass`), and the one `RendererOptions.present` made. */
+  private shownBy: PresentPass | null = null;
+  private readonly madePresent: PresentPass | null = null;
+  private presentDisposed = false;
 
   private shadowSoftnessM: number;
   private shadowMapSize: number;
@@ -851,6 +864,10 @@ export class Renderer {
       // Without half floats now, the renderer stays without them: the `emission` include is fixed below, so a context
       // restored with them must not start glowing either.
       if (!this.bloom.halfFloat) device.setSceneFormat('rgba8');
+    }
+    if (options.present) {
+      device.setReadableDepth(true);
+      this.shownBy = this.madePresent = options.present(device);
     }
     this.depthNearM = options.depthNearM ?? 0.1;
     this.heldUnits = options.heldUnits ?? 'restore';
@@ -1919,13 +1936,42 @@ export class Renderer {
     return this.bloom?.set(o) ?? false;
   }
 
-  /** Shows the frame: through bloom when it is on (not for the `data` pass), otherwise as the device does. */
+  /** The pass that draws the finished picture to the canvas, or null for the plain copy. */
+  get presentPass(): PresentPass | null {
+    return this.shownBy;
+  }
+
+  /**
+   * Shows the frames from the next one on through `pass`, or as they are with null. Returns whether that changed
+   * something, so the frame should be drawn again. A renderer made without `RendererOptions.present` draws its main
+   * target offscreen from here on; its canvas was made for drawing into and keeps antialiasing and depth it no longer
+   * needs, so give the option where a pass will be used. The pass stays the caller's to dispose.
+   */
+  setPresentPass(pass: PresentPass | null): boolean {
+    if (pass === this.shownBy) return false;
+    if (pass) this.device.setReadableDepth(true);
+    this.shownBy = pass;
+    return true;
+  }
+
+  /**
+   * Takes the present pass out and disposes the one `RendererOptions.present` made (`Engine.dispose` calls it). Frames
+   * drawn afterwards are shown without a pass.
+   */
+  disposePresentPass(): void {
+    this.shownBy = null;
+    if (this.presentDisposed) return;
+    this.presentDisposed = true;
+    this.madePresent?.dispose?.();
+  }
+
+  /** Shows the frame: through bloom, then the present pass, where they are on (not for the `data` pass). */
   private present(view: View): void {
-    if (this.bloom && this.mode === 'color') this.bloom.present(view);
-    else {
+    if (this.mode !== 'color') {
       this.bloom?.skip();
       this.device.present();
-    }
+    } else if (this.bloom) this.bloom.present(view, this.shownBy ?? undefined);
+    else this.device.present(this.shownBy ?? undefined);
   }
 
   /** Renders one frame. Called synchronously, independent of the browser's timer. */

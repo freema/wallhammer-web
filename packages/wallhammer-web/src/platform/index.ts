@@ -5,6 +5,8 @@
 
 export { canvasPixelRatio, observeCanvasSize, resizeCanvas, syncCanvasSize } from './canvas.ts';
 export type { Canvas, CanvasSizeTarget } from './canvas.ts';
+export { bindPixelSize } from './pixel-canvas.ts';
+export type { PixelSizeBinding, PixelSizeOptions } from './pixel-canvas.ts';
 export { bindCameraInput, bindOrbitInput } from './input.ts';
 export type { CameraInputOptions, OrbitControl, OrbitInputOptions, PointerPlace, PointerTool, ToolGesture, ViewChangeKind, ViewControl } from './input.ts';
 export { FrameLoop, pageHidden } from './loop.ts';

@@ -1,0 +1,21 @@
+{
+  "name": "wallhammer-example-pixel-look",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "A 3D scene drawn as pixel art on wallhammer-web: whole-number pixels, a palette with an ordered dither, a hull on a winding river under a chase camera.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "wallhammer-web": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
+  }
+}

@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Added
+
+- `RendererOptions.present`, `Renderer.presentPass`, `Renderer.setPresentPass`, `Renderer.disposePresentPass` and `Engine.setPresentPass`: a full-screen pass (`PresentPass` of `gpu`) that draws the finished picture to the canvas. It comes after bloom and the grade, may read `Device.sceneDepth()`, and survives a context loss. `Device.present` takes a second pass (`after`), and `PresentPass` has an optional `dispose`. Without the option nothing changes. See [A pass that shows the picture](packages/wallhammer-web/docs/rendering.md#a-pass-that-shows-the-picture).
+- `PalettePass` (`wallhammer-web/render`): the picture in a list of up to 64 colours with an ordered dither; `paletteDitherColors`, `paletteDitherIndex`, `PALETTE_DITHER_GLSL`, `PALETTE_DITHER_CAPACITY` and `DITHER_THRESHOLD_GLSL` (`wallhammer-web/core`) are its arithmetic on the CPU and in GLSL.
+- `bindPixelSize` (`wallhammer-web/platform`): a canvas shown in whole drawn pixels without smoothing. `pixelSizeRatio`, `pixelSizeSteps` and `pixelSizeAt` (`wallhammer-web/core`) give the pixel ratios of whole sizes, also as the steps of a `PixelBudget`. See [Whole drawn pixels](packages/wallhammer-web/docs/rendering.md#whole-drawn-pixels).
+- The guide [A 3D scene as pixel art](packages/wallhammer-web/docs/cookbook.md#a-3d-scene-as-pixel-art) and the example `pixel-look`.
+
+### Fixed
+
+- `Device.sceneDepth()` called for the first time inside `PresentPass.bind` no longer takes the picture off unit 0.
+
 ## 0.15.0
 
 ### Added

@@ -21,7 +21,7 @@ Another host port: `EXAMPLES_PORT=5291 docker compose up -d` (5280 is left to th
 
 ## Pages
 
-- http://localhost:5281/ lists the examples; http://localhost:5281/<name>/ serves `examples/<name>`: `minimal-3d`, `map`, `destruction`, `endless` (second page `/endless/sphere.html`), `planet`, `system`, `fantasy-village`, `movement`, `outpost`, `rivers`.
+- http://localhost:5281/ lists the examples; http://localhost:5281/<name>/ serves `examples/<name>`: `minimal-3d`, `map`, `destruction`, `endless` (second page `/endless/sphere.html`), `planet`, `system`, `fantasy-village`, `movement`, `outpost`, `pixel-look`, `rivers`.
 - The live demos, built from `main`: https://freema.github.io/wallhammer-web/ and `/wallhammer-web/<name>/`.
 
 Check that a page answers (prints `200`):
@@ -119,6 +119,7 @@ A command of the page with a built-in's name replaces it (`settled` in `endless`
 | `hold(input, s)` (the input also takes `trot` riding and `throttle`, `brake`, `steer`, `handbrake` driving), `freeze(on)`, `walkTo`, `teleport`, `state()`, `setWire(on)`, `stations()`, `moveProfile(name?)`, `figure()`, `traces(clear?)`; `ride(on?, instant?)`, `riding()`; `drive(car?, on?, instant?)`, `driving()`, `roofLoad(on?, car?)`; `glide(on?, instant?)`, `gliding()` (`hold` takes `beat`, `flare`, `use`) | `movement` |
 | `movieStart()`, `movieStop()`, `movieActive()`, `movieSeek(t)`; `walkStart()`, `walkStop()`, `walkActive()`, `walkState()`, `walkTo(x, z, s, o?)`, `walkTeleport(x, y, z, yaw?)`, `walkFirstPerson()`, `walkSolids()`; `setEvening(on)`, `setBloom(o)`, `inspect(filter)` | `fantasy-village` |
 | `mode()`, `setMode('orbit'\|'free')` (`F` or `#free`), `freeState()`, `progress()`, `checks()` (the water plan's numbers), `brooks()`, `paths()`, `walkers()`, `following()`, `follow(i)` | `rivers` |
+| `run(on)`, `advance(seconds, step?)` (holds the hull, moves it on in even steps and draws), `pixelSize(k)` | `pixel-look` |
 | `resetCamera()`, `setPaused(on)`, `tick()`, `inspect(filter)` | `outpost` |
 | `setSun(deg)`, `sun()`, `setDescent(t)`, `descentSeconds()`, `drive(o)`, `tallest()` | `neon-city` |
 

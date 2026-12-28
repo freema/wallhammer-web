@@ -20,7 +20,7 @@ A module imports only modules of a **lower** layer, never one of its own layer. 
 | 3 | `gen-vegetation` | Content module: vegetation placement and meshes, their material, the sway slot. |
 | 3 | `gen-plan` | Coarse plans over a sphere or a plane: node grids, drainage, lines, least-cost ways, sites, plots. Not a content module; imports only `base` and `gen-core`. |
 | 4 | `gpu` | The only module with WebGL2: `Device`, programs, buffers, textures, meshes, bakes, targets, GPU memory accounting. |
-| 5 | `render` | `Renderer`, passes, shadows, the layers, point lights, noise volumes on the GPU, bloom, shader includes, the ready lit materials. |
+| 5 | `render` | `Renderer`, passes, shadows, the layers, point lights, noise volumes on the GPU, bloom, the palette pass, shader includes, the ready lit materials. |
 | 5 | `camera` | The rigs (`SteppedOrthoRig`, `PerspectiveOrbitRig`, `FreeRig`, `FollowRig`, `ChartFollowView`) and keyframed paths. |
 | 5 | `env` | `Environment` (clocks, sun, light, weather, wind, clouds), `assembleFrameBlock`, and the sky, atmosphere, cloud and precipitation models on the CPU and in GLSL. |
 | 5 | `world` | Picking, the collision world and the bodies over it (`Walker`, `ChartWalker`, `WheeledBody`, `FlyingBody`), solids of loaded cells, streaming without the GPU (`StreamingManager`, cell providers, the WHC1 format). |
@@ -41,7 +41,7 @@ A module imports only modules of a **lower** layer, never one of its own layer. 
 - Of the engine they import only `base`, `core`, `gen-core`, `gen-mesh` and `gen-tex` (`CONTENT_MAY_IMPORT`; the last two are their own layer). `earcut` is the package's one runtime dependency; the check does not police npm imports.
 - They do not import each other, an app or the root entry.
 - No other engine module imports them, and the root entry does not re-export them.
-- Apps may import them, and so may the examples outside `ENGINE_ONLY_EXAMPLES` (`minimal-3d`, `map`, `endless`, `planet`, `fantasy-village`, `movement`, `outpost`, `rivers`, and `examples/shared`). `destruction` and `system` use them. `neon-city` uses none but is not in the enforced set.
+- Apps may import them, and so may the examples outside `ENGINE_ONLY_EXAMPLES` (`minimal-3d`, `map`, `endless`, `planet`, `fantasy-village`, `movement`, `outpost`, `pixel-look`, `rivers`, and `examples/shared`). `destruction` and `system` use them. `neon-city` uses none but is not in the enforced set.
 
 The season and snow slots belong to `gen-ground`; the vegetation and structure shaders read them too. An app that draws vegetation registers those two slots together with the sway slot of `gen-vegetation`.
 

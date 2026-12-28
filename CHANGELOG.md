@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.15.0
+
 ### Added
 
 - `bindCameraInput` tells fingers apart, each part on request: `twoFingers` (pan and pinch, the ground stays under the fingers), `onTap` with `tapMs` and `tapSlopPx`, `zoom: 'step-at-pointer' | 'smooth'` (around the pointer, trackpad pinch included), `fling` after a flick, `turn: 'glide'`, and `tool`, a `PointerTool` that shares the pointer: one finger or the primary button is the tool's, two fingers and the other buttons the camera's, and a `ToolGesture` changes hands with `claim` and `release`. `keyTarget: null` binds no keys, and `onChange` may be left out. Without these options nothing changes. See [`bindCameraInput`](packages/wallhammer-web/docs/cameras.md#bindcamerainput).

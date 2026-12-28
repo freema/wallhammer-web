@@ -130,6 +130,16 @@ export function boxInVolume(b: Box3, v: CullVolume): boolean {
   return Math.abs(uy) <= v.halfH + ur;
 }
 
+/** Whether a ball reaches into the volume: a cheap test for things that move, culled one by one by their owner. */
+export function ballInVolume(x: number, y: number, z: number, radius: number, v: CullVolume): boolean {
+  if (v.kind === 'frustum') {
+    for (const [nx, ny, nz, d] of v.planes) if (nx * x + ny * y + nz * z + d < -radius) return false;
+    return true;
+  }
+  const { right, up } = v.axes;
+  return Math.abs(right[0] * x + right[1] * y + right[2] * z - v.cx) <= v.halfW + radius && Math.abs(up[0] * x + up[1] * y + up[2] * z - v.cy) <= v.halfH + radius;
+}
+
 /** Distance from a point to an axis-aligned box (0 inside). */
 export function distanceToBox(p: Vec3, b: Box3): number {
   let s = 0;

@@ -1,6 +1,6 @@
 // Layer 5, render: the renderer (passes, shadow map, layers), materials, texture bakes, shared GLSL pieces, the
 // shadow pass shaders, culled mesh pieces, instances in cells with levels of detail, instanced rigs and bloom, shader
-// includes that bring what they need, ready lit materials.
+// includes that bring what they need, ready lit materials (lit by the pixel and by the vertex).
 
 export { NOISE, PIXEL_SIZE_GLSL, frameBlockFloats, shaderHeader } from './glsl.ts';
 export type { FrameSlotSizes, FrameSlotsGlsl, HeaderExtra } from './glsl.ts';
@@ -9,8 +9,8 @@ export { InstancedLayer, Material, MeshLayer, Renderer, SHADOW_MAP_UNIT, cullIns
 export { PieceLayer } from './pieces.ts';
 export { checkInclude, expandIncludes } from './includes.ts';
 export type { ExpandedSource, IncludeEntry, IncludeOptions } from './includes.ts';
-export { litMaterial, slopeShadedMaterial } from './lit-material.ts';
-export type { LitMaterialOptions, SlopeShadedOptions } from './lit-material.ts';
+export { litMaterial, slopeShadedMaterial, vertexLitMaterial } from './lit-material.ts';
+export type { FixedLight, LitMaterialOptions, SlopeShadedOptions, VertexLitMaterialOptions } from './lit-material.ts';
 export { BloomPass } from './bloom.ts';
 export type { BloomStats } from './bloom.ts';
 export { BLOOM_MAX_LEVELS, DEFAULT_BLOOM, DOWN_BOXES, DOWN_TAPS, UP_TAPS, bloomBytes, bloomCpu, bloomLevels, compositeCpu, resolveBloom, softThreshold } from './bloom-plan.ts';
@@ -21,6 +21,8 @@ export { POINT_LIGHTS_BINDING, POINT_LIGHTS_PER_DRAW, PointLightSet, pointLights
 export type { PointLight, PointLightSetOptions } from './point-lights.ts';
 export { INSTANCE_SET_FLOATS, INSTANCE_SET_GLSL, INSTANCE_SET_LAYOUT, InstanceSetLayer, instanceSet, instanceSetAttribs, pushInstance, writeInstance } from './instance-sets.ts';
 export type { InstanceSet, InstanceSetLayerOptions } from './instance-sets.ts';
+export { StandingSetLayer } from './standing-sets.ts';
+export type { StandingSetLayerOptions } from './standing-sets.ts';
 export { ParticleLayer } from './particles.ts';
 export type { ParticleBurstStats, ParticleCounts, ParticleLayerOptions, ParticleSource } from './particles.ts';
 export { CONTACT_TRAIL_ATTRIBS, CONTACT_TRAIL_DEFAULT_SHADE, ContactTrailLayer, contactTrailMaterial } from './contact-trail.ts';

@@ -49,6 +49,7 @@ A layer implements `Layer`:
 | `PieceLayer` | Many meshes with their own boxes: tiles, chunks. | Each piece by its box (`{ mesh, min, max }`). | One draw per kept piece. `add` and `remove` mark it stale. `drawn`: pieces in the last colour or data pass; `bytes`: their GPU buffers. `order: 'front-to-back'` sorts by depth of the box centre (default `'added'`). `lights`: a point light list per piece. |
 | `InstancedLayer` | A few thousand instances. | Each instance as an upright segment (`bounds.position`, `bounds.height`) widened by `bounds.radius`; kept ones are copied to the GPU. | `batches = [{ lods, instances, all, uniforms }]` with meshes from `renderer.createMesh(shape, material, instances)`. The view cull picks one level with `levelOfDetail()`; shadows use level 0. Under radial up pass `upCenter: () => renderer.upCenter()`. |
 | `InstanceCellLayer` | Many thousands of instances over a large area. | Each cell of `splitInstanceCells(data, { stride, bounds, cellM })` (`gen-core`) as one box. | `addGroup(lods, cells, layout, uniforms?)`. A cell picks its level and thinning tier by distance (`detail: { lodSteps, tierSteps }`). Shadows use level 0. An orthographic view uses one distance, `orthoDistance(view)`, default `view.metresPerPixel × view.dpr × 1100` metres. |
+| `StandingSetLayer` | Thousands of standing copies, each with a matrix of its own. | By chunks of `chunkM` metres. | One draw per set and pass ([Copies that stand](#copies-that-stand)). |
 | `InstanceSetLayer`, `ParticleLayer`, `ContactTrailLayer` | Moving meshes, particles, marks. | – | [Point lights, particles and instance sets](#point-lights-particles-and-instance-sets). |
 | `TransientLayer` | Pieces on closed-form tracks driven by `u_time.x`, plus dust puffs ([Destruction](destruction.md)). | – | Nothing is integrated per frame. Constructed with `clock: () => animationTimeS` it redraws the shadow map while a batch moves; without a clock, invalidate the shadows yourself. |
 
@@ -213,6 +214,52 @@ console.log(painted.passes.shadow, ground.name); // 'depth', …
 | `surfaceAir(display, worldPos)` | `aerialPerspective(applyFog(display, worldPos), worldPos)`. |
 | `shadeSurface(albedo, n, worldPos, sun, ao)` | `surfaceAir(toDisplay(surfaceLight(…)), worldPos)`; also with `extra`. |
 | `shadeSurface(albedo, n, worldPos)` | The same with `sun = sunVisibility(worldPos, n, 1.0)` and `ao` 1. |
+
+### Lit at the vertices
+
+`vertexLitMaterial(options)` works the same light out in the vertex shader: colour, tint, sun and sky, display curve, fog and haze, once in the sun and once in the shade. A pixel only mixes the two by the sun that reaches it. It takes the options of `litMaterial`, `light`, `alpha` and `pixel` (below), and `receive`, the shadows on the surface:
+
+| `receive` | Per pixel | Shadows |
+| --- | --- | --- |
+| `'sharp'` (default) | One shadow lookup and the cloud shadow | A hard edge. |
+| `'soft'` | 16 shadow lookups and the cloud shadow | As `litMaterial`. |
+| `'vertex'` | Nothing | Looked up once per vertex: as fine as the mesh. A vertex that lies under other ground is dark and darkens its whole triangle (a plane of water under hills), so give such a surface `'sharp'` or `'none'`. |
+| `'none'` | Nothing | None on the surface; it still casts with `castShadows`. |
+
+```ts
+import { CELL_SURFACE_LAYOUT } from 'wallhammer-web';
+import { vertexLitMaterial } from 'wallhammer-web/render';
+
+const board = vertexLitMaterial({ name: 'board', layout: CELL_SURFACE_LAYOUT }); // the vertex colour
+const pieces = vertexLitMaterial({ name: 'pieces', layout: CELL_SURFACE_LAYOUT, instanced: true, receive: 'none' });
+console.log(board.passes.shadow, pieces.attribs.i_m0); // 'depth', 3
+```
+
+- **Take it** for low-poly meshes with a normal per face, on devices short of pixels. A face's light is even anyway, so the picture is nearly that of `litMaterial`.
+- **Keep `litMaterial`** where normals bend over large triangles, where `albedo` draws a pattern finer than the mesh (`slopeShadedMaterial`), near point lights, and where meshes have more vertices than the pixels they cover.
+- `albedo`, `declarations` and `includes` belong to the vertex shader here: no `dFdx`, no `fwidth`, no `gl_FragCoord`. Fog is even only as far as the mesh is fine: split a plane that reaches to the horizon.
+
+**A light of its own.** With `light` the material leaves the environment out: a sun and a half-sphere of sky that never change, and the colours reach the canvas as `albedo` × light, without tint, display curve, fog or haze. It is for a drawn look, where the shadows are part of the picture (dark patches on the ground) and the colours are picked in an image editor. `receive` is then `'none'`. `alpha` says how solid the surface is (blending is set in `state`), and `pixel` adds what has to be finer than the mesh:
+
+```ts
+import { CELL_SURFACE_LAYOUT } from 'wallhammer-web';
+import type { FixedLight } from 'wallhammer-web/render';
+import { vertexLitMaterial } from 'wallhammer-web/render';
+
+const light: FixedLight = { toSun: [-0.35, 0.74, 0.58], sun: [0.56, 0.5, 0.36], sky: [0.58, 0.62, 0.72], ground: [0.5, 0.52, 0.6] };
+const plain: FixedLight = { sun: [0, 0, 0], sky: [1, 1, 1], ground: [1, 1, 1] }; // the colours as they are
+const glass = { blend: { src: 'src-alpha', dst: 'one-minus-src-alpha' } } as const;
+
+const houses = vertexLitMaterial({ name: 'houses', layout: CELL_SURFACE_LAYOUT, light });
+// With depthFunc 'less' patches at one height darken a place once, however many overlap.
+const shade = vertexLitMaterial({ name: 'shade', layout: CELL_SURFACE_LAYOUT, light: plain, albedo: [0.1, 0.13, 0.25], alpha: 0.27, state: { ...glass, depthFunc: 'less' } });
+const water = vertexLitMaterial({ name: 'water', layout: CELL_SURFACE_LAYOUT, light, pixel: 'col += 0.1 * step(0.97, sin(v_world.z + u_time.x));' });
+console.log(houses.name, shade.state, water.name);
+```
+
+A face gets `ground` from below to `sky` from above by how far its normal points up, plus `sun` × the cosine to `toSun`. A channel whose sum is over 1 clips on a bright colour.
+
+### Glow in a lit material
 
 Add a glow between the display curve and the air with the parts: `vec3 c = toDisplay(surfaceLight(col, n, v_world, sun, ao)); c += glow; o_color = vec4(surfaceAir(c, v_world), 1.0);`. A material lit by the atmosphere writes its own light ([The atmosphere](#the-atmosphere)).
 
@@ -749,7 +796,7 @@ An `InstanceSet` is one mesh in its own coordinates and `capacity` records of `I
 - **Shadows.** The layer is a dynamic caster. `shadowDirty()` is true when a casting set was uploaded, added, removed, shown or hidden. The renderer then draws the dynamic layers over the kept static map, in every shadow mode. A layer without a shadow pass or without casting sets never reports dirty, but adding the first dynamic layer or removing the last still refits the map once.
 - **Sets that stand.** `new InstanceSetLayer(renderer, { material, shadowCasters: 'static' })` is a layer of static casters (a quay, a cairn, a jetty): its sets are part of the kept map, also in the shadow kind `'static'`, which leaves a dynamic layer out. It never reports dirty, so an upload after a moved render origin draws no shadow. Adding or removing a casting set draws the shadows again; when a casting set is moved, shown, hidden, emptied or filled, call `renderer.invalidateShadows()`. Keep what moves in a dynamic layer of its own.
 - **Sharing.** One set may be added to several layers of one renderer (a fill and an outline with `cull: 'front'`). They share the GPU instance buffer: the first layer to upload clears `dirty`. The buffer is deleted when the last layer removes the set.
-- The layer does not cull. `FrameStats.instancesVisible` sums the records of visible sets at the last view cull, once per layer.
+- The layer does not cull; for thousands that stand see [Copies that stand](#copies-that-stand). `FrameStats.instancesVisible` sums the records of visible sets at the last view cull, once per layer.
 
 <!-- check: wrap -->
 ```ts
@@ -769,6 +816,35 @@ edge.add(set); // the same records, uploaded once
 renderer.add(fill);
 renderer.add(edge);
 ```
+
+### Copies that stand
+
+`StandingSetLayer` draws the same instance sets with the same material, for thousands of copies that stay where they are. It sorts the records into chunks of space (`chunkM`, default 32 m) and draws those of the chunks that reach into the view, or into the shadow map.
+
+<!-- check: wrap -->
+```ts
+import type { MeshData } from 'wallhammer-web/base';
+import { StandingSetLayer, instanceSet, pushInstance } from 'wallhammer-web/render';
+import type { Material, Renderer } from 'wallhammer-web/render';
+declare const renderer: Renderer;
+declare const surface: Material;
+declare const stone: MeshData;
+
+const stones = instanceSet(stone, 5000);
+for (let i = 0; i < 4000; i++) pushInstance(stones, [1, 0, 0, 0, 1, 0, 0, 0, 1, (i % 80) * 9, 0, Math.floor(i / 80) * 9]);
+const layer = new StandingSetLayer(renderer, { material: surface, chunkM: 40 });
+layer.add(stones);
+renderer.add(layer);
+pushInstance(stones, [1, 0, 0, 0, 1, 0, 0, 0, 1, 4, 0, 4]); // later: sorted again and in the shadow map in the next frame
+console.log(layer.drawnInstances, layer.instances);
+```
+
+- **Changes.** Push, overwrite, set `count` and `dirty`; `visible` and `castShadow` count too. The whole set is sorted again and the shadow map drawn again, so keep what moves in an `InstanceSetLayer`. Do not add one set to two layers.
+- **Cost.** One draw per set and pass, as before. With an orthographic view the choice has a margin of half a chunk and holds while the view stays inside it. A quarter of what the view shows across is a good `chunkM`.
+- **Bounds** come from `a_pos` (three `f32`). Give `add(set, box)` the box when the positions are packed or the shader moves vertices.
+- **Memory.** 64 bytes a record of capacity for the view, the same for the shadow pass, and the sorted copy on the CPU (`bytes` counts the two GPU buffers).
+
+Measured with 8,000 copies in 8 sets over 1 km² under a phone's picture of 98 × 211 m, panning, on the fake device in Node (`pnpm check:render standing`): `InstanceSetLayer` sends all 8,000 through the vertex shader in each pass; `StandingSetLayer` 555, in the same 16 draws, and uploads 14 KiB a frame on average (in 57 of 60 frames nothing). The time of a frame on the CPU is the same within the noise (0.2 to 0.5 ms).
 
 ## Instances near the viewer
 
@@ -911,7 +987,9 @@ A phone has as many pixels as a desktop screen and a much slower graphics card. 
 | --- | --- |
 | `renderer: { samples: 0 }` | The samples and their resolve: 13 ms of a frame at 1.6 pixels per CSS pixel on a Mali-G52. Small pixels hide most of the stairs. |
 | `PixelBudget` with `setMaxPixelRatio` | What is left: the frame time follows the number of pixels. Give it `start: 1` and keep the ratio it found for the next visit. |
-| `renderer: { packedColor: true }` | Half the main target's and the bloom's memory traffic (`'rg11b10f'`); smooth bright gradients show faint steps. |
+| `renderer: { bloom, packedColor: true }` | Half the main target's and the bloom's memory traffic (`'rg11b10f'`); smooth bright gradients show faint steps. Only with `bloom`: without it the picture is drawn in 8 bits a channel already, on the canvas or offscreen, and the option has no effect. |
+| `vertexLitMaterial` | The light, the fog and the filter of the shadows in every pixel ([Lit at the vertices](#lit-at-the-vertices)). |
+| `StandingSetLayer` | The vertices of standing copies outside the view and the shadow map ([Copies that stand](#copies-that-stand)). |
 | `skyTile: true`, `ParticleLayer`'s `noiseTile` | The noise of clouds and smoke, computed in every pixel otherwise ([Noise from a tile](generators.md#noise-from-a-tile)). |
 | `weldMesh`, then `chunkMeshes` and a `PieceLayer` | Vertices drawn three times, and everything outside the view. |
 
@@ -955,7 +1033,7 @@ Start from `{ ...DEFAULT_DISPLAY_GRADE, saturation: 1.1 }` and call `engine.inva
 - **Emission.** `#include <emission>` gives `vec3 emission(vec3 c)`: `c` (not below 0) when the renderer was made with bloom on a card with half-float targets, else `vec3(0)`. Add it to the display colour after `toDisplay` and the fog: `o_color = vec4(c + emission(vec3(1.6, 0.5, 0.2)), 1.0);`. In `gen-arch`: `structureMaterial(…, { emission: true })`, `massingMaterial(dims, { emission: true })`.
 - **Stats.** `renderer.bloom?.stats()`: `active`, `format`, the settings, the level count, `bytes`, and with `measure = true` the pass's GPU time where `EXT_disjoint_timer_query_webgl2` exists.
 - **Fallbacks.** A driver that will not complete the half-float target gets it without samples, then an `RGBA8` target and no glow (`stats().format`).
-- **Memory.** The main target takes width × height × (max(1, samples) × 12 + 8) bytes, without samples × 12; the chain `bloomBytes(levels)`. With `renderer: { packedColor: true }` a colour takes 4 bytes instead of 8, here and in the chain (`bloomBytes(levels, 4)`).
+- **Memory.** The main target takes width × height × (max(1, samples) × 12 + 8) bytes, without samples × 12; the chain `bloomBytes(levels)`. With `packedColor: true` beside `bloom` a colour takes 4 bytes instead of 8, here and in the chain (`bloomBytes(levels, 4)`).
 - **Limits.** No volumetric light, lens flares or automatic exposure. The sun and moon discs do not call `emission`. Emission is not fogged. Leave `measure` off while a tool times whole frames.
 - **A pass of your own after the scene** implements `PresentPass` (`gpu`): `program(graded)`, `bind(program)` (units from 1; unit 0 holds the picture), `done()`. It reads the resolved picture from `Device.resolveScene()` and fills its targets with `Device.fill`.
 

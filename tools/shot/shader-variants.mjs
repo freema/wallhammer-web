@@ -31,4 +31,11 @@ export const SHADER_VARIANTS = [
   'fantasy-village#cs=0',
   // Bloom: the half-float main target, the chain's prefilter, down and up programs and the composite present.
   'fantasy-village#bloom=1&e=1',
+  // The surfaces lit at the vertices with the other ways to receive shadows, and with the lookup of the cascades.
+  'map#receive=soft',
+  'map#receive=vertex',
+  'map#receive=vertex&shadows=cascades',
+  'map#shadows=cascades',
+  // The fixed light and the statements at the end of the pixel shader.
+  'map#lit=fixed',
 ];

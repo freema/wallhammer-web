@@ -21,7 +21,7 @@ Another host port: `EXAMPLES_PORT=5291 docker compose up -d` (5280 is left to th
 
 ## Pages
 
-- http://localhost:5281/ lists the examples; http://localhost:5281/<name>/ serves `examples/<name>`: `minimal-3d`, `destruction`, `endless` (second page `/endless/sphere.html`), `planet`, `system`, `fantasy-village`, `movement`, `outpost`, `rivers`.
+- http://localhost:5281/ lists the examples; http://localhost:5281/<name>/ serves `examples/<name>`: `minimal-3d`, `map`, `destruction`, `endless` (second page `/endless/sphere.html`), `planet`, `system`, `fantasy-village`, `movement`, `outpost`, `rivers`.
 - The live demos, built from `main`: https://freema.github.io/wallhammer-web/ and `/wallhammer-web/<name>/`.
 
 Check that a page answers (prints `200`):

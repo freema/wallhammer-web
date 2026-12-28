@@ -18,7 +18,7 @@ Every rig is made as `new XRig(setup, options?)`: `setup` holds its fixed number
 | `cullVolume()` | A box (orthographic) or a frustum (perspective), for culling. |
 | `key()` | A cache key for work that depends on the view; part of the shadow key. |
 
-A rig may ignore `out`: use the returned value. The built-in rigs round the numbers in `key()` and leave some setup values out (the orthographic rig's `refHeight`, the orbit rig's field of view).
+A rig may ignore `out`: use the returned value. The built-in rigs round the numbers in `key()` and leave some setup values out (the orbit rig's field of view).
 
 A custom rig implements this contract; for `createEngine` its `width`, `height` and `dpr` must be writable (`EngineView`).
 
@@ -30,7 +30,7 @@ Pixel units: `screenRay(px, py)` and `project(p)` use physical pixels from the t
 
 ## `SteppedOrthoRig`
 
-An orthographic view with four rotations in 90° steps and a table of fixed zoom levels.
+An orthographic view with four rotations in 90° steps and a table of fixed zoom levels. It can also stand at any scale between and beyond them, and it owns the camera's motion ([below](#motion-of-the-stepped-rig)).
 
 | `CameraSetup` | Meaning |
 | --- | --- |
@@ -55,7 +55,112 @@ Fields: `rotation` (0–3), `zoom`, `centerX`, `centerZ`, `refHeight` (the plane
 
 `bounds` defaults to 0…1 on both axes and clamps the centre: set it first, or panning seems broken.
 
-`bindCameraInput(canvas, view, { onChange, onHome? })` binds drag pan, wheel and `+`/`−` zoom, `Q`/`E` rotation, arrow keys and `0` (calls `onHome`). It returns the function that unbinds.
+`key()` names the rotation, the level, the centre and the size. A gliding turn, a scale off the table, tables replaced with `setSetup`, `refHeight` and a pixel ratio other than 1 add the angles, the scale and the height, so shadows and culling follow. A rig derived from this one need not override it.
+
+### Picking from this view
+
+`screenRay(px, py)` starts in the plane through the view's centre (at `refHeight`), across the viewing direction. In the lower half of the picture that plane lies below `refHeight`, and under high ground it lies inside the ground. A search that walks forward from the origin, such as `heightPick`, then starts under the terrain and finds nothing. Start it further back with the third argument, `screenRay(px, py, backM)`:
+
+<!-- check: wrap -->
+```ts
+import type { SteppedOrthoRig } from 'wallhammer-web/camera';
+import { heightPick } from 'wallhammer-web/runtime';
+declare const view: SteppedOrthoRig;
+declare const heightAt: (x: number, z: number) => number;
+
+const pick = heightPick(heightAt, { topM: 60 });
+// Half the height of the picture in metres and the highest ground above refHeight, both along the ray, are enough.
+const backM = (view.height / 2 / view.scale + 60) / Math.sin(view.pitchRad);
+const ray = view.screenRay(400, 700, backM);
+console.log(pick(ray, view.pixelGrowth)?.world);
+console.log(view.groundAt(400, 700)); // flat ground at refHeight needs no search
+```
+
+`raycastHeightField` searches the whole line on both sides of the origin and needs no `backM`. The rays of the perspective rigs start at the eye.
+
+### Motion of the stepped rig
+
+| Member | Does |
+| --- | --- |
+| `zoomAt(factor, px?, py?)` | Zooms to any scale in `zoomRange`; the ground under the point (physical pixels) stays there. `zoom` then names the nearest level, `pxPerMeter` the scale, and the elevation lies between the levels'. |
+| `setZoom(level, px?, py?)` | Back to a level of the table, around a point when given. |
+| `turnBy(steps, { seconds?, about? })` | Quarter turns in a glide (0.35 s). The world point `about` keeps its place on the screen; default the middle of the free part, at the height of what `lookAt`, `flyTo` or `follow` put there (after a pan at `refHeight`; over high ground pass the place a pick finds). `setRotation` turns at once around the view centre. |
+| `cover` | `{ left, top, right, bottom }`, CSS pixels at the edges that panels hide. `freeCenter()` is the middle of the rest. With a cover, `bounds` limit the ground in that middle instead of the view centre. |
+| `lookAt(p, { pxPerMeter? })` | Puts a world point there at once, at a scale when given. |
+| `flyTo(p, { pxPerMeter?, rate? })` | Glides there, and to a scale. |
+| `follow(() => p, { pxPerMeter?, rate? })` | Keeps a moving point there, trailing by speed ÷ `rate` metres; the scale glides on the way. |
+| `fitPoints(points, { marginPx?, marginM? })` | The nearest view that shows all the points in the free part: `{ at, pxPerMeter }` for `lookAt` and `flyTo`, within `zoomRange`. |
+| `lookedAt` | What was last put in the middle, until the view is moved by hand (a pan, a zoom around another point, `setState`); then null. When a panel opens over it, set `cover` and fly there again. |
+| `fling(vx, vy)` | Runs out after a flick. |
+| `advance(seconds)` | Moves whatever is under way; returns whether the view changed. Nothing moves without it. |
+| `moving`, `following`, `hold()` | Whether something is under way; ends a flight, following and a run-out. |
+
+`panPixels`, `lookAt` and `setState` end a flight, following and a run-out; `zoomAt` ends them too, except following, which goes on around the free middle. Options of the constructor: `state`, `zoomRange` (CSS pixels per metre, default the ends of the table). `state()` holds `pxPerMeter` when the scale is off the table.
+
+<!-- check: wrap -->
+```ts
+import type { SteppedOrthoRig } from 'wallhammer-web/camera';
+import type { Engine } from 'wallhammer-web/runtime';
+declare const engine: Engine;
+declare const view: SteppedOrthoRig;
+
+engine.onInput(() => void view.advance(engine.frameSeconds));
+engine.animateWhile(() => view.moving);
+view.cover = { left: 0, top: 60, right: 0, bottom: 220 }; // a bar above, a sheet below
+view.flyTo([120, 4, 80], { pxPerMeter: 12 });
+// Or two places at once, with 30 px to spare:
+const both = view.fitPoints([[120, 4, 80], [300, 9, 140]], { marginPx: 30 });
+view.flyTo(both.at, both);
+engine.invalidate(); // wakes a resting loop
+```
+
+While the angle or the scale changes, the shadow map is fitted again every frame. Where that is too much for a device, use jumps (`setRotation`, `setZoom`).
+
+### `bindCameraInput`
+
+`bindCameraInput(canvas, view, { onChange?, onHome? })` binds drag pan, wheel and `+`/`−` zoom, `Q`/`E` rotation, arrow keys and `0` (calls `onHome`). It returns the function that unbinds. `onChange` is there to ask for a frame; an app that draws all the time leaves it out. An app with keys of its own passes `keyTarget: null`. The rest is asked for one by one:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `twoFingers` | false | Two fingers pan and pinch; the ground between them stays there. Sets `touch-action: none` on the canvas. |
+| `zoom` | `'step'` | `'step'`: a level around the view centre. `'step-at-pointer'`: a level around the pointer. `'smooth'`: any scale around the pointer (needs `view.zoomAt`), and a trackpad's pinch. Without `'smooth'` a pinch steps the level. |
+| `zoomFactor` | 1.2 | `'smooth'`: factor per 100 wheel units and per key press. |
+| `onTap(at)` | none | A short press that stayed in place; `at` has `px`, `py` (physical, for `screenRay`) and `x`, `y` (CSS). |
+| `tapMs`, `tapSlopPx` | 300; 10 for a finger, 4 for a mouse or a pen | Limits of a tap. With `onTap` or `tool` a drag pans only beyond the slop. |
+| `tool` | none | Shares the pointer, see below. |
+| `fling` | false | The view runs out after a flick (needs `view.fling`). |
+| `turn` | `'jump'` | `'glide'`: `Q`/`E` call `view.turnBy`. |
+
+A `tool` (`PointerTool`) is offered every press of one finger, a pen or the primary button. `start` returns true to take it: `move` and `end(at, tap)` follow, and `onTap` is not called for it. Two fingers and the other mouse buttons are always the camera's; when a second finger comes down on a press of the tool, it gets `cancel` and takes back what it began. The `gesture` handed to `start` and `move` can change hands later: `claim()` takes a press from the camera (after a long press), `release()` gives one to it.
+
+<!-- check: wrap -->
+```ts
+import type { SteppedOrthoRig } from 'wallhammer-web/camera';
+import { bindCameraInput } from 'wallhammer-web/platform';
+import type { Engine } from 'wallhammer-web/runtime';
+declare const engine: Engine;
+declare const view: SteppedOrthoRig;
+declare const pen: { on: boolean; begin(x: number, z: number): void; to(x: number, z: number): void; keep(): void; drop(): void };
+declare function select(x: number, z: number): void;
+
+const stop = bindCameraInput(engine.canvas, view, {
+  twoFingers: true, zoom: 'smooth', fling: true, turn: 'glide',
+  onChange: () => engine.invalidate(),
+  onTap: (at) => { const p = view.groundAt(at.px, at.py); select(p[0], p[2]); },
+  tool: {
+    start: (at) => {
+      if (!pen.on) return false; // the camera's
+      const p = view.groundAt(at.px, at.py);
+      pen.begin(p[0], p[2]);
+      return true;
+    },
+    move: (at) => { const p = view.groundAt(at.px, at.py); pen.to(p[0], p[2]); },
+    end: () => pen.keep(),
+    cancel: () => pen.drop(), // a second finger: it was a pinch
+  },
+});
+addEventListener('pagehide', stop);
+```
 
 ## `PerspectiveOrbitRig`
 

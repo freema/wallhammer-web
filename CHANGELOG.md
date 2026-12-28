@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Added
+
+- `bindCameraInput` tells fingers apart, each part on request: `twoFingers` (pan and pinch, the ground stays under the fingers), `onTap` with `tapMs` and `tapSlopPx`, `zoom: 'step-at-pointer' | 'smooth'` (around the pointer, trackpad pinch included), `fling` after a flick, `turn: 'glide'`, and `tool`, a `PointerTool` that shares the pointer: one finger or the primary button is the tool's, two fingers and the other buttons the camera's, and a `ToolGesture` changes hands with `claim` and `release`. `keyTarget: null` binds no keys, and `onChange` may be left out. Without these options nothing changes. See [`bindCameraInput`](packages/wallhammer-web/docs/cameras.md#bindcamerainput).
+- `SteppedOrthoRig` stands at any scale (`zoomAt`, `pxPerMeter`, `zoomRange`; `ViewState.pxPerMeter`) and moves by itself when asked: `turnBy` (a gliding quarter turn around the ground looked at), `flyTo`, `follow`, `fling`, all moved by `advance(seconds)`. `cover` names the pixels that panels hide; `lookAt`, `flyTo` and `follow` aim at the middle of the rest, `fitPoints` finds the view that shows several places there, `lookedAt` tells what was put there last. `groundAt` gives the ground under a pixel, `screenRay(px, py, backM)` starts further back for a search that walks forward. See [Motion of the stepped rig](packages/wallhammer-web/docs/cameras.md#motion-of-the-stepped-rig).
+- `vertexLitMaterial` (`wallhammer-web/render`): the light of `litMaterial` worked out at the vertices, for low-poly scenes on phones; `receive` chooses shadows per pixel (sharp or soft), per vertex or none; `light` replaces the environment by a fixed sun and sky and writes the colours as they are, `alpha` and `pixel` are for glass and for detail finer than the mesh. See [Lit at the vertices](packages/wallhammer-web/docs/rendering.md#lit-at-the-vertices).
+- `StandingSetLayer` (`wallhammer-web/render`): instance sets whose copies stand, culled by chunks for the view and the shadow map. Of 8,000 copies over a square kilometre a phone's picture of 98 × 211 m draws about 555 instead of all, in the same number of draws. See [Copies that stand](packages/wallhammer-web/docs/rendering.md#copies-that-stand).
+- `PinnedLabels` and `FloatingTexts` (`wallhammer-web/platform`): labels of the page pinned to world points (buttons with a smallest touch size, thinned out by priority, hidden off the screen and under panels; on request with a short form, other places to stand, sliding along the edge, and packed closer) and short texts that rise and fade, adding up what comes under one key.
+- `ballInVolume` (`wallhammer-web/base`): whether a ball reaches into a cull volume, for things that move.
+- The guide [A map on a phone](packages/wallhammer-web/docs/cookbook.md#a-map-on-a-phone) and the example `map`, which tie these together.
+- Documentation: where the rays of `SteppedOrthoRig.screenRay` start and how to pick a height from them; `packedColor` acts only together with `bloom`.
+
+### Changed
+
+- `SteppedOrthoRig.key()` also names the angles, the scale and `refHeight` when `refHeight` is not 0, the pixel ratio is not 1, the tables were replaced or the view stands off the table, so shadows and culling follow a change of any of them. The text of a plain stepped view at pixel ratio 1 is the same as before.
+
 ## 0.14.0
 
 ### Added

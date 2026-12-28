@@ -18,7 +18,7 @@ Re-exports `base`, `platform`, `core`, `gen-core`, `gen-mesh`, `gen-tex`, `gpu`,
 | types `Vec3`, `RGB`, `OrthoFrame` | A 3-tuple of numbers; a colour 0–1; `{ right, up, forward }`. |
 | type `Disposer` | `() => void`: takes back what a call registered. Call it once. |
 | `MAT34_FLOATS`, `mat34Identity`, `mat34Copy`, `mat34Translation`, `mat34Scaling`, `mat34RotationX`, `mat34RotationY`, `mat34RotationZ`, `mat34RotationAxis`, `mat34FromQuat`, `mat34Multiply`, `mat34Determinant`, `mat34Invert`, `mat34Point`, `mat34Direction`, `mat34Normal`; types `Mat34`, `Vec3Out` | Affine 3 × 4 matrices, 12 numbers column by column. `out` is optional and last (second in `mat34FromQuat`) and may alias an input; `mat34Invert` returns `null` when singular. See [3 × 4 matrices](concepts.md#3--4-matrices). |
-| `boxInVolume`, `distanceToBox` | Does an axis-aligned box reach into a cull volume; distance from a point to a box. |
+| `boxInVolume`, `ballInVolume`, `distanceToBox` | Does an axis-aligned box, or a ball (for things that move), reach into a cull volume; distance from a point to a box. |
 | types `View`, `CullVolume`, `CullBox`, `CullFrustum`, `Ray`, `Box3` | The view contract the renderer reads. |
 | `View.axes(out?)`, `View.cornerRays(out?)`, `View.viewProj(…, out?)`; `newOrthoFrame`, `newCornerRays`, `crossInto`, `orthoMatrix(…, out?)` | Scratch outputs: a rig may write into `out` instead of allocating (use the returned value; not every rig honours it). `crossInto(a, b, out)` needs an `out` distinct from both inputs. See [Allocation-free frames](rendering.md#allocation-free-frames). |
 | `depthViewProj(…, out?)`; types `DepthMode`, `DepthProjection` | The depth mode (`'standard'`, `'reversed'`, `'logarithmic'`) and the world → clip matrix of a view in a mode. See [Depth modes](rendering.md#depth-modes). |
@@ -46,7 +46,8 @@ Re-exports `base`, `platform`, `core`, `gen-core`, `gen-mesh`, `gen-tex`, `gpu`,
 | Name | One line |
 | --- | --- |
 | `observeCanvasSize`, `resizeCanvas`, `syncCanvasSize`, `canvasPixelRatio(max?)` | Keep a canvas and a view sized to the element. `observeCanvasSize` returns a `Disposer`. `maxPixelRatio`, when positive, caps the pixels per CSS pixel (default none); `resizeCanvas` takes physical pixels and returns whether the size changed. See [Resolution and antialiasing](rendering.md#resolution-and-antialiasing). |
-| `bindCameraInput` | Pan, zoom, rotation steps and a home key for a stepped view. |
+| `bindCameraInput` | Pan, zoom, rotation steps and a home key for a stepped view; on request two fingers, taps, zoom around the pointer and a tool that shares the pointer ([Cameras](cameras.md#bindcamerainput)). |
+| `PinnedLabels`, `FloatingTexts`; types `PinnedLabel`, `PinnedLabelsOptions`, `PinnedLabelOptions`, `FloatingTextsOptions`, `FloatingTextOptions`, `LabelForm`, `OverlayView` | Labels of the page pinned to world points, and short texts that rise and fade ([Cookbook](cookbook.md#a-map-on-a-phone)). |
 | `bindOrbitInput`; type `OrbitInputOptions` | Drag orbit and wheel zoom for an orbit view; returns a `Disposer`. `onChange` is required; `wheelFactor` 1.15, `draggingClass` `'dragging'`. `EngineOptions.orbitControls` takes `true` or a partial of the same options. |
 | `bindFreeInput`, `DEFAULT_FREE_KEYS` | Held keys move, drag or locked pointer turns, the wheel changes the speed of a free view; returns a `FreeInput` to step every frame (`FreeInputOptions.maxStepS`, 0.1). |
 | `trackHeldKeys`; `HeldKeys.clear()` | A live set of held keys; `clear` forgets them all. |
@@ -74,7 +75,7 @@ Re-exports `base`, `platform`, `core`, `gen-core`, `gen-mesh`, `gen-tex`, `gpu`,
 | `MARK_STATUS_COLOURS` | The colours of each mark status. |
 | `pageMarking()`, `hashParam(hash, name)`; type `PageMarking` | What the address says about the marks: the endpoint (`__marks` in the folder of the page's path), `enabled` (false under `navigator.webdriver` unless the hash says `marks=1`), `pins` (false with `marks=0`); one parameter of a `k=v&…` hash. |
 | `exposeGlobal(name, value)`, `addressHash()` | Puts a value on the global object and returns the function that takes it off (the earlier value comes back, unless someone replaced the installed one); the URL hash without `#` (empty outside a page). |
-| types `Canvas`, `CanvasSizeTarget`, `CameraInputOptions`, `OrbitControl`, `ViewControl`, `ViewChangeKind`, `FrameLoopOptions`, `LoopClock`, `WorkerJob`, `WorkerAnswer`, `HeldKeys`, `FreeControl`, `FreeInput`, `FreeInputOptions`, `FreeKeys` | The shapes the functions above take and return. |
+| types `Canvas`, `CanvasSizeTarget`, `CameraInputOptions`, `OrbitControl`, `ViewControl`, `ViewChangeKind`, `PointerPlace`, `PointerTool`, `ToolGesture`, `FrameLoopOptions`, `LoopClock`, `WorkerJob`, `WorkerAnswer`, `HeldKeys`, `FreeControl`, `FreeInput`, `FreeInputOptions`, `FreeKeys` | The shapes the functions above take and return. |
 
 ## `wallhammer-web/core` (layer 2)
 
@@ -295,6 +296,7 @@ Not in the root entry. See [Rendering](rendering.md).
 | `Renderer.defineInclude(name, glsl, options?)`, `Renderer.includes`, `expandIncludes(src, find, afterHeader?)`, `checkInclude(name, needs)`; types `IncludeOptions`, `IncludeEntry`, `ExpandedSource` | Registers a shader include; its `needs` are written before it in a source that lacks them. `includes` is the read-only map of the texts. `expandIncludes` is the expansion as a pure function; `checkInclude` rejects a bad name or need. See [Shader includes](rendering.md#shader-includes). |
 | `NOISE`, `PIXEL_SIZE_GLSL`, `shaderHeader`, `frameBlockFloats`; type `HeaderExtra` | Built-in GLSL and the size of the Frame block. `PIXEL_SIZE_GLSL` (part of the header): `detailVisible`, `metresPerPixelAt`, `detailVisibleAt`. `shaderHeader(slots, depthMode, extra?)` defines `WH_DEPTH_REVERSED` or `WH_DEPTH_LOGARITHMIC`, then `extra.defines`; `extra.frameTail` members end the Frame block. |
 | `litMaterial(options)`, `slopeShadedMaterial(options)`; types `LitMaterialOptions`, `SlopeShadedOptions` | A lit `MaterialDesc` from a vertex layout and a surface colour, instanced or not, with its shadow pass; `slopeShadedMaterial` colours by slope. See [Lit materials](rendering.md#lit-materials). |
+| `vertexLitMaterial(options)`; types `VertexLitMaterialOptions`, `FixedLight` | The same light worked out at the vertices, or a fixed one of its own, for low-poly scenes on phones ([Rendering](rendering.md#lit-at-the-vertices)). |
 | `MeshLayer`, `InstancedLayer`, `cullInstances`, `MeshLodGroup` | Ready-made layers and instance culling. `MeshLodGroup` shows a resident mesh group until its children are complete, with one shadow caster throughout. |
 | `Layer.name`, `MeshLayerOptions.name`, `InstancedLayerOptions.name` | An optional layer name for profiles, statistics and the reports of held texture units. |
 | `PieceLayer`; type `PieceLayerOptions` | Many meshes of one material, each culled by its box against the view and the light, without allocation. Options `order: 'front-to-back'` and `lights`. |
@@ -305,6 +307,7 @@ Not in the root entry. See [Rendering](rendering.md).
 | `ParticleLayer.fire(burst)`, `burstTime`, `burstsBusy(now?)`, `burstStats()`, `clearBursts()`; `ParticleLayerOptions.burstCapacity`; type `ParticleBurstStats` | One-shot bursts: a `ParticleBurst` fired into a ring per blend mode (`burstCapacity` particles each, default 1024), timed by `burstTime`, which you set every frame. Active bursts add a draw per blend mode. |
 | `ContactTrailLayer`, `contactTrailMaterial`, `CONTACT_TRAIL_ATTRIBS`, `CONTACT_TRAIL_DEFAULT_SHADE`; types `ContactTrailLayerOptions`, `ContactTrailMaterialOptions` | Draws a `ContactTrail` in one instanced draw, faded by age at `time`; the material takes your `trailShade(uv, kind, seed, world, n)`. See [Contact trail](rendering.md#contact-trail). |
 | `InstanceSetLayer`, `instanceSet`, `writeInstance`, `pushInstance`, `instanceSetAttribs`, `INSTANCE_SET_GLSL`, `INSTANCE_SET_LAYOUT`, `INSTANCE_SET_FLOATS`; types `InstanceSet`, `InstanceSetLayerOptions` | One mesh per set, a 3 × 4 matrix and four free numbers per instance, one draw per set; a dynamic shadow caster. `InstanceSetLayer.cull()` returns the number of visible instance records. A set in several layers of a renderer shares one GPU buffer. See [Instance sets](rendering.md#instance-sets). |
+| `StandingSetLayer`; type `StandingSetLayerOptions` | Instance sets whose copies stand, culled by chunks ([Rendering](rendering.md#copies-that-stand)). |
 | `InstanceCellLayer`, `cellDetail` | Instances in cells: per-cell culling, level of detail and thinning tier by distance. |
 | `BlobShadowLayer`, `BLOB_SHADOW_MATERIAL`, `BLOB_SHADOW_FLOATS`, `BLOB_SHADOW_LIFT_M`, `blobShadowCorner`, `blobShadowsShown`, `packBlobShadows`; types `BlobShadow`, `BlobShadowOptions`, `ShadowKind` | Soft discs on the ground under casters, the shadows of the kind `'blob'` and of the moving casters in `'static'`; `Renderer.shadowKind`. See [Shadow kinds](rendering.md#shadow-kinds). |
 | `TransientLayer`, `DUST_LIFE_S` | Pieces on closed-form tracks and dust puffs; `dispose()`. |
@@ -327,7 +330,7 @@ See [Cameras](cameras.md).
 
 | Name | One line |
 | --- | --- |
-| `SteppedOrthoRig` | An orthographic view with four rotations and fixed zoom levels; `new SteppedOrthoRig(setup, { state? })`, `setState`, `yawRad`, `pitchRad`. |
+| `SteppedOrthoRig` | An orthographic view with four rotations and fixed zoom levels; `new SteppedOrthoRig(setup, { state?, zoomRange? })`, `setState`, `yawRad`, `pitchRad`; `zoomAt`, `turnBy`, `flyTo`, `follow`, `fitPoints`, `cover`, `advance` ([motion](cameras.md#motion-of-the-stepped-rig)). |
 | `PerspectiveOrbitRig`, `DEFAULT_ORBIT` | A perspective view orbiting a target; `new PerspectiveOrbitRig(setup?, { state? })`, fields `yawRad`, `pitchRad`, `distance`, `target`. |
 | `OrbitSetup.groundAt`, `OrbitSetup.minEyeHeightM`, `PerspectiveOrbitRig.keepAboveGround()` | Raises the pitch to keep the eye `minEyeHeightM` (default 1) over `groundAt`, as far as `maxPitchDeg` allows. See [Keeping the eye above the ground](cameras.md#keeping-the-eye-above-the-ground). |
 | `OrbitPath`, `writeOrbitState`, `blendOrbitState`; types `OrbitKey`, `OrbitPathOptions` | Keyframed orbit states sampled as a smooth curve (open or looping) without allocating; a state written into a rig; a blend of two states. See [Orbit paths](cameras.md#orbit-paths). |
@@ -338,7 +341,7 @@ See [Cameras](cameras.md).
 | `FollowRig.extraBoomM`, `extraPivotM`, `wantedBoom` | Framing apart from the user's zoom: boom length and pivot height added every frame (default 0); `wantedBoom` is the length the boom aims for. |
 | `FollowRig.followHeading(yawDeg \| null)`; `FollowSetup.headingLagS`, `headingPauseS` | A heading the yaw eases toward: 95 % in `headingLagS` seconds (1), after `headingPauseS` seconds (1) without the user turning the view; `null` stops it. |
 | `ChartFollowView` | A `FollowRig` that runs in a `SurfaceChart` and is shown in world space with a render origin; `setChart(chart)`, `worldEye`, `heading`. See [On a sphere](cameras.md#on-a-sphere-chartfollowview). |
-| types `CameraSetup`, `ViewState`, `SteppedOrthoOptions`, `OrbitSetup`, `OrbitState`, `OrbitOptions`, `FreeSetup`, `FreeState`, `FreeOptions`, `UpSource`, `HeightAbove` | Setups, states and options of the rigs. |
+| types `CameraSetup`, `ViewState`, `ViewCover`, `SteppedOrthoOptions`, `LookOptions`, `FlyOptions`, `FitOptions`, `OrbitSetup`, `OrbitState`, `OrbitOptions`, `FreeSetup`, `FreeState`, `FreeOptions`, `UpSource`, `HeightAbove` | Setups, states and options of the rigs. |
 
 ## `wallhammer-web/env` (layer 5)
 

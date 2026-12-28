@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <link rel="icon" href="data:," />
+    <title>Wallhammer Web: map</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #6fa3b8; overflow: hidden; font: 500 15px/1.3 system-ui, sans-serif; }
+      #stage { position: fixed; inset: 0; --wh-label-fill: #fdf8ea; --wh-label-ink: #26333a; --wh-label-radius: 9px; --wh-label-padding: 5px 10px; }
+      canvas#view { display: block; width: 100%; height: 100%; cursor: grab; }
+      canvas#view.dragging { cursor: grabbing; }
+      #stage .moving { background: #26333a; color: #fdf8ea; }
+      #sheet { position: absolute; left: 0; right: 0; bottom: 0; box-sizing: border-box; height: 190px; padding: 14px 18px; background: #fdf8ea; color: #26333a; border-radius: 16px 16px 0 0; }
+      #sheet[hidden] { display: none; }
+      #sheet h2 { margin: 0 0 6px; font-size: 19px; }
+      #sheet p { margin: 0 0 12px; }
+      #bar { position: absolute; left: 12px; top: 12px; display: flex; gap: 8px; }
+      button.key { min-width: 48px; min-height: 48px; padding: 0 14px; border: 0; border-radius: 12px; background: #fdf8ea; color: #26333a; font: 600 15px/1 system-ui, sans-serif; touch-action: manipulation; cursor: pointer; }
+      button.key[aria-pressed="true"], #sheet button.key { background: #26333a; color: #fdf8ea; }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <canvas id="view"></canvas>
+      <div id="bar">
+        <button class="key" id="plant" aria-pressed="false">Plant</button>
+        <button class="key" id="turn" aria-label="Turn the map">Turn</button>
+        <button class="key" id="follow" aria-pressed="false">Follow boat</button>
+      </div>
+      <section id="sheet" hidden>
+        <h2 id="name"></h2>
+        <p id="about"></p>
+        <button class="key" id="close">Close</button>
+      </section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

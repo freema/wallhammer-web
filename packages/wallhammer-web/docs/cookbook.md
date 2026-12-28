@@ -586,7 +586,7 @@ People with a day of activities are `Agendas` over a `NavGraph`: [Agendas and st
 - Read movement only in `onExtract(alpha)`, interpolated between ticks; the simulation never reads the image.
 - Movers advance in whole path units and ticks. What you pass and read is metres (paths, navigation) and seconds (agenda times).
 - Register every agenda and its activities before the first tick; systems may spawn movers later. Keep state that decides outcomes in the simulation, or `seek` and snapshots break.
-- An `InstanceSetLayer` does not cull; keep sets few (one draw per set and pass). Thousands of still copies over a large area belong in `InstancedLayer` or `InstanceCellLayer`.
+- An `InstanceSetLayer` does not cull; keep sets few (one draw per set and pass). Thousands of still copies belong in a `StandingSetLayer` ([Rendering](rendering.md#copies-that-stand)), or, placed by position and turn over a large area, in `InstancedLayer` or `InstanceCellLayer`.
 - A clock that jumps (a time slider) is a rebase and a warm-up, not a fast simulation ([A clock that jumps](simulation.md#a-clock-that-jumps)).
 
 ## Your own place data
@@ -812,6 +812,102 @@ The look is set with CSS variables on the stage or above it: `--wh-deck-panel`, 
 - Safari on iOS has no vibration for pages, and elsewhere a page vibrates only after the first press. Show with the picture too what the hand is told.
 - A container query cannot style the container itself: set the variables on its children.
 
+## A map on a phone
+
+**Goal.** A board or a map seen at a slant, moved with fingers, with thousands of things on it, names over places and panels at the edges.
+
+1. **View.** `SteppedOrthoRig` with `zoomRange`; call `advance` in `onInput` and keep the loop alive while it is `moving` ([Motion of the stepped rig](cameras.md#motion-of-the-stepped-rig)).
+2. **Fingers.** `bindCameraInput` with `twoFingers`, `zoom: 'smooth'`, `onTap` and, for drawing, a `tool` ([`bindCameraInput`](cameras.md#bindcamerainput)).
+3. **Panels.** Set `view.cover` when one opens, then `flyTo` the place it is about.
+4. **Surfaces.** `vertexLitMaterial` for everything low-poly, the ground in pieces (`PieceLayer`), what stands in a `StandingSetLayer`, what moves in an `InstanceSetLayer`.
+5. **Names and numbers.** `PinnedLabels` over places, `FloatingTexts` for what was just gained.
+6. **Frame rate.** `samples: 0`, `PixelBudget` and the rest of [For a phone](rendering.md#for-a-phone).
+
+**Example.** `map` (`src/main.ts`); open it on a phone or with the touch emulation of the browser's tools.
+
+<!-- check: wrap -->
+```ts
+import type { Vec3 } from 'wallhammer-web/base';
+import type { SteppedOrthoRig } from 'wallhammer-web/camera';
+import { FloatingTexts, PinnedLabels, bindCameraInput } from 'wallhammer-web/platform';
+import { heightPick } from 'wallhammer-web/runtime';
+import type { Engine } from 'wallhammer-web/runtime';
+declare const engine: Engine;
+declare const view: SteppedOrthoRig; // the engine's view
+declare const stage: HTMLElement, panel: HTMLElement;
+declare const heightAt: (x: number, z: number) => number;
+declare const places: { name: string; at: Vec3; size: number }[];
+const TOP_M = 40; // no ground is higher
+
+const labels = new PinnedLabels({ stage, view, pointer: 'pass', max: 20 });
+const floats = new FloatingTexts({ stage, view });
+for (const p of places) {
+  labels.add({
+    at: p.at, text: p.name, priority: p.size,
+    onPress: () => {
+      panel.hidden = false;
+      view.cover = { left: 0, top: 0, right: 0, bottom: panel.offsetHeight };
+      view.flyTo(p.at);
+      engine.invalidate();
+    },
+  });
+}
+
+const pick = heightPick(heightAt, { topM: TOP_M });
+bindCameraInput(engine.canvas, view, {
+  twoFingers: true, zoom: 'smooth', fling: true, turn: 'glide',
+  onChange: () => engine.invalidate(),
+  onTap: (at) => {
+    if (labels.press(at.x, at.y)) return;
+    // The ray starts in the plane through the view's centre: further back it is above every hill.
+    const backM = (view.height / 2 / view.scale + TOP_M) / Math.sin(view.pitchRad);
+    const hit = pick(view.screenRay(at.px, at.py, backM), view.pixelGrowth);
+    if (hit) floats.show(hit.world, `${Math.round(hit.world[1])} m`);
+    engine.invalidate();
+  },
+});
+
+engine.onInput(() => void view.advance(engine.frameSeconds));
+engine.animateWhile(() => view.moving || floats.moving);
+engine.onExtract(() => {
+  labels.update();
+  floats.update(engine.frameSeconds);
+});
+```
+
+The look is set with CSS variables on the stage or above it: `--wh-label-ink`, `--wh-label-fill`, `--wh-label-font`, `--wh-label-padding`, `--wh-label-border`, `--wh-label-radius`, `--wh-float-ink`, `--wh-float-font`, `--wh-float-shadow`; `className` adds a class of your own to one label or text.
+
+**More names on a full map.** A label may have an icon and a short form, stand somewhere else, and stay whole at the edge:
+
+<!-- check: wrap -->
+```ts
+import type { SteppedOrthoRig } from 'wallhammer-web/camera';
+import { FloatingTexts, PinnedLabels } from 'wallhammer-web/platform';
+declare const view: SteppedOrthoRig;
+declare const stage: HTMLElement;
+declare const icon: SVGElement;
+
+const labels = new PinnedLabels({ stage, view, pointer: 'pass', keepApart: 'box', edge: 'slide' });
+const town = labels.add({ at: [40, 12, 60], text: 'Alderbridge', compact: 'auto', dodge: [[0, -26], [0, 26]], onPress: () => {} });
+// Where neither the whole label nor one of the shifts has room, the class `wh-compact` leaves the icon alone.
+town.element.prepend(icon);
+
+const floats = new FloatingTexts({ stage, view });
+// Three wagons pay within a quarter second: one text, `+$930`.
+for (const pay of [310, 310, 310]) floats.show([40, 4, 60], (sum) => `+$${sum}`, { key: 'train 7', amount: pay });
+```
+
+With `edge: 'slide'` the CSS variable `--wh-label-tip` on a label says how far its point lies beside its middle, for a tip drawn with `::after`.
+
+**Pitfalls.**
+
+- The stage is a positioned element exactly as large as the canvas: labels are placed from its corner.
+- With `pointer: 'own'` (the default) a label is pressed without any code, but a drag or a pinch that begins on it does not reach the canvas. Over a map take `'pass'` and ask `labels.press` in `onTap`.
+- Labels that can be pressed keep 44 px apart (`minTouchPx`), so a full map shows fewer of them. Give what matters a higher `priority`. For a denser map take `keepApart: 'box'`: the areas may then overlap and a press goes to the nearer label.
+- A label's size is read once after its text changed. After a change of its style or of what you put into its element call `measure()`.
+- An open panel that closes changes `cover` and moves nothing; call `flyTo` or `lookAt` when the place should move with it.
+- `view.moving` stays true while the view follows something. Where the thing followed often rests, end it with `hold()`.
+
 ## Performance and budgets
 
 **Goal.** Know where the frame time goes and keep memory and work within limits you set.
@@ -837,7 +933,7 @@ The look is set with CSS variables on the stage or above it: `--wh-deck-panel`, 
 
 - Numbers from a software renderer (headless Chrome in a container) say nothing about a real GPU: profile in a browser on the machine in question ([Tools](tools.md)).
 - A layer cost below the profile's `spreadMs` is noise.
-- Each `InstanceSetLayer` set and each `MeshLayer` is a draw call per pass: merge static meshes, use instanced layers for many copies.
+- Each `InstanceSetLayer` set and each `MeshLayer` is a draw call per pass: merge static meshes, use instanced layers for many copies, `StandingSetLayer` for thousands that stand.
 - Keep main-thread generation slices short (generators that yield, as `plantTreesSteps`); move cell generation to workers.
 - Allocation per frame shows as hitches: reuse `out` arrays (`renderPosition(out)`, `extractPose(alpha, out)`).
 

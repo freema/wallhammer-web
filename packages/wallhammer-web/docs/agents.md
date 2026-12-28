@@ -43,6 +43,7 @@ Entries are `wallhammer-web/<entry>`.
 | Costly data shared by worker cells; cells kept between visits | `platform`, `runtime`, `world` | [Cookbook](cookbook.md#plans-shared-across-workers-and-kept-between-visits) | `endless` |
 | Your own place data | your project | [Cookbook](cookbook.md#your-own-place-data) | `destruction` |
 | Glow round lights and signs (bloom) | `render`, `runtime`, `gen-arch` | [Cookbook](cookbook.md#glow-for-lights-and-signs), [Rendering](rendering.md) | `fantasy-village` |
+| A map or a board for fingers: pinch, taps, labels over places | `camera`, `platform`, `render` | [Cookbook](cookbook.md#a-map-on-a-phone), [Cameras](cameras.md#steppedorthorig) | `map` |
 | Find what is slow | `tools` | [Cookbook](cookbook.md#performance-and-budgets), [Tools](tools.md#frame-profile) | `fantasy-village` |
 | Drive a page from a script or an agent | `tools`, `runtime` | [Automation](automation.md) | the example pages |
 | Debug a generated world with marks | `runtime`, `marks-store` | [Cookbook](cookbook.md#debugging-with-marks), [Marks](marks.md) | `endless`, `movement` |

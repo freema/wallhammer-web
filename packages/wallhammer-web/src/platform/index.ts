@@ -6,7 +6,7 @@
 export { canvasPixelRatio, observeCanvasSize, resizeCanvas, syncCanvasSize } from './canvas.ts';
 export type { Canvas, CanvasSizeTarget } from './canvas.ts';
 export { bindCameraInput, bindOrbitInput } from './input.ts';
-export type { CameraInputOptions, OrbitControl, OrbitInputOptions, ViewChangeKind, ViewControl } from './input.ts';
+export type { CameraInputOptions, OrbitControl, OrbitInputOptions, PointerPlace, PointerTool, ToolGesture, ViewChangeKind, ViewControl } from './input.ts';
 export { FrameLoop, pageHidden } from './loop.ts';
 export type { FrameLoopOptions, LoopClock } from './loop.ts';
 export { WorkerPool, fetchBytes, hardwareThreads, serveWorker, workersAvailable } from './worker.ts';
@@ -19,6 +19,8 @@ export type { HeldKeys } from './keys.ts';
 export { bindPresses } from './press-input.ts';
 export type { PressOptions, PressZone, Presses } from './press-input.ts';
 export { liveText } from './live-text.ts';
+export { FloatingTexts, PinnedLabels } from './map-overlay.ts';
+export type { FloatingTextOptions, LabelForm, FloatingTextsOptions, OverlayView, PinnedLabel, PinnedLabelOptions, PinnedLabelsOptions } from './map-overlay.ts';
 export { TouchDeck } from './touch-deck.ts';
 export type { DeckLayout, DeckPad, DeckPadOptions, TouchDeckOptions } from './touch-deck.ts';
 export { Haptics, keepAwake } from './handheld.ts';

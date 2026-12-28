@@ -311,7 +311,8 @@ export interface RendererOptions {
   bloom?: boolean | BloomOptions;
   /**
    * With `bloom`: the main target and the glow take 32 bits a pixel (`'rg11b10f'`) instead of 64. For phones: a
-   * tenth of the frame time on a Mali-G52 with two samples; smooth bright gradients show faint steps. Default false.
+   * tenth of the frame time on a Mali-G52 with two samples; smooth bright gradients show faint steps. Without `bloom`
+   * it has no effect: the picture is then drawn in 8 bits a channel already. Default false.
    */
   packedColor?: boolean;
   /**

@@ -2,6 +2,7 @@
   "destruction": 13,
   "endless": 17,
   "fantasy-village": 10,
+  "map": 5,
   "minimal-3d": 15,
   "movement": 19,
   "neon-city": 23,
@@ -24,5 +25,10 @@
   "endless#affine=1": 19,
   "endless#fade=1": 17,
   "fantasy-village#cs=0": 9,
-  "fantasy-village#bloom=1&e=1": 15
+  "fantasy-village#bloom=1&e=1": 15,
+  "map#receive=soft": 5,
+  "map#receive=vertex": 5,
+  "map#receive=vertex&shadows=cascades": 5,
+  "map#shadows=cascades": 5,
+  "map#lit=fixed": 5
 }

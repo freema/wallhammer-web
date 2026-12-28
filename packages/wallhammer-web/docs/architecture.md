@@ -41,7 +41,7 @@ A module imports only modules of a **lower** layer, never one of its own layer. 
 - Of the engine they import only `base`, `core`, `gen-core`, `gen-mesh` and `gen-tex` (`CONTENT_MAY_IMPORT`; the last two are their own layer). `earcut` is the package's one runtime dependency; the check does not police npm imports.
 - They do not import each other, an app or the root entry.
 - No other engine module imports them, and the root entry does not re-export them.
-- Apps may import them, and so may the examples outside `ENGINE_ONLY_EXAMPLES` (`minimal-3d`, `endless`, `planet`, `fantasy-village`, `movement`, `outpost`, `rivers`, and `examples/shared`). `destruction` and `system` use them. `neon-city` uses none but is not in the enforced set.
+- Apps may import them, and so may the examples outside `ENGINE_ONLY_EXAMPLES` (`minimal-3d`, `map`, `endless`, `planet`, `fantasy-village`, `movement`, `outpost`, `rivers`, and `examples/shared`). `destruction` and `system` use them. `neon-city` uses none but is not in the enforced set.
 
 The season and snow slots belong to `gen-ground`; the vegetation and structure shaders read them too. An app that draws vegetation registers those two slots together with the sway slot of `gen-vegetation`.
 

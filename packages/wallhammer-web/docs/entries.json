@@ -171,7 +171,8 @@
       "layer": 5,
       "side": "pure",
       "loads": [
-        "base"
+        "base",
+        "core"
       ],
       "purpose": "Views, camera rigs (orbit, free, follow, stepped orthographic) and keyframed paths."
     },

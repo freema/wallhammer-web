@@ -16,6 +16,8 @@
 // clocks, views a page lacks, the pages of a shader run against shader-counts.json).
 // Shadows that hold still (shadow-steady-cases.ts: the texel grid under a turning light, the light's steps, a turning
 // camera, moving casters over a kept map in the modes with areas).
+// Copies that stand, culled by chunks, against a layer without culling, and the material lit at the vertices
+// (standing-set-cases.ts).
 // A filter that selects no case is a failure, not a pass.
 
 import type { Result } from './result.ts';
@@ -34,8 +36,9 @@ import { PAGE_PARAMS_CASES } from './page-params-cases.ts';
 import { SHOT_PLAN_CASES } from './shot-plan-cases.ts';
 import { SHADOW_STEADY_CASES } from './shadow-steady-cases.ts';
 import { FRAME_GARBAGE_CASES } from './frame-garbage-cases.ts';
+import { STANDING_SET_CASES } from './standing-set-cases.ts';
 
-const CASES: [string, () => Result | Promise<Result>][] = [...CLOUD_GRID_CASES, ...UNIT_CASES, ...NOISE_CASES, ...LIGHT_CASES, ...CLOUD_REGION_CASES, ...GPU_CASES, ...SHADER_CHECK_CASES, ...SCRIPT_CASES, ...HELPER_CASES, ...PAGE_PARAMS_CASES, ...SHOT_PLAN_CASES, ...SHADOW_STEADY_CASES, ...FRAME_GARBAGE_CASES, ['mesh-lod-group', meshLodGroup]];
+const CASES: [string, () => Result | Promise<Result>][] = [...CLOUD_GRID_CASES, ...UNIT_CASES, ...NOISE_CASES, ...LIGHT_CASES, ...CLOUD_REGION_CASES, ...GPU_CASES, ...SHADER_CHECK_CASES, ...SCRIPT_CASES, ...HELPER_CASES, ...PAGE_PARAMS_CASES, ...SHOT_PLAN_CASES, ...SHADOW_STEADY_CASES, ...FRAME_GARBAGE_CASES, ...STANDING_SET_CASES, ['mesh-lod-group', meshLodGroup]];
 
 const filter = process.argv[2] ?? '';
 const chosen = CASES.filter(([n]) => n.includes(filter));

@@ -2,9 +2,11 @@
 // order of the include `<surface>` (registered by the environment link): the surface colour × the hour's tint × the
 // sun and the sky's light, then the display curve, the fog and the haze. `slopeShadedMaterial` colours a surface by
 // its slope: one pair of colours where it lies flat, another where it is steep, varied by two scales of noise.
+// `vertexLitMaterial` works the same light out at the vertices, for low-poly scenes on phones.
 
-import type { VertexLayout } from '../base/data.ts';
+import type { VertexAttrib, VertexLayout } from '../base/data.ts';
 import type { DrawState, MaterialDesc } from '../base/material.ts';
+import { normalize } from '../base/math.ts';
 import type { RGB } from '../base/math.ts';
 import { INSTANCE_SET_GLSL, instanceSetAttribs } from './instance-sets.ts';
 import { DEPTH_FS } from './shadow-glsl.ts';
@@ -68,20 +70,7 @@ const glslType = (size: number): string => (size === 1 ? 'float' : `vec${size}`)
  * (`createEngine` does that).
  */
 export function litMaterial(o: LitMaterialOptions): MaterialDesc {
-  const attribs: Record<string, number> = {};
-  o.layout.attribs.forEach((a, i) => {
-    if (a.integer) throw new Error(`litMaterial ${o.name}: attribute ${a.name} is read as an integer`);
-    attribs[a.name] = i;
-  });
-  const pos = o.layout.attribs.find((a) => a.name === 'a_pos');
-  const normal = o.layout.attribs.find((a) => a.name === 'a_normal');
-  const color = o.layout.attribs.find((a) => a.name === 'a_color');
-  if (!pos || pos.size !== 3) throw new Error(`litMaterial ${o.name}: the layout needs a_pos of 3 components`);
-  if (!normal || normal.size < 3) throw new Error(`litMaterial ${o.name}: the layout needs a_normal of 3 or 4 components`);
-  if (color && color.size < 3) throw new Error(`litMaterial ${o.name}: a_color needs 3 or 4 components`);
-  const instanced = o.instanced === true;
-  if (instanced) Object.assign(attribs, instanceSetAttribs(o.layout.attribs.length));
-
+  const { attribs, normal, color, instanced } = readLayout('litMaterial', o);
   const inputs = o.layout.attribs.map((a) => `in ${glslType(a.size)} ${a.name};`).join('\n');
   const n = normal.size === 3 ? 'a_normal' : 'a_normal.xyz';
   const vColor = color ? (color.size === 3 ? 'vec4(a_color, 1.0)' : 'a_color') : '';
@@ -122,6 +111,120 @@ in vec${pos.size} a_pos;
 void main() {
   gl_Position = u_lightRender * vec4(instancePoint(a_pos), 1.0);
 }`;
+}
+
+/** The parts of the layout the lit materials read, checked, and the attribute locations. */
+function readLayout(who: string, o: Pick<LitMaterialOptions, 'name' | 'layout' | 'instanced'>): { attribs: Record<string, number>; normal: VertexAttrib; color: VertexAttrib | undefined; instanced: boolean } {
+  const attribs: Record<string, number> = {};
+  o.layout.attribs.forEach((a, i) => {
+    if (a.integer) throw new Error(`${who} ${o.name}: attribute ${a.name} is read as an integer`);
+    attribs[a.name] = i;
+  });
+  const pos = o.layout.attribs.find((a) => a.name === 'a_pos');
+  const normal = o.layout.attribs.find((a) => a.name === 'a_normal');
+  const color = o.layout.attribs.find((a) => a.name === 'a_color');
+  if (!pos || pos.size !== 3) throw new Error(`${who} ${o.name}: the layout needs a_pos of 3 components`);
+  if (!normal || normal.size < 3) throw new Error(`${who} ${o.name}: the layout needs a_normal of 3 or 4 components`);
+  if (color && color.size < 3) throw new Error(`${who} ${o.name}: a_color needs 3 or 4 components`);
+  const instanced = o.instanced === true;
+  if (instanced) Object.assign(attribs, instanceSetAttribs(o.layout.attribs.length));
+  return { attribs, normal, color, instanced };
+}
+
+/** Options of `vertexLitMaterial`. */
+export interface VertexLitMaterialOptions extends LitMaterialOptions {
+  /**
+   * The shadows on the surface. `'sharp'` (default): one lookup per pixel, a hard edge. `'soft'`: the filter of
+   * `litMaterial`, 16 lookups per pixel. `'vertex'`: the soft lookup once per vertex; the pixels cost nothing, and a
+   * shadow is only as fine as the mesh. `'none'`: no scene shadows and no cloud shadows; for an engine made without
+   * shadows, or a surface that needs none.
+   */
+  receive?: 'sharp' | 'soft' | 'vertex' | 'none';
+  /**
+   * A light of the material's own instead of the environment's: it stays as it is at every hour, and the colours reach
+   * the canvas as written (`albedo` × light, no tint, display curve, fog or haze). For a board or a map with a drawn
+   * look, whose shadows are part of the picture. `receive` is then `'none'`; point lights are refused.
+   */
+  light?: FixedLight;
+  /** How solid the surface is, 0–1: a number or a GLSL `float` expression of what `albedo` may read. Blending is set in `state`. Default 1. */
+  alpha?: number | string;
+  /**
+   * GLSL statements at the end of the fragment shader, for the little that has to be finer than the mesh (glints on
+   * water): they may change `vec3 col` and read `v_world` and the frame block (`u_time`). Default none.
+   */
+  pixel?: string;
+}
+
+/**
+ * A sun and a half-sphere of sky that never change (`VertexLitMaterialOptions.light`). A face gets `ground` from below
+ * to `sky` from above, by how far its normal points up, plus `sun` × the cosine to `toSun`. `{ sun: [0, 0, 0],
+ * sky: [1, 1, 1], ground: [1, 1, 1] }` draws the colours as they are.
+ */
+export interface FixedLight {
+  /** Direction towards the sun, of any length. Default straight up. */
+  toSun?: readonly [number, number, number];
+  sun: RGB;
+  sky: RGB;
+  ground: RGB;
+}
+
+/**
+ * A lit material that works its light out at the vertices: the surface colour, the light, the display curve, the fog
+ * and the haze are those of `litMaterial` (`<surface>`), evaluated once in the sun and once in the shade per vertex. The
+ * fragment shader only mixes the two by the sun that reaches the pixel (`receive`). For low-poly meshes with a normal
+ * per face, whose light is even over a face anyway, on devices short of pixel speed. `albedo`, `declarations` and
+ * `includes` belong to the vertex shader here, so a pattern finer than the mesh does not show; there is no derivative.
+ */
+export function vertexLitMaterial(o: VertexLitMaterialOptions): MaterialDesc {
+  const { attribs, normal, color, instanced } = readLayout('vertexLitMaterial', o);
+  const receive = o.receive ?? (o.light ? 'none' : 'sharp');
+  if (o.light && receive !== 'none') throw new Error(`vertexLitMaterial ${o.name}: a fixed light receives no shadows (receive '${receive}')`);
+  if (o.light && o.pointLights) throw new Error(`vertexLitMaterial ${o.name}: a fixed light takes no point lights`);
+  const byPixel = receive === 'sharp' || receive === 'soft';
+  const offset = num(o.shadowOffsetTexels ?? 1);
+  const inputs = o.layout.attribs.map((a) => `in ${glslType(a.size)} ${a.name};`).join('\n');
+  const n = normal.size === 3 ? 'a_normal' : 'a_normal.xyz';
+  const albedo = o.albedo === undefined ? (color ? 'v_color.rgb' : 'vec3(0.6)') : o.albedo === 'uniform' ? 'u_albedo' : typeof o.albedo === 'string' ? o.albedo : vec3(o.albedo);
+  const lights = o.pointLights ? `, pointLights(v_world, n, ${num(o.pointLights.wrap)})` : '';
+  const includes = [...(o.includes ?? []), ...(o.pointLights ? ['point-lights'] : []), ...(o.light ? [] : ['surface'])].map((i) => `#include <${i}>\n`).join('');
+  const alpha = typeof o.alpha === 'number' ? num(o.alpha) : (o.alpha ?? '');
+  const passWorld = byPixel || o.pixel !== undefined;
+  const lit = (sun: string): string => (o.light ? `(albedo) * ${fixedLight(o.light)}` : `shadeSurface(albedo, n, v_world, ${sun}, 1.0${lights})`);
+  // `v_world`, `v_color` and `v_extra` keep the names they have in litMaterial's fragment shader, so the same `albedo`
+  // fits both; only what the pixels need is passed on.
+  const vs = /* glsl */ `#include <header>
+${includes}${o.albedo === 'uniform' ? 'uniform vec3 u_albedo;\n' : ''}${instanced ? INSTANCE_SET_GLSL : ''}${inputs}
+${passWorld ? 'out ' : ''}vec3 v_world;
+${byPixel ? 'out vec3 v_normal;\nout vec3 v_shade;\n' : ''}${alpha ? 'out float v_alpha;\n' : ''}out vec3 v_lit;
+${color ? 'vec4 v_color;\n' : ''}${instanced ? 'vec4 v_extra;\n' : ''}${o.declarations ? `${o.declarations}\n` : ''}void main() {
+  v_world = ${instanced ? 'instancePoint(a_pos)' : 'a_pos'};
+  vec3 n = ${instanced ? `instanceNormal(${n})` : `normalize(${n})`};
+${color ? `  v_color = ${color.size === 3 ? 'vec4(a_color, 1.0)' : 'a_color'};\n` : ''}${instanced ? '  v_extra = i_extra;\n' : ''}  vec3 albedo = ${albedo};
+${
+  byPixel
+    ? `  v_normal = n;
+  v_lit = ${lit('1.0')};
+  v_shade = ${lit('0.0')};`
+    : `  v_lit = ${lit(receive === 'vertex' ? `sunVisibility(v_world, n, ${offset})` : '1.0')};`
+}
+${alpha ? `  v_alpha = ${alpha};\n` : ''}  gl_Position = u_viewProj * vec4(v_world, 1.0);
+}`;
+  const fs = /* glsl */ `#include <header>
+${byPixel ? '#include <shadow>\n' : ''}${passWorld ? 'in vec3 v_world;\n' : ''}${byPixel ? 'in vec3 v_normal;\nin vec3 v_shade;\n' : ''}${alpha ? 'in float v_alpha;\n' : ''}in vec3 v_lit;
+out vec4 o_color;
+void main() {
+${byPixel ? `  float sun = ${receive === 'soft' ? 'sunVisibility' : 'sunVisibilitySharp'}(v_world, normalize(v_normal), ${offset});\n  vec3 col = mix(v_shade, v_lit, sun);` : '  vec3 col = v_lit;'}
+${o.pixel ? `${o.pixel}\n` : ''}  o_color = vec4(col, ${alpha ? 'v_alpha' : '1.0'});
+}`;
+  const shadow = o.castShadows === false ? {} : { shadow: instanced ? { vs: instancedDepthVs(o.layout), fs: DEPTH_FS } : ('depth' as const) };
+  return { name: o.name, attribs, passes: { ...shadow, color: { vs, fs } }, ...(o.state ? { state: { color: o.state } } : {}) };
+}
+
+/** The light a face with the unit normal `n` gets from a fixed light, a GLSL expression of type `vec3`. */
+function fixedLight(l: FixedLight): string {
+  const lift: RGB = [l.sky[0] - l.ground[0], l.sky[1] - l.ground[1], l.sky[2] - l.ground[2]];
+  const to = normalize(l.toSun ?? [0, 1, 0]);
+  return `(${vec3(l.ground)} + ${vec3(lift)} * (0.5 + 0.5 * n.y) + ${vec3(l.sun)} * max(dot(n, ${vec3(to)}), 0.0))`;
 }
 
 /** Options of `slopeShadedMaterial`. */

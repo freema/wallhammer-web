@@ -19,6 +19,8 @@
 // an engine whose making fails leaves no listener and no graphics object; `dispose` releases the cloud weather map;
 // the script interface's `ready` after its `dispose`.
 // The cap of the pixel ratio changed while running; tweens and the pixel budget of `core`.
+// The camera controls told apart by fingers and the motion of the stepped rig (map-input-cases.ts), the labels and
+// short-lived texts over the picture (overlay-cases.ts), the pads and helpers for a device in the hand (deck-cases.ts).
 // A filter that selects no case is a failure, not a pass.
 
 import { EASES, PixelBudget, Tweens } from '../../packages/wallhammer-web/src/core/index.ts';
@@ -31,6 +33,8 @@ import { definePalette, hexColor } from '../../packages/wallhammer-web/src/core/
 import { PieceLayer } from '../../packages/wallhammer-web/src/render/index.ts';
 import type { DrawContext, Layer } from '../../packages/wallhammer-web/src/render/index.ts';
 import { DECK_CASES } from './deck-cases.ts';
+import { MAP_INPUT_CASES } from './map-input-cases.ts';
+import { OVERLAY_CASES } from './overlay-cases.ts';
 import { DEFAULT_WEATHER, WEATHER_PRESETS } from '../../packages/wallhammer-web/src/env/index.ts';
 import { Simulation } from '../../packages/wallhammer-web/src/sim/index.ts';
 import { exposeScriptApi } from '../../packages/wallhammer-web/src/tools/index.ts';
@@ -1058,6 +1062,8 @@ const CASES: [string, () => Result | Promise<Result>][] = [
     },
   ],
   ...DECK_CASES,
+  ...MAP_INPUT_CASES,
+  ...OVERLAY_CASES,
 ];
 
 const filter = process.argv[2] ?? '';

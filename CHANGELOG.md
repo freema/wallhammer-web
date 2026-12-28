@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.16.0
+
 ### Added
 
 - `RendererOptions.present`, `Renderer.presentPass`, `Renderer.setPresentPass`, `Renderer.disposePresentPass` and `Engine.setPresentPass`: a full-screen pass (`PresentPass` of `gpu`) that draws the finished picture to the canvas. It comes after bloom and the grade, may read `Device.sceneDepth()`, and survives a context loss. `Device.present` takes a second pass (`after`), and `PresentPass` has an optional `dispose`. Without the option nothing changes. See [A pass that shows the picture](packages/wallhammer-web/docs/rendering.md#a-pass-that-shows-the-picture).

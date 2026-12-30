@@ -22,6 +22,7 @@ RUN mkdir -p /app/node_modules \
              /app/examples/pixel-look/node_modules \
              /app/examples/planet/node_modules \
              /app/examples/rivers/node_modules \
+             /app/examples/rolling/node_modules \
              /app/examples/shared/node_modules \
              /app/examples/system/node_modules \
              /pnpm-store \

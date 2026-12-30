@@ -9,6 +9,7 @@ import { CollisionWorld, newSphereContacts } from '../../packages/wallhammer-web
 import type { BoxShape } from '../../packages/wallhammer-web/src/world/collide.ts';
 import { DEFAULT_ROLLING_BODY, ROLLING_BODY_STATE_BYTES, RollingBody } from '../../packages/wallhammer-web/src/world/rolling.ts';
 import type { RollingBodySetup } from '../../packages/wallhammer-web/src/world/rolling.ts';
+import { fixedRun } from '../../examples/rolling/src/fixed-run.ts';
 import { f, meanMs, seeded, verdict } from './scenario.ts';
 import type { Scenario } from './scenario.ts';
 
@@ -59,50 +60,7 @@ function boxGap(b: RollingBody, box: BoxShape): number {
   return (out > 0 ? out : Math.max(lx, lz)) - b.setup.radiusM;
 }
 
-function fnv(h: number, bytes: Uint8Array): number {
-  for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i]!, 0x01000193) >>> 0;
-  return h;
-}
-
 const equal = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
-
-/**
- * A world with everything in it and a fixed run of launches over it: a wavy base (only + − × and floor), turned
- * walls, a cylinder, a low box, a slow patch and a box that slides to and fro. `each` is called after every step.
- */
-function course(each?: (b: RollingBody) => void): { hash: number; body: RollingBody; rests: number } {
-  const wave = (u: number): number => {
-    const t = u - Math.floor(u);
-    return 16 * t * t * (1 - t) * (1 - t);
-  };
-  const w = new CollisionWorld({ heightAt: (x, z) => 0.12 * wave(x * 0.25) * wave(z * 0.2 + 0.3), baseTagAt: (x, z) => (x > 1 && z > 1 ? 5 : 0) });
-  for (const [x, z, halfX, halfZ] of [[0, -4, 4, 0.1], [0, 4, 4, 0.1], [-4, 0, 0.1, 4], [4, 0, 0.1, 4]] as const) w.addBox({ x, z, halfX, halfZ, minY: -1, maxY: 1 });
-  w.addBox({ x: 1.5, z: -1.5, halfX: 0.8, halfZ: 0.05, yawRad: 0.6, minY: -1, maxY: 1 });
-  w.addCylinder(-1.5, 1.2, 0.3, -1, 1);
-  w.addBox({ x: -2, z: -2, halfX: 0.5, halfZ: 0.4, yawRad: -0.3, minY: -1, maxY: 0.2 });
-  const box: BoxShape = { x: 0, z: 2.5, halfX: 0.4, halfZ: 0.08, yawRad: 0, minY: -1, maxY: 1 };
-  const slider = w.addBox({ ...box });
-  const b = sphere(w, { resistanceAt: (tag) => (tag === 5 ? 3 : 0.6) }, -3, -3);
-  let hash = 0x811c9dc5;
-  let rests = 0;
-  const shots = [[6, 0, 1], [-3, 0, 7], [9, 0, -4], [2, 3, 2], [-8, 0, -8], [0, 0, 20], [5, 1, -3], [-1, 0, 4]] as const;
-  for (const [vx, vy, vz] of shots) {
-    b.launch(vx, vy, vz);
-    for (let i = 0; i < 6 * HZ; i++) {
-      const k = b.steps % 240;
-      const v = k < 120 ? 1 : -1;
-      box.x += v / HZ;
-      w.setBox(slider, box);
-      w.setSolidVelocity(slider, v, 0, 0);
-      b.step();
-      each?.(b);
-      if (i % 30 === 0) hash = fnv(hash, b.saveState());
-    }
-    if (b.resting) rests++;
-    hash = fnv(hash, b.saveState());
-  }
-  return { hash, body: b, rests };
-}
 
 export const ROLLING_SCENARIOS: Scenario[] = [
   {
@@ -658,11 +616,11 @@ export const ROLLING_SCENARIOS: Scenario[] = [
   {
     name: 'rolling-fingerprint',
     run() {
-      const a = course();
+      const a = fixedRun();
       // The drawn turning changed and drawn all the time: no influence.
       const pose = new Float64Array(12);
       let lowest = Infinity, unit = 0, fast = 0;
-      const b = course((x) => {
+      const b = fixedRun((x) => {
         x.orientation[0] = 0.6;
         x.orientation[3] = 0.8;
         x.renderMatrix(pose, 0.3);
@@ -670,11 +628,11 @@ export const ROLLING_SCENARIOS: Scenario[] = [
         lowest = Math.min(lowest, x.position[1]!);
         fast = Math.max(fast, x.speed);
       });
-      const print = a.hash.toString(16).padStart(8, '0');
+      const print = a.fingerprint;
       const p = a.body.position;
       const inside = Math.abs(p[0]!) < 4 && Math.abs(p[2]!) < 4;
-      const ok = a.hash === b.hash && print === FINGERPRINT && inside && unit < 1e-6 && lowest > R - 1e-6 && fast <= DEFAULT_ROLLING_BODY.maxSpeedMps + 1e-9;
-      return verdict(ok, `fingerprint ${print} (want ${FINGERPRINT}) after 8 launches and ${a.body.steps} steps, ${a.rests} ended at rest; same with the drawn turning changed ${a.hash === b.hash}; ends at ${f(p[0]!, 6)}, ${f(p[1]!, 6)}, ${f(p[2]!, 6)}`);
+      const ok = print === b.fingerprint && print === FINGERPRINT && inside && unit < 1e-6 && lowest > R - 1e-6 && fast <= DEFAULT_ROLLING_BODY.maxSpeedMps + 1e-9;
+      return verdict(ok, `fingerprint ${print} (want ${FINGERPRINT}) after ${a.launches} launches and ${a.body.steps} steps, ${a.rests} ended at rest; same with the drawn turning changed ${print === b.fingerprint}; ends at ${f(p[0]!, 6)}, ${f(p[1]!, 6)}, ${f(p[2]!, 6)}`);
     },
   },
   {

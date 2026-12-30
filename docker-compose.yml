@@ -40,6 +40,7 @@ services:
       - pixel-look_node_modules:/app/examples/pixel-look/node_modules
       - planet_node_modules:/app/examples/planet/node_modules
       - rivers_node_modules:/app/examples/rivers/node_modules
+      - rolling_node_modules:/app/examples/rolling/node_modules
       - shared_node_modules:/app/examples/shared/node_modules
       - system_node_modules:/app/examples/system/node_modules
       - pnpm_store:/pnpm-store
@@ -115,6 +116,7 @@ volumes:
   pixel-look_node_modules:
   planet_node_modules:
   rivers_node_modules:
+  rolling_node_modules:
   shared_node_modules:
   system_node_modules:
   pnpm_store:

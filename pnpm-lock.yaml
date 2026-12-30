@@ -204,6 +204,22 @@ importers:
         specifier: ^8.4.4
         version: 8.4.4(@types/node@22.20.8)
 
+  examples/rolling:
+    dependencies:
+      wallhammer-web:
+        specifier: workspace:*
+        version: link:../../packages/wallhammer-web
+    devDependencies:
+      '@types/node':
+        specifier: ^22.20.8
+        version: 22.20.8
+      typescript:
+        specifier: ^7.1.2
+        version: 7.1.2
+      vite:
+        specifier: ^8.4.4
+        version: 8.4.4(@types/node@22.20.8)
+
   examples/shared:
     dependencies:
       wallhammer-web:

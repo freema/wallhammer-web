@@ -213,6 +213,8 @@ export class CollisionWorld {
   private readonly cx: number[] = [];
   private readonly cz: number[] = [];
   private readonly cr: number[] = [];
+  /** Velocity of a solid as the caller stated it (`setSolidVelocity`): x, y, z per id. */
+  private readonly solidVel: number[] = [];
   /** Keys of the cells a solid is listed in, for removal. */
   private readonly cellsOf: (number[] | null)[] = [];
 
@@ -324,6 +326,9 @@ export class CollisionWorld {
     this.kind[id] = KIND_FREE;
     this.rings[id] = null;
     this.cellsOf[id] = null;
+    this.solidVel[id * 3] = 0;
+    this.solidVel[id * 3 + 1] = 0;
+    this.solidVel[id * 3 + 2] = 0;
     this.live--;
   }
 
@@ -503,6 +508,34 @@ export class CollisionWorld {
   /** Whether `id` is a solid that has not been removed. */
   has(id: number): boolean {
     return id >= 0 && id < this.kind.length && this.kind[id] !== KIND_FREE;
+  }
+
+  /** The caller's tag of a solid (`SolidOptions.tag`, default 0); −1 for an unknown or removed id. */
+  solidTag(id: number): number {
+    return this.has(id) ? this.tagOf[id]! : -1;
+  }
+
+  /**
+   * States how fast a solid moves, metres per second (default 0): what its surface gives to a body that touches it
+   * (`RollingBody`). It moves nothing: the caller moves the solid itself (`setBox`) by velocity × step before each step
+   * of the bodies, and sets the velocity back to 0 when the solid stops. It stays until it is set again; an unknown or
+   * removed id is ignored.
+   */
+  setSolidVelocity(id: number, vx: number, vy: number, vz: number): void {
+    if (!this.has(id)) return;
+    if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz)) throw new Error('CollisionWorld.setSolidVelocity: the velocity must be finite');
+    this.solidVel[id * 3] = vx;
+    this.solidVel[id * 3 + 1] = vy;
+    this.solidVel[id * 3 + 2] = vz;
+  }
+
+  /** The velocity stated for a solid (`setSolidVelocity`) into `out` as x, y, z; zeros for an unknown or removed id. */
+  solidVelocity<O extends Vec3Out>(id: number, out: O): O {
+    const live = this.has(id);
+    out[0] = live ? this.solidVel[id * 3]! : 0;
+    out[1] = live ? this.solidVel[id * 3 + 1]! : 0;
+    out[2] = live ? this.solidVel[id * 3 + 2]! : 0;
+    return out;
   }
 
   /**
@@ -902,6 +935,7 @@ export class CollisionWorld {
     this.cz.push(0);
     this.cr.push(0);
     this.cellsOf.push(null);
+    this.solidVel.push(0, 0, 0);
     if (id >= this.mark.length) {
       const grown = new Uint32Array(this.mark.length * 2);
       grown.set(this.mark);

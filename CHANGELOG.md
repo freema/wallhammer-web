@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Added
+
+- `RollingBody` (`wallhammer-web/world`): a sphere that rolls over a `CollisionWorld`, follows slopes, flies off edges, bounces off the base and solids and comes to rest, in fixed steps with the same bits in every JavaScript engine. The rolling resistance can depend on the surface tag. See [Rolling body](packages/wallhammer-web/docs/rolling.md).
+- `CollisionWorld.setSolidVelocity` and `solidVelocity`: how fast a moved solid goes, for the bodies it touches. `CollisionWorld.solidTag` returns a solid's tag.
+
 ## 0.17.0
 
 ### Added

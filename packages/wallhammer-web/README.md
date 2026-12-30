@@ -50,6 +50,7 @@ Guides:
 - [Walking](docs/walking.md): collision world, walker (momentum, slopes and speed), follow camera.
 - [Wheeled body](docs/wheeled.md): a rigid body on wheel rays with tyres, brakes, a handbrake and a hull that hits solids.
 - [Flying body](docs/flying.md): a body that crawls on the ground and glides through the air, with beats, banked turns, a stall, a flare and touch-downs.
+- [Rolling body](docs/rolling.md): a sphere that rolls, bounces and rests, bit-equal on a server and in a page.
 - [Motion](docs/motion.md): skeletons, poses, motion graph, reach, a body carried by another, steps of several legs.
 - [Destruction](docs/destruction.md): destructible structures, events, staged collapse, falling pieces.
 - [World streaming](docs/streaming.md): cells, providers, the streaming manager and `StreamedWorld`.

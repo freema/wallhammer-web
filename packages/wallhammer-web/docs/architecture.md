@@ -23,7 +23,7 @@ A module imports only modules of a **lower** layer, never one of its own layer. 
 | 5 | `render` | `Renderer`, passes, shadows, the layers, point lights, noise volumes on the GPU, bloom, the palette pass, shader includes, the ready lit materials. |
 | 5 | `camera` | The rigs (`SteppedOrthoRig`, `PerspectiveOrbitRig`, `FreeRig`, `FollowRig`, `ChartFollowView`) and keyframed paths. |
 | 5 | `env` | `Environment` (clocks, sun, light, weather, wind, clouds), `assembleFrameBlock`, and the sky, atmosphere, cloud and precipitation models on the CPU and in GLSL. |
-| 5 | `world` | Picking, the collision world and the bodies over it (`Walker`, `ChartWalker`, `WheeledBody`, `FlyingBody`), solids of loaded cells, streaming without the GPU (`StreamingManager`, cell providers, the WHC1 format). |
+| 5 | `world` | Picking, the collision world and the bodies over it (`Walker`, `ChartWalker`, `WheeledBody`, `FlyingBody`, `RollingBody`), solids of loaded cells, streaming without the GPU (`StreamingManager`, cell providers, the WHC1 format). |
 | 5 | `sim` | Deterministic fixed-step simulation that runs in plain Node; `sim/destruction`. |
 | 6 | `runtime` | `createEngine`, `createHeadlessEngine`, the environment link, the sky, atmosphere, cloud and precipitation layers, `StreamedWorld`, marks for the engine's rigs (`installEngineMarking`). |
 | 7 | `tools` | Developer aids: the data view, the frame profile, collision wireframes, checks of built geometry, the script interface of a page. |
@@ -74,6 +74,7 @@ Describe an engine feature in neutral terms ("instances", "surface classes", "tr
 | `use-case-word` | A use-case word in a non-content engine module. |
 | `sim-headless` | `sim` imports an engine module other than `base`, `core`, `gen-core`. |
 | `sim-nondeterministic` | `sim` uses `Math.random`, `Date`, `performance.now` or a transcendental `Math` function (`sin`, `cos`, `atan2`, `exp`, `log`, `pow`, `hypot`, `cbrt` and relatives). |
+| `inexact-arithmetic` | A file of `EXACT_ARITHMETIC_FILES` (`base/trig.ts`, `core/fixed-steps.ts`, `world/body.ts`, `world/collide.ts`, `world/rolling.ts`) uses `**`, the clock or a `Math` function that is not exact, or is missing. |
 | `node-only` | An engine module outside `NODE_ONLY_MODULES` (`marks-store`, `vite`) imports a Node built-in (`node:*` or a listed bare name); or a Node-only module is imported by another engine module, the root entry, or an example file other than `vite.config.ts`. |
 
 `pnpm check:layers:test` runs the check against a valid and a known-bad fixture in `tools/layers/fixtures`.

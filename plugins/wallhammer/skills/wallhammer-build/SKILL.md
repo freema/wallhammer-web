@@ -58,6 +58,7 @@ Sections of `cookbook.md`:
 | Slower uphill and on stairs | A walker that slows uphill |
 | A cart, a car, a hauler on wheels; parked bodies that block | A body on wheels, then `wheeled.md` |
 | A glider, a flying animal: crawl, leap, glide, bank, land | A body that crawls and glides, then `flying.md` |
+| A sphere that rolls, bounces and rests, replayed on a server | `rolling.md` |
 | Riding a steed, sitting on a moving body, getting on and off | A body carried by another, then `motion.md` (A body carried by another) |
 | Four or six legs that step, walk, trot, gallop | Legs that step, then `motion.md` (Steps of several legs) |
 | One camera for the figure, its mount and its car | A follow camera for a carried or driven body |

@@ -1,4 +1,4 @@
-// Headless check of walking in the engine: the collision world, the walker, wading and swimming, the follow camera, the wheeled body and ground contacts' traces, in plain Node,
+// Headless check of walking in the engine: the collision world, the walker, wading and swimming, the follow camera, the wheeled body, the rolling body and ground contacts' traces, in plain Node,
 // without a browser or graphics. One line per scenario; exit code 1 when a check fails or the run uses over 12 s of CPU time.
 //
 //   node tools/walk/check.ts            all scenarios      (pnpm check:walk)
@@ -15,6 +15,7 @@ import { FLYING_SCENARIOS } from './flying-scenarios.ts';
 import { FLYING_LATCH_SCENARIOS } from './flying-latch-scenarios.ts';
 import { GLIDE_SCENARIOS } from './glide-scenarios.ts';
 import { RIDE_SCENARIOS } from './ride-scenarios.ts';
+import { ROLLING_SCENARIOS } from './rolling-scenarios.ts';
 import type { Scenario } from './scenario.ts';
 import { SEAT_SCENARIOS } from './seat-scenarios.ts';
 import { SOLID_SCENARIOS } from './solid-scenarios.ts';
@@ -38,6 +39,7 @@ const PACKAGES: { label: string; scenarios: Scenario[] }[] = [
   { label: 'riding (examples/movement)', scenarios: RIDE_SCENARIOS },
   { label: 'driving (examples/movement)', scenarios: CAR_SCENARIOS },
   { label: 'wheeled body', scenarios: [...WHEELED_SCENARIOS, ...WHEELED_LOAD_SCENARIOS] },
+  { label: 'rolling body', scenarios: ROLLING_SCENARIOS },
   { label: 'flying body', scenarios: [...FLYING_SCENARIOS, ...FLYING_LATCH_SCENARIOS] },
   { label: 'gliding (examples/movement)', scenarios: GLIDE_SCENARIOS },
   { label: 'contact trail, bursts and surface tags', scenarios: TRACE_SCENARIOS },

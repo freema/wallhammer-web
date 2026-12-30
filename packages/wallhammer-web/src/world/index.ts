@@ -1,5 +1,5 @@
 // Layer 5, world: spatial queries over a built scene (picking against height fields, prisms and gap functions, the collision world, a walker and
-// a rigid body carried on wheel rays over it, free places to stand and a walker getting onto a seat and off it,
+// a rigid body carried on wheel rays and a rolling sphere over it, free places to stand and a walker getting onto a seat and off it,
 // an index of the solids of loaded cells and a feed of it into a collision world)
 // and world streaming: the streaming manager (cell states, tickets, epochs, levels of detail, budgets), the provider port with a generator
 // and a file implementation, and the binary cell format they share.
@@ -19,6 +19,8 @@ export { DEFAULT_WALKER, WALKER_PRESETS, WALKER_STATE_BYTES, WALKER_TUNING_KEYS,
 export type { GroundForward, ViewWalkInput, WalkIntent, WalkerPreset, WalkerSetup, WalkerTuning } from './walker.ts';
 export { DEFAULT_FOUR_WHEELS, DEFAULT_WHEELED_BODY, WHEELED_LOAD_SLOTS, WHEELED_OBSTACLE_TAG, WHEELED_TUNING_KEYS, WheelState, WheeledBody, WheeledGroup, collideWheeledBodies, fourWheels, newWheeledIntent } from './wheeled.ts';
 export type { FourWheelsOptions, WheelSpec, WheeledBodySetup, WheeledIntent, WheeledTuning } from './wheeled.ts';
+export { DEFAULT_ROLLING_BODY, ROLLING_BODY_STATE_BYTES, ROLLING_TUNING_KEYS, RollingBody } from './rolling.ts';
+export type { RollingBodySetup, RollingTuning } from './rolling.ts';
 export { DEFAULT_FLYING_BODY, FLYING_BODY_STATE_BYTES, FLYING_TUNING_KEYS, FlyingBody, newFlyingIntent } from './flying.ts';
 export type { FlyingBodySetup, FlyingIntent, FlyingTuning } from './flying.ts';
 export { DEFAULT_FLIGHT_ASSIST, FlightAssist, newFlightAssistInput } from './flight-assist.ts';

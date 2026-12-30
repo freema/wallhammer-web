@@ -1,4 +1,5 @@
-// What the fixed-step bodies of world (`Walker`, `ChartWalker`, `WheeledBody`, `WheeledGroup`, `FlyingBody`) share:
+// What the fixed-step bodies of world (`Walker`, `ChartWalker`, `WheeledBody`, `WheeledGroup`, `FlyingBody`,
+// `RollingBody`) share:
 // the hooks around the steps of one `advance` call, and a body's saved state as a part of a simulation's state (the
 // `SimState` shape of sim, matched structurally, since world does not import sim).
 

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Bellhaven</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <canvas id="view" aria-label="Bellhaven island. Drag to orbit and scroll or pinch to zoom."></canvas>
+    <main id="ui">
+      <button id="home" title="Return to the harbour" aria-label="Bellhaven — return to the harbour">
+        <svg viewBox="0 0 58 64" width="56" height="62" aria-hidden="true">
+          <circle cx="29" cy="30" r="23" fill="#efd094" stroke="#293e49" stroke-width="2" />
+          <circle cx="29" cy="30" r="20" fill="#30596a" stroke="#fff1ce" />
+          <path d="M27 8v33M26 7l13 3-13 3" fill="#f06440" stroke="#ffdfa1" stroke-width="2" />
+          <path d="M24 16L11 37l13-3m6-18q11 6 13 19l-13-1" fill="#fff1cf" />
+          <path d="M9 39l37-2-5 7H16z" fill="#ed8448" stroke="#ffedc5" stroke-width="1.5" />
+          <path d="M4 47q6-5 12 0t12 0 12 0 12 0M14 53q6-4 12 0t13 0" fill="none" stroke="#fff0c8" stroke-width="2.6" stroke-linecap="round" />
+        </svg>
+        <span>Bellhaven<small>Wallhammer Web</small></span>
+      </button>
+      <div id="actions">
+        <button id="sun" aria-label="Toggle sunset" title="Toggle sunset" class="round">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="4.25" fill="#f5b545" />
+            <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+          </svg>
+        </button>
+        <button id="motion" class="round" aria-label="Pause animation">
+          <svg viewBox="0 0 24 24">
+            <path class="pause" d="M9 6v12m6-12v12" stroke-width="3.3" />
+            <path class="play" d="M8 5v14l11-7z" fill="currentColor" />
+          </svg>
+        </button>
+        <button id="tune" class="round" title="Shader settings" aria-label="Shader settings" aria-expanded="false" aria-controls="panel">
+          <svg viewBox="0 0 24 24">
+            <path d="M3 7h5m5 0h8M3 17h9m5 0h4" />
+            <circle cx="10" cy="7" r="2.5" />
+            <circle cx="15" cy="17" r="2.5" />
+          </svg>
+        </button>
+      </div>
+      <section id="panel" hidden>
+        <header>
+          <h2>Shader settings</h2>
+          <button id="close" aria-label="Close settings">×</button>
+        </header>
+        <label>Ink outlines<input type="range" id="ink" /></label>
+        <label>Light steps<input type="range" id="steps" /></label>
+        <label>Paper grain<input type="range" id="grain" /></label>
+        <label>Sunset<input type="range" id="dusk" /></label>
+        <button id="reset">Reset to defaults</button>
+      </section>
+      <nav aria-label="Island viewpoints">
+        <button id="prev" title="Previous view (←)" aria-label="Previous view">
+          <svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6" /></svg>
+        </button>
+        <button id="caption" title="Reset camera (R)" aria-live="polite"></button>
+        <div id="ticks" aria-hidden="true"></div>
+        <button id="next" title="Next view (→)" aria-label="Next view">
+          <svg viewBox="0 0 24 24"><path d="m10 6 6 6-6 6" /></svg>
+        </button>
+      </nav>
+      <div id="hint">Drag to orbit <b>·</b> Scroll to zoom <b>·</b> H to hide</div>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

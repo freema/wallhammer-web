@@ -259,6 +259,26 @@ console.log(houses.name, shade.state, water.name);
 
 A face gets `ground` from below to `sky` from above by how far its normal points up, plus `sun` × the cosine to `toSun`. A channel whose sum is over 1 clips on a bright colour.
 
+### Stepped lighting
+
+`toonMaterial` uses the layout, instance records, albedo expressions and shadow casters of `litMaterial`. It takes the sun direction from the frame and multiplies the surface colour by a tint between shade and full light. **Supply display colours.** For linear vertex colours, use `albedo: 'pow(v_color.rgb, vec3(0.45))'`. This material leaves the environment's display curve, fog, haze and point lights out. The final grade still applies.
+
+```ts
+import { CELL_SURFACE_LAYOUT } from 'wallhammer-web';
+import { toonMaterial } from 'wallhammer-web/render';
+
+const stone = toonMaterial({
+  name: 'stone', layout: CELL_SURFACE_LAYOUT, albedo: [0.86, 0.79, 0.72],
+  steps: 3, shadowTint: '#98a6c7', lightTint: '#fff9ed',
+  softness: 0.025, strength: 1, receive: 'sharp',
+});
+```
+
+- `steps` counts the levels from shade to full sun (2–8, default 3). The two tint defaults are shown above. Both take `#rrggbb` or RGB triples in 0–1.
+- `softness` sets the minimum half-width of a transition in cosine units (0–0.5). At the default 0 the transition still covers about a pixel. `strength` blends from continuous diffuse lighting at 0 to stepped lighting at 1 (default).
+- `receive` chooses a filtered shadow lookup (`'soft'`, default), a single lookup (`'sharp'`) or no lookup (`'none'`). `castShadows` is independent. A `pixel` statement may read `float light` and change `vec3 col`.
+- For a custom fragment shader, register `renderer.defineInclude('toon', TOON_GLSL)` once and use `#include <toon>`. Call `toonLight(dot(n, sunDir), visibility, 3, 0.0, strength)` outside divergent branches because it uses derivatives. The result is a light factor. Visibility runs from 0 in shadow to 1 in sunlight.
+
 ### Glow in a lit material
 
 Add a glow between the display curve and the air with the parts: `vec3 c = toDisplay(surfaceLight(col, n, v_world, sun, ao)); c += glow; o_color = vec4(surfaceAir(c, v_world), 1.0);`. A material lit by the atmosphere writes its own light ([The atmosphere](#the-atmosphere)).
@@ -1081,6 +1101,44 @@ const engine = createEngine({
   renderer: { samples: 0, present: (device) => new PalettePass(device, { colors, dither: 0.4 }) },
 });
 ```
+
+### Ink outlines
+
+`InkPass` draws a line on the near side of a depth break. It compares the slopes on either side of the pixel, so a continuous sloping plane gets no lines. Two colours on the same flat surface do not make an outline. Only surfaces that write depth can supply a silhouette. The sky can still receive grain.
+
+```ts
+import { FollowRig, definePalette } from 'wallhammer-web';
+import { InkPass } from 'wallhammer-web/render';
+import { createEngine } from 'wallhammer-web/runtime';
+
+const engine = createEngine({
+  canvas: document.querySelector<HTMLCanvasElement>('canvas')!,
+  view: new FollowRig(),
+  palette: definePalette({ sky: '#6fc0cc' }),
+  renderer: {
+    present: (device) => new InkPass(device, {
+      color: '#37283c', strength: 0.55, thickness: 1, grain: 0.2, distanceFade: [120, 280],
+    }),
+  },
+});
+
+const ink = engine.renderer.presentPass;
+if (ink instanceof InkPass) {
+  ink.set({ grain: 0.1 });
+  engine.invalidate();
+}
+```
+
+- `color` and `strength` default to the values above. Give the colour as `#rrggbb` or three display components in 0–1. Both `strength` and stationary paper `grain` (default 0) range from 0 to 1.
+- `thickness` runs from 0.5 to 4 drawing pixels (default 1). A fractional last pixel gets partial coverage. Allow for one depth copy per frame, one central sample and up to four neighbours per radius. Setting `strength: 0` skips the copy and the depth reads while keeping the grain.
+- `distanceFade` fades the lines between two increasing distances along the view in metres. It defaults to `false`. Use `true` for the range above. Orthographic views keep a constant strength.
+- The pass runs after bloom and the grade. Choose one final pass at a time. To update it, call `ink.set({ grain: 0.1 })` on the instance and `engine.invalidate()` when drawing on demand. Invalid options leave the previous settings in place.
+
+### A custom pass
+
+The renderer calls the optional `setProjection(projection)` before presentation. The projection belongs to the renderer and is reused. It is `null` before the scene has bounds. When calling `Device.present` directly, supply the projection yourself.
+
+`sceneDepthMap(device.depthMode, projection.viewProj, projection.logScale)` from `wallhammer-web/base` gives `[kind, a, b, scale]`. Use the actual mode because reversed depth can fall back to logarithmic. For a sampled depth `d`, kind 1 uses `z = d` and kind 2 uses `z = 2*d - 1`. Both give a view distance of `b * scale / (z - a)`. Kind 3 gives `exp2(d / scale) - 1`. Kind 0 is orthographic. Ignore cleared samples (0 for reversed, 1 otherwise).
 
 A pass of your own has `program(graded)`, `bind(program)` and `done()`, and may have `dispose()`. This one draws dark lines where the depth jumps:
 

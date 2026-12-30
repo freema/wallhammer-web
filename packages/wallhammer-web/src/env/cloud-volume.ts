@@ -11,6 +11,7 @@
 // (`NOISE_VOLUME_DETAIL`) eats into the edges. The noise is fixed to the world (the ground sphere's centre, or the
 // world origin) and drifts with the cloud pattern of the frame (`u_cloud.xy`), as the cloud shell does.
 
+import { sceneDepthMap } from '../base/view.ts';
 import { clamp, smoothstep } from '../base/math.ts';
 import type { Vec3 } from '../base/math.ts';
 
@@ -380,17 +381,7 @@ export function cloudVolumeReproject(inverse: readonly number[], moved: Vec3, di
  * (`logScale` of `depthViewProj`), 0 none. `viewProj` is the frame's world → clip matrix, column-major.
  */
 export function cloudVolumeDepthMap(mode: 'standard' | 'reversed' | 'logarithmic', viewProj: ArrayLike<number>, logScale: number): [number, number, number, number] {
-  if (mode === 'logarithmic') return logScale > 0 ? [3, 0, 0, logScale] : [0, 0, 0, 0];
-  const m = viewProj;
-  // Clip z = a · w + b over every point when the z row is parallel to the w row (a perspective matrix).
-  const wx = m[3]!;
-  const wy = m[7]!;
-  const wz = m[11]!;
-  const ww = wx * wx + wy * wy + wz * wz;
-  if (!(ww > 0)) return [0, 0, 0, 0];
-  const a = (m[2]! * wx + m[6]! * wy + m[10]! * wz) / ww;
-  const b = m[14]! - a * m[15]!;
-  return [mode === 'reversed' ? 1 : 2, a, b, 1 / Math.sqrt(ww)];
+  return sceneDepthMap(mode, viewProj, logScale);
 }
 
 /** The distance along the view of a depth value under a `cloudVolumeDepthMap`: Infinity where nothing was drawn. */

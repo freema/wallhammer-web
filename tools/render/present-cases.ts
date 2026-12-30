@@ -13,16 +13,18 @@
 //   - `palette-dither`: a colour of the list shows as itself on every pixel; dither 0 takes the nearest; a colour
 //     between two is mixed in the right share and only from those two; no jump of the pattern half way; refusals.
 //   - `palette-pass`: the uniforms it sets, one program per kind, the list changed while running.
+//   - `ink-depth` and `ink-pass`: the distance read from each projection, the depth copy, updates and restore.
 //   - `pixel-size`: ratios and budget steps are whole sizes, best first; a budget only lands on them.
 //   - `pixel-canvas`: over several screens and sizes every drawn pixel covers a whole number of the screen's and the
 //     canvas covers its parent; the ratio is told again when the screen's changes; `dispose` gives the styles back.
 
+import { depthViewProj, sceneDepthMap } from '../../packages/wallhammer-web/src/base/index.ts';
 import { DITHER_FADE_GLSL, DITHER_THRESHOLD_GLSL, PALETTE_DITHER_GLSL, PixelBudget, definePalette, paletteDitherColors, paletteDitherIndex, pixelSizeAt, pixelSizeRatio, pixelSizeSteps } from '../../packages/wallhammer-web/src/core/index.ts';
 import { PerspectiveOrbitRig } from '../../packages/wallhammer-web/src/camera/index.ts';
 import { FULLSCREEN_VS } from '../../packages/wallhammer-web/src/gpu/index.ts';
 import type { Device, PresentPass, Program } from '../../packages/wallhammer-web/src/gpu/index.ts';
 import { bindPixelSize } from '../../packages/wallhammer-web/src/platform/index.ts';
-import { PalettePass } from '../../packages/wallhammer-web/src/render/index.ts';
+import { InkPass, PalettePass } from '../../packages/wallhammer-web/src/render/index.ts';
 import { createEngine } from '../../packages/wallhammer-web/src/runtime/index.ts';
 import type { Engine } from '../../packages/wallhammer-web/src/runtime/index.ts';
 import { constant, fakeCanvas, installPageStandIns } from '../post/gl-trace.ts';
@@ -334,6 +336,80 @@ function palettePass(): Result {
   return ok ? pass(detail) : fail(detail);
 }
 
+function inkDepth(): Result {
+  const s = stand({});
+  s.engine.renderNow();
+  const view = s.engine.view;
+  const out: [number, number, number, number] = [0, 0, 0, 0];
+  const eye = view.cornerRays()[0]!.origin;
+  const forward = view.axes().forward;
+  let error = 0;
+  for (const mode of ['standard', 'reversed', 'logarithmic'] as const) {
+    const { viewProj: m, logScale } = depthViewProj(view, mode, [0, 0, 0], 200, 0.1);
+    const map = sceneDepthMap(mode, m, logScale, out);
+    if (map !== out || map[0] !== (mode === 'reversed' ? 1 : mode === 'standard' ? 2 : 3)) return fail(mode + ' mapping');
+    const [kind, a, b, scale] = map;
+    for (const metres of [180, 300, 410]) {
+      const p = eye.map((v, i) => v + metres * forward[i]!);
+      const project = (i: number) => m[i]! * p[0]! + m[i+4]! * p[1]! + m[i+8]! * p[2]! + m[i+12]!;
+      const z = project(2) / project(3);
+      const depth = kind === 3 ? Math.log2(1 + metres) * logScale : kind === 1 ? z : (z + 1) / 2;
+      const read = kind === 3 ? 2 ** (depth / scale) - 1 : b * scale / ((kind === 1 ? depth : depth * 2 - 1) - a);
+      error = Math.max(error, Math.abs(read - metres));
+    }
+  }
+  s.engine.dispose();
+  const ortho = new Float32Array(16);
+  ortho[15] = 1;
+  for (const mode of ['standard', 'reversed', 'logarithmic'] as const) {
+    if (sceneDepthMap(mode, ortho, 0, out).some((n) => n !== 0)) return fail(mode + ' retained a perspective coefficient');
+  }
+  const detail = 'three depth encodings, greatest distance error ' + error.toPrecision(3) + ' m, orthographic reset';
+  return error < 0.01 ? pass(detail) : fail(detail);
+}
+
+function inkPass(): Result {
+  let ink!: InkPass;
+  const grade = { exposure: 1, contrast: 1, saturation: 1, lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1] };
+  const s = stand({ grade }, () => ({ depth: 'reversed', bloom: true, present: (d: Device) => (ink = new InkPass(d, { strength: 0, grain: 0.2 })) }));
+  const frame = () => s.calls(() => s.engine.renderNow());
+  frame();
+  const noInk = frame();
+  let refused = 0;
+  for (const bad of [{ grain: NaN }, { color: '#12' }, { thickness: 5 }, { distanceFade: [80, 80] as const }, { strength: 1.1 }]) {
+    try {
+      ink.set({ strength: 1, ...bad });
+    } catch {
+      refused++;
+    }
+  }
+  const kept = count(frame(), 'blitFramebuffer') === count(noInk, 'blitFramebuffer');
+  ink.set({ strength: 0.7, thickness: 1.5, distanceFade: true, color: [0, 0, 0.1] });
+  const on = frame();
+  const copy = count(on, 'blitFramebuffer') === count(noInk, 'blitFramebuffer') + 1;
+  const mapped = (trace: string[]) => trace.some((line) => /^uniform4f\([^,]+,3,0,0,0\./.test(line));
+  s.engine.setBloom({ strength: 0 });
+  frame();
+  ink.set({ distanceFade: [80, 120] });
+  const graded = frame();
+  // Compare identical frames with the whole bloom chain in use on both sides of the loss.
+  s.engine.setBloom({ strength: 0.5 });
+  frame();
+  const bytes = s.engine.device.memory().targets;
+  s.state.lost = true;
+  s.canvas.fire('webglcontextlost');
+  s.state.lost = false;
+  s.state.live!.clear();
+  s.canvas.fire('webglcontextrestored');
+  const restored = frame();
+  const same = s.engine.device.memory().targets === bytes;
+  const log = s.engine.renderer.depthMode === 'logarithmic' && [on, graded, restored].every(mapped);
+  s.engine.dispose();
+  const ok = refused === 5 && kept && copy && log && same && count(on, 'createProgram') + count(graded, 'createProgram') === 0;
+  const detail = `${refused} refusals, settings kept ${kept}, one depth copy only with ink ${copy}, log fallback through bloom, grade and restore ${log}, same target bytes ${same}`;
+  return ok ? pass(detail) : fail(detail);
+}
+
 function pixelSize(): Result {
   const steps = pixelSizeSteps(2.625, [6, 4, 5, 4]);
   const back = steps.map((r) => pixelSizeAt(2.625, r));
@@ -411,6 +487,8 @@ export const PRESENT_CASES: [string, () => Result][] = [
   ['present-restore', restores],
   ['palette-dither', dither],
   ['palette-pass', palettePass],
+  ['ink-depth', inkDepth],
+  ['ink-pass', inkPass],
   ['pixel-size', pixelSize],
   ['pixel-canvas', pixelCanvas],
 ];

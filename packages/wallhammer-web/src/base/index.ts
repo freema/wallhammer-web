@@ -22,7 +22,7 @@ export {
   mat34Translation,
 } from './mat34.ts';
 export type { Mat34, Vec3Out } from './mat34.ts';
-export { ballInVolume, boxInVolume, depthViewProj, distanceToBox, newCornerRays, newOrthoFrame, snapRenderOrigin, toRenderSpace } from './view.ts';
+export { ballInVolume, boxInVolume, depthViewProj, distanceToBox, sceneDepthMap, newCornerRays, newOrthoFrame, snapRenderOrigin, toRenderSpace } from './view.ts';
 export type { Box3, CullBox, CullFrustum, CullVolume, DepthMode, DepthProjection, OriginAxes, Ray, View } from './view.ts';
 export { primitiveCount, texelBytes } from './data.ts';
 export type { InstanceBounds, InstanceData, InstanceSolid, InstanceSolidBox, MeshData, Primitive, ScalarType, TextureData, TextureFormat, TextureSampling, VertexAttrib, VertexLayout } from './data.ts';

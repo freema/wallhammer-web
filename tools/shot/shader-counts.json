@@ -1,4 +1,7 @@
 {
+  "bellhaven": 6,
+  "bellhaven#depth=logarithmic": 6,
+  "bellhaven#depth=reversed": 6,
   "destruction": 13,
   "endless": 17,
   "fantasy-village": 10,
@@ -32,6 +35,9 @@
   "map#receive=vertex&shadows=cascades": 5,
   "map#shadows=cascades": 5,
   "map#lit=fixed": 5,
+  "map#lit=toon": 7,
+  "map#lit=toon&receive=none": 7,
+  "map#lit=toon&receive=soft": 7,
   "pixel-look#palette=0": 4,
   "pixel-look#bloom=1": 10
 }

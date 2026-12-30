@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.17.0
+
+### Added
+
+- `toonMaterial` and `TOON_GLSL` in `wallhammer-web/render` provide [stepped lighting](packages/wallhammer-web/docs/rendering.md#stepped-lighting) for ordinary meshes, instance sets and custom fragment shaders. The material supports tinted light and shade, adjustable transitions and independent shadow casting and receiving.
+- `InkPass` in `wallhammer-web/render` adds [depth outlines and paper grain](packages/wallhammer-web/docs/rendering.md#ink-outlines) after bloom and the display grade. Colour, width, strength, grain and distance fade can change at runtime.
+- The renderer supplies the current projection to an optional `PresentPass.setProjection` method. `sceneDepthMap` in `wallhammer-web/base` gives custom passes the coefficients to read standard, reversed and logarithmic depth.
+- The Bellhaven example uses the shared lighting function and ink pass. The Map example demonstrates the ready material and pass with `#lit=toon`.
+
 ## 0.16.0
 
 ### Added

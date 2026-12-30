@@ -9,7 +9,7 @@ import { SteppedOrthoRig } from 'wallhammer-web/camera';
 import { rand } from 'wallhammer-web/gen-core';
 import { FloatingTexts, PinnedLabels, bindCameraInput, pageParams } from 'wallhammer-web/platform';
 import type { PinnedLabel, PointerPlace } from 'wallhammer-web/platform';
-import { InstanceSetLayer, MeshLayer, PieceLayer, StandingSetLayer, instanceSet, litMaterial, pushInstance, vertexLitMaterial, writeInstance } from 'wallhammer-web/render';
+import { InkPass, InstanceSetLayer, MeshLayer, PieceLayer, StandingSetLayer, instanceSet, litMaterial, pushInstance, toonMaterial, vertexLitMaterial, writeInstance } from 'wallhammer-web/render';
 import type { FixedLight, InstanceSet, Material, VertexLitMaterialOptions } from 'wallhammer-web/render';
 import { createEngine, heightPick } from 'wallhammer-web/runtime';
 import { exposeScriptApi } from 'wallhammer-web/tools';
@@ -29,7 +29,11 @@ const engine = createEngine<SteppedOrthoRig>({
   palette: definePalette({ sea: '#6fa3b8' }),
   background: [0.1, 0.27, 0.36],
   maxPixelRatio: 2,
-  renderer: { samples: phone ? 0 : 4, shadows: q.values.shadows === 'cascades' ? { mode: 'cascades' } : { softnessM: 0.6 } },
+  renderer: {
+    samples: phone ? 0 : 4,
+    shadows: q.values.shadows === 'cascades' ? { mode: 'cascades' } : { softnessM: 0.6 },
+    present: q.values.lit === 'toon' ? (device) => new InkPass(device, { strength: 0.46, grain: 0.22 }) : undefined,
+  },
   environment: { mode: 'day', site: { latitudeDeg: 50, longitudeDeg: 0, dayOfYear: 170, utcOffsetHours: 0 }, hour: 15.5, weather: { cloudCover: 0 } },
 });
 const { renderer } = engine;
@@ -46,6 +50,13 @@ const receive = q.values.receive as NonNullable<VertexLitMaterialOptions['receiv
 const drawn: FixedLight = { toSun: [-0.4, 0.8, 0.45], sun: [0.5, 0.46, 0.36], sky: [0.6, 0.63, 0.7], ground: [0.45, 0.47, 0.55] };
 const surface = ({ pixel, ...o }: { name: string; albedo?: string; instanced?: boolean; castShadows?: boolean; pixel?: string }): Material => {
   if (q.values.lit === 'pixel') return renderer.material(litMaterial({ layout: LAYOUT, ...o }));
+  if (q.values.lit === 'toon') {
+    // The map stores linear colours. The stepped material works in display space.
+    return renderer.material(toonMaterial({
+      layout: LAYOUT, ...o, albedo: `pow(${o.albedo ?? 'v_color.rgb'}, vec3(0.45))`, pixel,
+      receive: receive === 'vertex' ? 'soft' : receive, shadowTint: '#8497b2', lightTint: '#fff3d4',
+    }));
+  }
   if (q.values.lit === 'fixed') return renderer.material(vertexLitMaterial({ layout: LAYOUT, ...o, light: drawn, albedo: `pow(${o.albedo ?? 'v_color.rgb'}, vec3(0.45))`, pixel }));
   return renderer.material(vertexLitMaterial({ layout: LAYOUT, receive, ...o }));
 };

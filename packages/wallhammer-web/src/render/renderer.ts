@@ -1970,8 +1970,12 @@ export class Renderer {
     if (this.mode !== 'color') {
       this.bloom?.skip();
       this.device.present();
-    } else if (this.bloom) this.bloom.present(view, this.shownBy ?? undefined);
-    else this.device.present(this.shownBy ?? undefined);
+      return;
+    }
+    const pass = this.shownBy ?? undefined;
+    pass?.setProjection?.(this.sceneBounds ? this.proj : null);
+    if (this.bloom) this.bloom.present(view, pass);
+    else this.device.present(pass);
   }
 
   /** Renders one frame. Called synchronously, independent of the browser's timer. */

@@ -10,6 +10,7 @@ RUN corepack enable
 # Each workspace package has its own node_modules, hence one directory per package (add one line per example).
 RUN mkdir -p /app/node_modules \
              /app/packages/wallhammer-web/node_modules \
+             /app/examples/bellhaven/node_modules \
              /app/examples/destruction/node_modules \
              /app/examples/endless/node_modules \
              /app/examples/fantasy-village/node_modules \

@@ -9,10 +9,14 @@ export { InstancedLayer, Material, MeshLayer, Renderer, SHADOW_MAP_UNIT, cullIns
 export { PieceLayer } from './pieces.ts';
 export { checkInclude, expandIncludes } from './includes.ts';
 export type { ExpandedSource, IncludeEntry, IncludeOptions } from './includes.ts';
-export { litMaterial, slopeShadedMaterial, vertexLitMaterial } from './lit-material.ts';
+export { litMaterial, slopeShadedMaterial, toonMaterial, vertexLitMaterial } from './lit-material.ts';
 export type { FixedLight, LitMaterialOptions, SlopeShadedOptions, VertexLitMaterialOptions } from './lit-material.ts';
 export { BloomPass } from './bloom.ts';
 export type { BloomStats } from './bloom.ts';
+export { TOON_GLSL } from './toon.ts';
+export type { ToonMaterialOptions } from './toon.ts';
+export { InkPass } from './ink-pass.ts';
+export type { InkPassOptions } from './ink-pass.ts';
 export { PalettePass } from './palette-pass.ts';
 export type { PalettePassOptions } from './palette-pass.ts';
 export { BLOOM_MAX_LEVELS, DEFAULT_BLOOM, DOWN_BOXES, DOWN_TAPS, UP_TAPS, bloomBytes, bloomCpu, bloomLevels, compositeCpu, resolveBloom, softThreshold } from './bloom-plan.ts';

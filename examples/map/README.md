@@ -30,6 +30,7 @@ secondary button drags.
 | `receive=sharp` | Shadows on the surfaces: `sharp`, `soft`, `vertex`, `none`. |
 | `lit=pixel` | `litMaterial` instead, to compare. |
 | `lit=fixed` | A drawn look: `vertexLitMaterial` with a `light` of its own, which leaves the environment and its shadows out, and glints on the sea (`pixel`). |
+| [`lit=toon`](http://localhost:5281/map/#lit=toon) | `toonMaterial` with `InkPass` on the map. `receive` selects `sharp` (default), `soft` or `none`. `vertex` uses `soft` here. |
 | `cull=0` | The copies in an `InstanceSetLayer`, which does not cull. |
 | `shadows=cascades` | The shadow mode. |
 

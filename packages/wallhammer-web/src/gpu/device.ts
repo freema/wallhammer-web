@@ -21,7 +21,7 @@ import type { Disposer } from '../base/dispose.ts';
 import { texelBytes } from '../base/data.ts';
 import type { InstanceData, MeshData, ScalarType, TextureData, TextureFormat, TextureSampling, VertexLayout } from '../base/data.ts';
 import type { BlendFactor, BlendSpec, CullMode, DrawState, Uniforms } from '../base/material.ts';
-import type { DepthMode } from '../base/view.ts';
+import type { DepthMode, DepthProjection } from '../base/view.ts';
 import { TEXTURE_UNITS } from '../base/texture-units.ts';
 import type { GL, GpuBuffer, MainSamples, Mesh, ProgramFault, SourceStretch, Texture } from './gl.ts';
 import { Program, bindAttribs, createBuffer, createTexture, drawMesh, forgetContextExtensions, rendererName, tryCreateTexture } from './gl.ts';
@@ -353,6 +353,9 @@ export type SceneFormat = ColorTargetFormat;
  * picture the first one made, already graded and clamped, and is asked for its program without the grade.
  */
 export interface PresentPass {
+  /** The renderer supplies its current projection before presenting a colour frame, null without scene bounds.
+   * The projection is borrowed for this frame only. A direct caller of Device.present supplies it itself if needed. */
+  setProjection?(projection: Readonly<DepthProjection> | null): void;
   /** The program, with the grade (`graded`) or without. Make it once and hand out the same one every frame. */
   program(graded: boolean): Program;
   /**

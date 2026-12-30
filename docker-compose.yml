@@ -28,6 +28,7 @@ services:
       # needs one line here, one under `volumes:` at the end and one directory in Dockerfile.dev.
       - node_modules:/app/node_modules
       - engine_node_modules:/app/packages/wallhammer-web/node_modules
+      - bellhaven_node_modules:/app/examples/bellhaven/node_modules
       - destruction_node_modules:/app/examples/destruction/node_modules
       - endless_node_modules:/app/examples/endless/node_modules
       - fantasy-village_node_modules:/app/examples/fantasy-village/node_modules
@@ -102,6 +103,7 @@ services:
 volumes:
   node_modules:
   engine_node_modules:
+  bellhaven_node_modules:
   destruction_node_modules:
   endless_node_modules:
   fantasy-village_node_modules:

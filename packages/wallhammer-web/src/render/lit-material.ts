@@ -9,6 +9,8 @@ import type { DrawState, MaterialDesc } from '../base/material.ts';
 import { normalize } from '../base/math.ts';
 import type { RGB } from '../base/math.ts';
 import { INSTANCE_SET_GLSL, instanceSetAttribs } from './instance-sets.ts';
+import { TOON_GLSL, toonBody } from './toon.ts';
+import type { ToonMaterialOptions } from './toon.ts';
 import { DEPTH_FS } from './shadow-glsl.ts';
 
 /** Options of `litMaterial`. */
@@ -70,7 +72,22 @@ const glslType = (size: number): string => (size === 1 ? 'float' : `vec${size}`)
  * (`createEngine` does that).
  */
 export function litMaterial(o: LitMaterialOptions): MaterialDesc {
-  const { attribs, normal, color, instanced } = readLayout('litMaterial', o);
+  const lights = o.pointLights ? `, pointLights(v_world, n, ${num(o.pointLights.wrap)})` : '';
+  const lighting = [...(o.pointLights ? ['point-lights'] : []), 'surface'];
+  const body = `  float sun = sunVisibility(v_world, n, ${num(o.shadowOffsetTexels ?? 1)});
+  o_color = vec4(shadeSurface(albedo, n, v_world, sun, 1.0${lights}), 1.0);`;
+  return pixelMaterial('litMaterial', o, lighting, body);
+}
+
+/** A palette colour multiplied by stepped sun and shadow tints, in display space. */
+export function toonMaterial(o: ToonMaterialOptions): MaterialDesc {
+  const lighting = o.receive === 'none' ? [] : ['shadow'];
+  return pixelMaterial('toonMaterial', o, lighting, toonBody(o, num(o.shadowOffsetTexels ?? 1)), TOON_GLSL);
+}
+
+// The two per-pixel looks share the vertex and shadow programs, attribute bindings and albedo contract.
+function pixelMaterial(who: string, o: LitMaterialOptions, lighting: string[], body: string, functions = ''): MaterialDesc {
+  const { attribs, normal, color, instanced } = readLayout(who, o);
   const inputs = o.layout.attribs.map((a) => `in ${glslType(a.size)} ${a.name};`).join('\n');
   const n = normal.size === 3 ? 'a_normal' : 'a_normal.xyz';
   const vColor = color ? (color.size === 3 ? 'vec4(a_color, 1.0)' : 'a_color') : '';
@@ -85,17 +102,15 @@ ${color ? `  v_color = ${vColor};\n` : ''}${instanced ? '  v_extra = i_extra;\n'
 }`;
 
   const albedo = o.albedo === undefined ? (color ? 'v_color.rgb' : 'vec3(0.6)') : o.albedo === 'uniform' ? 'u_albedo' : typeof o.albedo === 'string' ? o.albedo : vec3(o.albedo);
-  const lights = o.pointLights ? `, pointLights(v_world, n, ${num(o.pointLights.wrap)})` : '';
-  const includes = [...(o.includes ?? []), ...(o.pointLights ? ['point-lights'] : []), 'surface'].map((i) => `#include <${i}>\n`).join('');
+  const includes = [...(o.includes ?? []), ...lighting].map((i) => `#include <${i}>\n`).join('');
   const fs = /* glsl */ `#include <header>
-${includes}${o.albedo === 'uniform' ? 'uniform vec3 u_albedo;\n' : ''}in vec3 v_world;
+${includes}${functions}${o.albedo === 'uniform' ? 'uniform vec3 u_albedo;\n' : ''}in vec3 v_world;
 in vec3 v_normal;
 ${color ? 'in vec4 v_color;\n' : ''}${instanced ? 'in vec4 v_extra;\n' : ''}out vec4 o_color;
 ${o.declarations ? `${o.declarations}\n` : ''}void main() {
   vec3 n = normalize(v_normal);
   vec3 albedo = ${albedo};
-  float sun = sunVisibility(v_world, n, ${num(o.shadowOffsetTexels ?? 1)});
-  o_color = vec4(shadeSurface(albedo, n, v_world, sun, 1.0${lights}), 1.0);
+${body}
 }`;
 
   const shadow = o.castShadows === false ? {} : { shadow: instanced ? { vs: instancedDepthVs(o.layout), fs: DEPTH_FS } : ('depth' as const) };

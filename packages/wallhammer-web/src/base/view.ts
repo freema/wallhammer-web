@@ -236,6 +236,27 @@ export function depthViewProj(view: View, mode: DepthMode, sceneCenter: Vec3, de
   return res;
 }
 
+/**
+ * Coefficients [kind, a, b, scale] for reading a depth texture. A perspective projection stores
+ * a + b / w in clip z divided by w. Distance in metres is w × scale. Kind 1 reverses depth,
+ * 2 uses the standard mapping, 3 uses log2(1 + distance) × scale. Kind 0 has no perspective divide.
+ */
+export function sceneDepthMap(mode: DepthMode, m: ArrayLike<number>, logScale: number, out: [number, number, number, number] = [0, 0, 0, 0]): [number, number, number, number] {
+  const wx = m[3]!, wy = m[7]!, wz = m[11]!;
+  const ww = wx * wx + wy * wy + wz * wz;
+  if (mode === 'logarithmic' || !(ww > 0)) {
+    out[0] = mode === 'logarithmic' && logScale > 0 ? 3 : 0;
+    out[1] = out[2] = 0;
+    out[3] = out[0] === 3 ? logScale : 0;
+  } else {
+    out[0] = mode === 'reversed' ? 1 : 2;
+    out[1] = (m[2]! * wx + m[6]! * wy + m[10]! * wz) / ww;
+    out[2] = m[14]! - out[1] * m[15]!;
+    out[3] = 1 / Math.sqrt(ww);
+  }
+  return out;
+}
+
 /** Scratch for `depthViewProj` (single-threaded: read right after the call). */
 const scratchFrame = newOrthoFrame();
 const scratchRays = newCornerRays();

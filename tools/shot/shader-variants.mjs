@@ -4,6 +4,9 @@
 // the `(N new)` of its line; a variant with 0 new adds nothing and is left out.
 
 export const SHADER_VARIANTS = [
+  // Painted surfaces writing the other depth encodings read by the ink pass.
+  'bellhaven#depth=reversed',
+  'bellhaven#depth=logarithmic',
   // The second page of the example: its own small set of programs.
   'endless/sphere.html',
   // The far strip of the ground and the damaged cells.
@@ -38,6 +41,10 @@ export const SHADER_VARIANTS = [
   'map#shadows=cascades',
   // The fixed light and the statements at the end of the pixel shader.
   'map#lit=fixed',
+  // Stepped diffuse lighting with sharp, filtered and disabled shadow lookups.
+  'map#lit=toon',
+  'map#lit=toon&receive=soft',
+  'map#lit=toon&receive=none',
   // The picture shown by the device's plain copy instead of the palette pass, and the pass after bloom.
   'pixel-look#palette=0',
   'pixel-look#bloom=1',

@@ -1,12 +1,12 @@
 // Cases of the copies that stand (`StandingSetLayer`): which records reach the graphics card, against an
-// `InstanceSetLayer` with the same records; and the ready materials lit at the vertices.
+// `InstanceSetLayer` with the same records; and the ready materials with vertex or stepped lighting.
 
 import { mat34Multiply, mat34RotationY, mat34Scaling, mat34Translation } from '../../packages/wallhammer-web/src/base/index.ts';
 import type { MeshData } from '../../packages/wallhammer-web/src/base/index.ts';
 import { SteppedOrthoRig } from '../../packages/wallhammer-web/src/camera/index.ts';
 import { definePalette } from '../../packages/wallhammer-web/src/core/index.ts';
 import { rand } from '../../packages/wallhammer-web/src/gen-core/index.ts';
-import { InstanceSetLayer, StandingSetLayer, instanceSet, litMaterial, pushInstance, vertexLitMaterial } from '../../packages/wallhammer-web/src/render/index.ts';
+import { InstanceSetLayer, StandingSetLayer, instanceSet, litMaterial, pushInstance, toonMaterial, vertexLitMaterial } from '../../packages/wallhammer-web/src/render/index.ts';
 import type { InstanceSet, VertexLitMaterialOptions } from '../../packages/wallhammer-web/src/render/index.ts';
 import { createEngine } from '../../packages/wallhammer-web/src/runtime/index.ts';
 import { fakeCanvas, installPageStandIns } from '../post/gl-trace.ts';
@@ -198,8 +198,28 @@ function vertexLit(): Result {
   return problems.length ? fail(problems.join(', ')) : pass('lit at the vertices in all four kinds of `receive`; locations and shadow pass as litMaterial; a layout without a normal refused; a fixed light takes nothing from the environment');
 }
 
+function toon(): Result {
+  const options = { name: 'paint', layout: LAYOUT, instanced: true, albedo: 'v_extra.rgb' };
+  const lit = litMaterial(options);
+  const paint = toonMaterial({ ...options, pixel: 'col += vec3(light);', steps: 4, shadowTint: '#223355', lightTint: [1, 1, 1] });
+  const shader = (desc: typeof paint) => (desc.passes.color as { fs: string }).fs;
+  if (JSON.stringify(lit.attribs) !== JSON.stringify(paint.attribs) || JSON.stringify(lit.passes.shadow) !== JSON.stringify(paint.passes.shadow)) return fail('instance locations or shadow pass differ');
+  if (!['v_extra.rgb', 'sunVisibility(', 'col += vec3(light);', ', 4, float('].every((s) => shader(paint).includes(s))) return fail('missing instance colour, shadow, hook or step count');
+  const sharp = toonMaterial({ ...options, receive: 'sharp', castShadows: false });
+  const unshadowed = toonMaterial({ ...options, receive: 'none' });
+  if (!shader(sharp).includes('sunVisibilitySharp(') || sharp.passes.shadow || !unshadowed.passes.shadow || shader(unshadowed).includes('<shadow>')) return fail('casting and receiving shadows are coupled');
+  for (const bad of [{ steps: 1 }, { steps: 2.5 }, { steps: 9 }, { strength: NaN }, { softness: 0.6 }, { lightTint: 'red' }, { shadowTint: [1, -1, 0] as const }, { layout: { stride: 12, attribs: [LAYOUT.attribs[0]] } }]) {
+    try {
+      toonMaterial({ ...options, ...bad });
+      return fail('accepted ' + JSON.stringify(bad));
+    } catch { /* refused */ }
+  }
+  return pass('instanced layout and shadow pass match litMaterial, three shadow settings, fragment hook and invalid inputs');
+}
+
 export const STANDING_SET_CASES: [string, () => Result | Promise<Result>][] = [
   ['standing-sets', standingSets],
   ['standing-sets-cost', standingSetsCost],
   ['vertex-lit-material', vertexLit],
+  ['toon-material', toon],
 ];

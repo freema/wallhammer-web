@@ -41,7 +41,7 @@ Start here:
 
 Guides:
 
-- [Rendering](docs/rendering.md): renderer, layers, materials, includes, shadows, environment slots, the sky.
+- [Rendering](docs/rendering.md) covers the renderer, layers, materials, includes, shadows, environment slots, the sky, [stepped lighting](docs/rendering.md#stepped-lighting) and [ink outlines](docs/rendering.md#ink-outlines).
 - [The environment](docs/environment.md): time of day, sun and moon, the sky and the atmosphere, weather, wind, clouds and their shadows, fog, seasons and snow, in one place.
 - [Cameras and views](docs/cameras.md): `SteppedOrthoRig`, `PerspectiveOrbitRig`, `FreeRig`, `FollowRig`, `OrbitPath` and the `View` contract.
 - [Generators](docs/generators.md): `gen-core`, `gen-mesh`, `gen-tex` and the content modules.

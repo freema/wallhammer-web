@@ -32,7 +32,7 @@ Entries are `wallhammer-web/<entry>`.
 | A walker that slows uphill | `world` | [Cookbook](cookbook.md#a-walker-that-slows-uphill) | `movement` |
 | A body on wheels | `world`, `camera` | [Cookbook](cookbook.md#a-body-on-wheels), [Wheeled body](wheeled.md) | `movement` |
 | A body that crawls and glides | `world`, `camera` | [Cookbook](cookbook.md#a-body-that-crawls-and-glides), [Flying body](flying.md) | `movement` |
-| A sphere that rolls and bounces, replayed bit for bit | `world` | [Rolling body](rolling.md) | – |
+| A sphere that rolls and bounces, replayed bit for bit | `world` | [Rolling body](rolling.md) | `rolling` |
 | A figure carried by another, getting on and off | `motion`, `world` | [Cookbook](cookbook.md#a-body-carried-by-another), [Motion](motion.md) | `movement` |
 | Several legs that step | `motion` | [Cookbook](cookbook.md#legs-that-step), [Motion](motion.md) | `movement` |
 | One follow camera for a figure, its mount and its car | `camera`, `motion` | [Cookbook](cookbook.md#a-follow-camera-for-a-carried-or-driven-body) | `movement` |

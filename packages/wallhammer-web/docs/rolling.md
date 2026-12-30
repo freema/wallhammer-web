@@ -2,6 +2,8 @@
 
 `RollingBody` (in `wallhammer-web/world`) is a sphere over a `CollisionWorld`: it rolls along the base and the tops of solids, follows slopes, flies off edges, bounces off what it hits and comes to rest. It runs in fixed steps, also in plain Node, and gives the same bits in every JavaScript engine, so a run can be replayed elsewhere from its launches.
 
+The example `rolling` (`examples/rolling` in the repository) shows it on a table with a sliding box and prints the hash of a fixed run, which `pnpm check:walk` holds for Node.
+
 ## Create and step
 
 <!-- check: wrap -->

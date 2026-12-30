@@ -111,6 +111,7 @@ Then open <http://localhost:5281/>. It lists the examples, each at `http://local
 - [`minimal-3d`](examples/minimal-3d/) ([live](https://freema.github.io/wallhammer-web/minimal-3d/)): a perspective orbit view of an island with standing stones. Engine only.
 - [`map`](examples/map/) ([live](https://freema.github.io/wallhammer-web/map/)): a map for a phone: an orthographic view moved with fingers, a tool that shares the pointer, thousands of standing copies, labels pinned to places. Engine only.
 - [`pixel-look`](examples/pixel-look/) ([live](https://freema.github.io/wallhammer-web/pixel-look/)): a 3D scene drawn as pixel art for a phone: whole-number pixels, a palette with an ordered dither, a hull on a winding river under a chase camera. Engine only.
+- [`rolling`](examples/rolling/) ([live](https://freema.github.io/wallhammer-web/rolling/)): a sphere on a table: pull back and let go, and it rolls over a ridge and a bowl, off rails, posts and a box that slides, in stepped light with ink outlines, with the same bits on every machine. Engine only.
 
 ## Building with an AI agent
 
@@ -181,6 +182,7 @@ The one service `dev` installs the dependencies, serves every example on one por
 | <http://localhost:5281/outpost/> | `examples/outpost` |
 | <http://localhost:5281/pixel-look/> | `examples/pixel-look` |
 | <http://localhost:5281/rivers/> | `examples/rivers` |
+| <http://localhost:5281/rolling/> | `examples/rolling` |
 | <http://localhost:5281/neon-city/> | `examples/neon-city` |
 
 In general `http://localhost:5281/<name>/` serves `examples/<name>`. Another host port: `EXAMPLES_PORT=5291 docker compose up -d`. Port 5280 is left to the app of the city repository. The service is healthy once the dependencies are installed and the server answers. Stop it with `docker compose down`.

@@ -40,6 +40,7 @@ const expected = [
   '[worker]',
   '[sim-headless]',
   '[sim-nondeterministic]',
+  '[inexact-arithmetic]',
   '[use-case-word]',
   '[subfolder-order]',
   '[node-only]',
@@ -78,7 +79,20 @@ for (const c of nodeCases) {
     console.log(`FAIL: the known-bad fixture did not report [node-only] for ${c}`);
   }
 }
-const findings = expected.length + subfolderCases.length + sharedCases.length + nodeCases.length;
+// Exact arithmetic: each inexact form on its own, and none of the exact ones.
+const exactFile = 'packages/wallhammer-web/src/world/rolling.ts:';
+const inexactCases = ['"Math.hypot"', '"Math.sin"', '"**"', '"Math"'];
+for (const c of inexactCases) {
+  if (!lines.some((l) => l.startsWith(exactFile) && l.includes('[inexact-arithmetic]') && l.endsWith(c))) {
+    failed = true;
+    console.log(`FAIL: the known-bad fixture did not report [inexact-arithmetic] for ${c}`);
+  }
+}
+if (lines.filter((l) => l.includes('[inexact-arithmetic]')).length !== inexactCases.length) {
+  failed = true;
+  console.log('FAIL: [inexact-arithmetic] reported something exact in the known-bad fixture');
+}
+const findings = expected.length + subfolderCases.length + sharedCases.length + nodeCases.length + inexactCases.length;
 if (!failed) console.log(`ok: known-bad fixture fails with all ${findings} expected findings`);
 else console.log(bad.out);
 process.exit(failed ? 1 : 0);

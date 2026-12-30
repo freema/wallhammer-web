@@ -37,6 +37,9 @@
 //   [sim-headless]     the engine module `sim` imports anything but base, core and gen-core (it must run in plain Node)
 //   [sim-nondeterministic]  `sim` uses Math.random, the clock (Date, performance.now) or a transcendental Math
 //                      function, which IEEE 754 does not define exactly (determinism tier A)
+//   [inexact-arithmetic]  a file of EXACT_ARITHMETIC_FILES (code that must give the same bits in every engine: reproducible
+//                      trigonometry, fixed steps, the collision world, the rolling body) uses `**`, the clock or
+//                      anything of Math outside EXACT_MATH; or a listed file does not exist in this repository
 //   [node-only]        a Node built-in (`node:*`) is imported outside the Node-only engine modules (NODE_ONLY_MODULES:
 //                      marks-store, vite), or a Node-only module is imported by another engine module, the root entry, or an
 //                      example file other than its vite.config.ts
@@ -108,6 +111,18 @@ const NODE_BUILTINS: ReadonlySet<string> = new Set([
 ]);
 /** Engine modules the simulation may import: no browser, no GPU, no image side. */
 export const SIM_MAY_IMPORT: ReadonlySet<string> = new Set(['base', 'core', 'gen-core']);
+
+/**
+ * Files whose results must be bit-equal in every JavaScript engine, on a server and in a page: they compute with
+ * + − × ÷ and EXACT_MATH only. They still call functions of the caller, and what they import must be listed or looked
+ * at by hand (`gen-core/geometry.ts` and `world/pick.ts` use `Math.hypot`, in functions the bodies' steps do not call).
+ */
+export const EXACT_ARITHMETIC_FILES: readonly string[] = ['base/trig.ts', 'core/fixed-steps.ts', 'world/body.ts', 'world/collide.ts', 'world/rolling.ts'];
+/** What of Math is exact: the functions IEEE 754 or the language defines to the last bit, and the constants. */
+const EXACT_MATH: ReadonlySet<string> = new Set([
+  'abs', 'ceil', 'floor', 'fround', 'imul', 'max', 'min', 'round', 'sign', 'sqrt', 'trunc',
+  'E', 'LN2', 'LN10', 'LOG2E', 'LOG10E', 'PI', 'SQRT1_2', 'SQRT2',
+]);
 
 export interface Violation {
   rule: string;
@@ -402,6 +417,12 @@ export function check(root: string): Violation[] {
       const nondet = /\bMath\s*\.\s*(?:random|a?sinh?|a?cosh?|a?tanh?|atan2|exp|expm1|log|log2|log10|log1p|pow|hypot|cbrt)\b|\bDate\b|\bperformance\s*\.\s*now\b/g;
       for (const m of code.matchAll(nondet)) add('sim-nondeterministic', m.index, `not deterministic in sim: "${m[0].replace(/\s+/g, '')}"`);
     }
+    if (owner.kind === 'engine' && EXACT_ARITHMETIC_FILES.includes(path.relative(engineSrc, file).split(path.sep).join('/'))) {
+      for (const m of code.matchAll(/\bMath\b(?:\s*\.\s*([A-Za-z_$][\w$]*))?|\*\*|\bDate\b|\bperformance\s*\.\s*now\b/g)) {
+        if (m[1] !== undefined && EXACT_MATH.has(m[1])) continue;
+        add('inexact-arithmetic', m.index, `not the same bits in every engine: "${m[0].replace(/\s+/g, '')}"`);
+      }
+    }
     if (owner.kind !== 'engine' && owner.kind !== 'example') continue;
     const mod = owner.kind === 'engine' ? owner.module : null;
     if (mod !== 'gpu') {
@@ -431,6 +452,13 @@ function main(): void {
   };
   const root = path.resolve(opt('root') ?? path.join(HERE, '..', '..'));
   const violations = check(root);
+  // Only for this repository (the fixtures have few files): a renamed file must not drop out of the check.
+  if (opt('root') === undefined) {
+    for (const f of EXACT_ARITHMETIC_FILES) {
+      const file = path.join('packages', ENGINE, 'src', f);
+      if (!fs.existsSync(path.join(root, file))) violations.push({ rule: 'inexact-arithmetic', file, line: 1, message: 'listed in EXACT_ARITHMETIC_FILES but missing' });
+    }
+  }
   if (argv.includes('--list')) for (const [m, l] of Object.entries(LAYERS)) console.log(`layer ${l}  ${m}`);
   for (const v of violations) console.log(`${v.file}:${v.line}  [${v.rule}]  ${v.message}`);
   console.log(`layers: ${violations.length} violation(s)`);

@@ -435,7 +435,7 @@ export class WheeledBody {
   /**
    * The hull touched the base surface or a solid in the last step: it rests on it, slides along it, or hit it and
    * bounced off within the step (which `hullContacts` can miss). With no wheel on the ground (`groundedWheels` 0) the
-   * body lies on its hull: on its side, or on its roof when its up axis points down (`rotation[4]` below 0).
+   * body lies on its hull: on its side, or upside down when its up axis points down (`rotation[4]` below 0).
    */
   hullTouching = false;
   /**

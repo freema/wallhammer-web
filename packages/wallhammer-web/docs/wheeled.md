@@ -150,6 +150,7 @@ body.advance(1 / 60, { throttle: 0, brake: 0, steer: 0, handbrake: false }, { af
 
 - A landing is usually the wheels first (`wheelImpactSpeed`) and, when the springs go through their travel, the hull a step or two later (`hullImpactSpeed`, normal up).
 - After a hard landing the body may leave the ground again for a few steps: `touchedDown` then reports each softer landing too.
+- The first step after `setDown` or `teleport` reports a touch-down of every wheel that finds ground, at speed 0 when the body was set down at rest.
 - Another wheeled body is not counted in these fields: `collide` and `WheeledGroup.touching` report those.
 - A sleeping body's step meets nothing new: the impact speeds and `touchedDown` are zero and false, `airborne` and `hullTouching` stay.
 
@@ -258,6 +259,7 @@ body.advance(1 / 60, intent, hooks);
 - **Sleep.** A body on a moving solid stays awake; a sleeping one wakes when the solid under a wheel gets a velocity.
 - Without `setSolidVelocity` a moved box shifts nothing sideways: the body stays behind as it did before 0.19.0, and a rising box lifts it through the springs only.
 - A solid has one velocity and no turning: a turntable does not turn the body. The body never pushes a solid; moving the solid is the game's.
+- A solid is where you put it for the whole step. One that moves farther in a step than a hull sphere's radius (0.45 m for the reference body: 27 m/s at 60 Hz) can jump past the hull; the wheels and the ground under them are not affected.
 - A solid whose stated velocity is zero changes no bit of a step.
 
 Checked by `wheeled-carried-sideways`, `wheeled-carried-forward-and-up`, `wheeled-drives-on-a-moving-deck` and `wheeled-moving-wall-pushes-hull` of `pnpm check:walk`.

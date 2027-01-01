@@ -2,8 +2,9 @@
 # Check of the published shape of the wallhammer-web package: packs it (build included, as `pnpm publish` would),
 # installs the tarball into an empty project outside the workspace and, there,
 #   - imports every entry of the package in plain Node (the built JavaScript resolves and loads),
-#   - finds the files a user needs (the README, the licence, the agent pages docs/agents.md and docs/cookbook.md that
-#     the Claude Code plugin points to),
+#   - finds the files a user needs (the README, the licence, the changelog with an entry for the packed version and
+#     links that lead to files of the tarball, the agent pages docs/agents.md and docs/cookbook.md that the Claude
+#     Code plugin points to),
 #   - runs the package's `bin` (`wallhammer-marks list`) on an empty folder,
 #   - type-checks a small program against the packed declarations (module resolution `nodenext`), the Node-only entries
 #     `wallhammer-web/marks-store` and `wallhammer-web/vite` included (without Node's or Vite's types),
@@ -23,7 +24,7 @@ FILES=$(tar -tzf "$TARBALL" | wc -l | tr -d ' ')
 BYTES=$(wc -c < "$TARBALL" | tr -d ' ')
 echo "pack: $(basename "$TARBALL"), $FILES files, $BYTES bytes"
 if tar -tzf "$TARBALL" | grep -q '^package/src/'; then echo "pack: FAIL the tarball contains src/"; exit 1; fi
-for f in package/LICENSE package/README.md package/dist/index.js package/dist/index.d.ts package/dist/marks-store/cli.js package/dist/vite/index.js package/dist/vite/index.d.ts package/docs/agents.md package/docs/cookbook.md package/docs/entries.json; do
+for f in package/LICENSE package/README.md package/CHANGELOG.md package/dist/index.js package/dist/index.d.ts package/dist/marks-store/cli.js package/dist/vite/index.js package/dist/vite/index.d.ts package/docs/agents.md package/docs/cookbook.md package/docs/entries.json; do
   tar -tzf "$TARBALL" | grep -qx "$f" || { echo "pack: FAIL the tarball lacks $f"; exit 1; }
 done
 
@@ -74,6 +75,16 @@ const { CollisionWorld } = await import('wallhammer-web/world');
 const field = new HeightField({ stepM: 4, cols: 3, rows: 3, heights: Float32Array.from({ length: 9 }, (_, i) => i) });
 const world = new CollisionWorld({ heightAt: (x, z) => field.heightAt(x, z) });
 if (typeof world.groundBelow !== 'function') throw new Error('CollisionWorld has no groundBelow');
+// The changelog: an entry for this version, and every relative link leads to a file of the package.
+const changelog = fs.readFileSync('node_modules/wallhammer-web/CHANGELOG.md', 'utf8');
+if (!changelog.includes(`\n## ${pkg.version}\n`)) throw new Error(`CHANGELOG.md has no entry "## ${pkg.version}"`);
+let changelogLinks = 0;
+for (const m of changelog.matchAll(/\]\(([^)#\s]+)(#[^)]*)?\)/g)) {
+  if (/^[a-z]+:/.test(m[1])) continue;
+  changelogLinks++;
+  if (!fs.existsSync(`node_modules/wallhammer-web/${m[1]}`)) throw new Error(`CHANGELOG.md links to ${m[1]}, which the package does not contain`);
+}
+console.log(`changelog: entry ${pkg.version}, ${changelogLinks} links lead to files of the package`);
 console.log(`smoke: ${Object.keys(pkg.exports).length} entries imported in Node ${process.version}, ${names} exported names (package ${pkg.name}@${pkg.version})`);
 JS
 node smoke.mjs

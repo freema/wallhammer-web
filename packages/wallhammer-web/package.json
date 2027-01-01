@@ -155,12 +155,13 @@
     "dist",
     "docs",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "build": "rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.node.build.json && chmod +x dist/marks-store/cli.js",
-    "prepack": "pnpm run build"
+    "prepack": "node ../../tools/pack/changelog.mjs && pnpm run build"
   },
   "engines": {
     "node": ">=22.18"

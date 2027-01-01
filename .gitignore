@@ -4,6 +4,8 @@ dist/
 # Static build of the examples for GitHub Pages (pnpm build:examples).
 dist-pages/
 *.tgz
+# The package's copy of CHANGELOG.md, written at pack time (tools/pack/changelog.mjs).
+/packages/wallhammer-web/CHANGELOG.md
 **/.vite/
 .pnpm-store/
 *.tsbuildinfo

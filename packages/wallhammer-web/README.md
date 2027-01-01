@@ -27,7 +27,7 @@ The engine is developed in this repository, at `packages/wallhammer-web`. The re
 
 Projects outside this repository use the published package or keep a copy of a fixed version.
 
-What changed between versions: [CHANGELOG](https://github.com/freema/wallhammer-web/blob/main/CHANGELOG.md).
+What changed between versions: [CHANGELOG](https://github.com/freema/wallhammer-web/blob/main/CHANGELOG.md), also in the installed package as `node_modules/wallhammer-web/CHANGELOG.md`.
 
 ## Documentation
 

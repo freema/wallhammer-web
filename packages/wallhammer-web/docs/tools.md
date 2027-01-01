@@ -13,7 +13,7 @@ docker compose exec -T dev pnpm check:layers
 | `pnpm check:layers:test` | The layer check against its good and bad fixtures. | the check misbehaves |
 | `pnpm test:golden` | Output hashes of generators and deterministic systems: the engine's (`test:golden:engine`), then those that need example code (`test:golden:examples`). | `CHANGED` or `MISSING` |
 | `pnpm check:docs` | This documentation: samples, links, entry names, the reference, `entries.json`, the plugin, the version. | any finding |
-| `pnpm check:pack` | The package as published. Needs the network. | a step fails |
+| `pnpm check:pack` | The package as published, its `CHANGELOG.md` included (an entry for the version, links that lead to files of the tarball). Needs the network. | a step fails |
 | `pnpm check:mesh` | The mesh builder, the bare shapes, the cell file's grid topology, octahedral normals, mesh soundness and silhouettes, in plain Node (`tools/mesh/check.ts`). | a case fails; a filter selects no case |
 | `pnpm check:motion` | The motion module on made-up bone chains (`tools/motion/check.ts`). | a scenario fails; over 5 s of CPU time; a filter selects none |
 | `pnpm check:walk` | The collision world, the walker, water movement, the wheeled, rolling and flying bodies, and the riding, driving, gliding and course scenarios of the movement example (`tools/walk`). | a scenario fails; over 12 s of CPU time; a filter selects none |

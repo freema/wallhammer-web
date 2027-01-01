@@ -37,7 +37,7 @@ console.log(drawAt, body.renderYaw(), body.grounded, body.travelled);
 | `addCylinder(x, z, radius, minY, maxY, options?)` | An upright cylinder. |
 | `addBox({ x, z, halfX, halfZ, yawRad?, minY, maxY, ...options })` | A box (type `BoxShape`) turned by `yawRad` (default 0; its local +x points to (cos yaw, −sin yaw)). |
 | `setBox(id, box)` | Moves a box in place. The id, the tag and the flags stay; options in `box` are ignored. Throws for an id that is not a live box, a wrong shape or a place out of range. |
-| `setSolidVelocity(id, vx, vy, vz)`, `solidVelocity(id, out)` | How fast a solid moves, m/s (default 0), for bodies that touch it ([Rolling body](rolling.md#moving-boxes)). It does not move the solid, and the walker does not read it. |
+| `setSolidVelocity(id, vx, vy, vz)`, `solidVelocity(id, out)` | How fast a solid moves, m/s (default 0), for bodies that touch it ([Rolling body](rolling.md#moving-boxes), [Wheeled body](wheeled.md#moving-solids)). It does not move the solid, and the walker does not read it. |
 | `solidTag(id)` | The solid's tag; −1 for an unknown or removed id. |
 | `SolidOptions` | `standable` (default true: its top is ground), `blocksSight` (default true: stops rays and booms; false for invisible limits), `tag` (your number, default 0, returned in hits). |
 | `remove(id)`, `has(id)`, `solidCount` | A removed or unknown id is ignored. |

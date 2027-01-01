@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Added
+
+- **Moving solids carry a `WheeledBody`.** A solid whose velocity is stated with `CollisionWorld.setSolidVelocity` gives it to the wheels and the hull that touch it: the tyres, the spring dampers and the hull contacts work against the surface's motion. A body parked on a box that slides sideways goes with it, a body on a lift ends every step at rest on the deck where it is drawn, a wall that moves into a hull pushes it, and throttle, brake and steering read the forward speed against the ground. Without air drag, a drive on a deck at a steady velocity is bit for bit the drive on a deck at rest. New read-only fields: `WheelState.surfaceVelocity`, `WheeledBody.groundVelocity`. A body on a moving solid does not sleep, and a sleeping one wakes when the solid under a wheel gets a velocity. See [Moving solids](packages/wallhammer-web/docs/wheeled.md#moving-solids).
+- **Torques.** `WheeledBody.applyTorque(tx, ty, tz)` (N·m about the world's axes, for the next step only, as `applyForce`) and `applyLocalTorque` (about the body's own axes: x lifts the nose, y turns it left, z lifts the right side); `applyAngularImpulse` and `applyLocalAngularImpulse` (N·m·s, at once, the twins of `applyImpulse`); `localAngularVelocity(out)`. See [Loads and forces](packages/wallhammer-web/docs/wheeled.md#loads-and-forces).
+- **What the last step met.** `WheeledBody.airborne` (no wheel on the ground and the hull touched nothing; `groundedWheels === 0` is also true on the roof), `hullTouching` (also an impact that bounced off within the step, which `hullContacts` can miss), `hullImpactSpeed`, `hullImpactNormal`, `hullImpactSolid`, `wheelImpactSpeed`, and per wheel `WheelState.touchedDown` and `WheelState.impactSpeed`: a hard landing, a wall and a rest on the roof are told apart without bookkeeping. See [What the last step met](packages/wallhammer-web/docs/wheeled.md#what-the-last-step-met).
+- `CollisionWorld.anySolidIn`, `solidBoundsIn` and `baseBelow`: cheap tests of a box against the bounds of the solids and of a height against `baseMaxY`, before many queries in one place.
+- `WheeledBody.savedStateBytes(bytes, offset?)`: the length of a saved state of any format.
+- The guide [Wheeled body](packages/wallhammer-web/docs/wheeled.md) states which way `yaw`, `steer`, pitch, roll and the body's axes turn ([Frames, signs and units](packages/wallhammer-web/docs/wheeled.md#frames-signs-and-units)), and what `saveState` and `loadState` do with a sleeping body and what a replay must repeat ([Saving and restoring](packages/wallhammer-web/docs/wheeled.md#saving-and-restoring)).
+
+### Changed
+
+- **A `WheeledBody` on a solid with a stated velocity other than zero moves differently**: it is carried (before, only `RollingBody` read that velocity, and a wheeled body stayed behind a box that slid away under it). Everything else gives the same bits as 0.18.0: the scenario `wheeled-fingerprint` of `check:walk` pins a fixed run whose value the 0.18.0 code gives too.
+- **The saved state of a `WheeledBody` has format 3 and is longer**: `stateBytes` is 320 + 192 per wheel + 256 bytes (1,344 with four wheels; it was 1,136), because it carries what the last step met. A buffer sized by a remembered number is too short: size it by `stateBytes`. States of the earlier formats still load, now also inside a `WheeledGroup`'s state.
+- **`WheeledBody.step` is cheaper, with the same bits.** The hull asks the world once per sub-step for the solids near it and skips the sphere queries that can meet nothing (all of them over open ground when the world has `baseMaxY`), the contact rounds stop once a round changes no velocity, and the solver's helpers are written out in its loops. Measured in Node 22 (one body, default setup, best of 7 runs of 30,000 steps): driving on flat ground with base bounds 6.5 → 2.7 µs a step, without bounds 7.5 → 4.1 µs, on a course of ramps, gaps, blocks and lifts 4.5 → 3.1 µs, on the top of a box 5.0 → 2.6 µs.
+
 ## 0.18.0
 
 ### Added

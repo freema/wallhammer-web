@@ -340,7 +340,7 @@ Set the four slope options in the walker's setup, or later with `retune`: `new W
 
 Several bodies that meet go into a group, which steps them together and then pushes touching pairs apart: `new WheeledGroup(bodies)`, then `group.advance(dt, intents)` with one intent per body (a handbrake intent for parked ones); it returns the steps taken. Draw with `group.alpha`; a grouped body's own `alpha` returns the same value.
 
-The numbers of the body and what each wheel reports: [Wheeled body](wheeled.md). Loads and pulls: [Loads and forces](wheeled.md#loads-and-forces). The camera: [A follow camera for a carried or driven body](#a-follow-camera-for-a-carried-or-driven-body).
+The numbers of the body and what each wheel reports: [Wheeled body](wheeled.md). Which way yaw, steer and the axes turn: [Frames, signs and units](wheeled.md#frames-signs-and-units). Loads, pulls and torques (tilting in the air): [Loads and forces](wheeled.md#loads-and-forces). Lifts, sliding decks and walls that push: [Moving solids](wheeled.md#moving-solids). In the air, a hard landing, a wall, on the roof: [What the last step met](wheeled.md#what-the-last-step-met). A server that replays an input log: [Saving and restoring](wheeled.md#saving-and-restoring). The camera: [A follow camera for a carried or driven body](#a-follow-camera-for-a-carried-or-driven-body).
 
 **Example.** `movement` (two compact cars in a `WheeledGroup`: `src/car.ts` the stepping, getting in and out and the tyre marks, `src/car-view.ts` the drawing; E at the driver's door, `#drive=0` starts in a car).
 
@@ -350,6 +350,9 @@ The numbers of the body and what each wheel reports: [Wheeled body](wheeled.md).
 - Change the intent only between steps (in `onInput`, before `advance`), or the same keys at another frame rate give another path.
 - A walker meets a body only through its obstacle box: call `syncObstacle()` after the steps for every body that may have moved. A body outside a group passes through other bodies unless you call `collideWheeledBodies(a, b)` after both took the same step.
 - A sleeping body is not woken by a solid moved into its hull: call `wake()`. `setUpright()` stands an overturned body on its wheels where it is.
+- A box you move carries the body only when you also state its velocity (`setSolidVelocity`) before the step, and set it back to 0 when the box stops.
+- `groundedWheels === 0` is also true on the roof: `airborne` is the test for "in the air".
+- Positive `yaw` turns left and positive `steer` turns right.
 - Flat worlds only ([Limits](wheeled.md#limits)).
 - Getting in and out is a seat timeline ([A body carried by another](#a-body-carried-by-another)) with the seat an upright transform at the body's heading. The door, the mesh, lamps, sound and tyre marks from `wheels[i].slip` are the game's.
 

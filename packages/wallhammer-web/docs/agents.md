@@ -30,7 +30,7 @@ Entries are `wallhammer-web/<entry>`.
 | Time of day, weather, seasons | `env`, `runtime`, `gen-ground` | [Cookbook](cookbook.md#time-of-day-weather-and-seasons), [Environment](environment.md) | `planet`, `destruction` |
 | A walking figure, follow camera | `world`, `camera`, `platform` | [Cookbook](cookbook.md#a-walking-figure-with-a-follow-camera), [Walking](walking.md) | `movement` |
 | A walker that slows uphill | `world` | [Cookbook](cookbook.md#a-walker-that-slows-uphill) | `movement` |
-| A body on wheels | `world`, `camera` | [Cookbook](cookbook.md#a-body-on-wheels), [Wheeled body](wheeled.md) | `movement` |
+| A body on wheels (also on moving decks, tilted in the air, replayed bit for bit) | `world`, `camera` | [Cookbook](cookbook.md#a-body-on-wheels), [Wheeled body](wheeled.md) | `movement` |
 | A body that crawls and glides | `world`, `camera` | [Cookbook](cookbook.md#a-body-that-crawls-and-glides), [Flying body](flying.md) | `movement` |
 | A sphere that rolls and bounces, replayed bit for bit | `world` | [Rolling body](rolling.md) | `rolling` |
 | A figure carried by another, getting on and off | `motion`, `world` | [Cookbook](cookbook.md#a-body-carried-by-another), [Motion](motion.md) | `movement` |

@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## 0.19.0
+
 ### Added
 
 - **Moving solids carry a `WheeledBody`.** A solid whose velocity is stated with `CollisionWorld.setSolidVelocity` gives it to the wheels and the hull that touch it: the tyres, the spring dampers and the hull contacts work against the surface's motion. A body parked on a box that slides sideways goes with it, a body on a lift ends every step at rest on the deck where it is drawn, a wall that moves into a hull pushes it, and throttle, brake and steering read the forward speed against the ground. Without air drag, a drive on a deck at a steady velocity is bit for bit the drive on a deck at rest. New read-only fields: `WheelState.surfaceVelocity`, `WheeledBody.groundVelocity`. A body on a moving solid does not sleep, and a sleeping one wakes when the solid under a wheel gets a velocity. See [Moving solids](packages/wallhammer-web/docs/wheeled.md#moving-solids).

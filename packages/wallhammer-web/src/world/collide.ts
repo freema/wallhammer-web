@@ -170,6 +170,11 @@ const RESOLVE_TOLERANCE = 1e-5;
 const MAX_STAND_RINGS = 1000;
 /** Half the spacing of the finite differences for the normal of the base surface, metres. */
 const BASE_NORMAL_EPS = 0.05;
+/**
+ * A query rectangle this far outside the rectangle round every solid lists none, metres: far more than the rounding of a
+ * distance inside the grid's range, so no solid it leaves out could have counted.
+ */
+const GATHER_CLEAR = 1e-5;
 /** Longest ray parameter `raycast` searches. */
 const MAX_RAY_T = 1e5;
 
@@ -536,6 +541,58 @@ export class CollisionWorld {
     out[1] = live ? this.solidVel[id * 3 + 1]! : 0;
     out[2] = live ? this.solidVel[id * 3 + 2]! : 0;
     return out;
+  }
+
+  /**
+   * Whether the bounds of any solid reach into a box (from `minX`, `minY`, `minZ` to `maxX`, `maxY`, `maxZ`), whatever
+   * the solid's options, except those whose tag equals `skipTag` (default none). A cheap test before many queries in
+   * one place: false means that no solid lies in the box, so a query that stays inside it by more than a rounding
+   * (`sphereContacts` of a sphere within the box) meets the base surface at most. True is no promise of a contact: the
+   * bounds of a turned solid are wider than the solid. Allocates nothing.
+   */
+  anySolidIn(minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number, skipTag = Number.NaN): boolean {
+    const n = this.gather(minX, minZ, maxX, maxZ);
+    for (let k = 0; k < n; k++) {
+      const id = this.cand[k]!;
+      if (this.tagOf[id] === skipTag) continue;
+      if (this.x1[id]! < minX || this.x0[id]! > maxX || this.z1[id]! < minZ || this.z0[id]! > maxZ || this.highY[id]! < minY || this.lowY[id]! > maxY) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * The bounds of the solids that reach into a box, as `anySolidIn` finds them: six numbers a solid (min x, y, z, then
+   * max x, y, z) into `out`. Returns their number, or −1 when `out` is too short for them all (then it says nothing).
+   * For a body of several parts that tests each part against the few solids near the whole. Allocates nothing.
+   */
+  solidBoundsIn(minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number, out: Float64Array, skipTag = Number.NaN): number {
+    const n = this.gather(minX, minZ, maxX, maxZ);
+    let m = 0;
+    for (let k = 0; k < n; k++) {
+      const id = this.cand[k]!;
+      if (this.tagOf[id] === skipTag) continue;
+      const x0 = this.x0[id]!, x1 = this.x1[id]!, z0 = this.z0[id]!, z1 = this.z1[id]!, low = this.lowY[id]!, high = this.highY[id]!;
+      if (x1 < minX || x0 > maxX || z1 < minZ || z0 > maxZ || high < minY || low > maxY) continue;
+      const b = m * 6;
+      if (b + 6 > out.length) return -1;
+      out[b] = x0;
+      out[b + 1] = low;
+      out[b + 2] = z0;
+      out[b + 3] = x1;
+      out[b + 4] = high;
+      out[b + 5] = z1;
+      m++;
+    }
+    return m;
+  }
+
+  /**
+   * Whether the whole base surface is known to lie below the height `y`: true only when the world was made with
+   * `baseMaxY` and `y` is above it. A body whose lowest point passes this test cannot touch the base.
+   */
+  baseBelow(y: number): boolean {
+    return y > this.baseMaxY;
   }
 
   /**
@@ -985,6 +1042,8 @@ export class CollisionWorld {
 
   /** Lists every live solid of the cells over a rectangle once, in `cand`, and returns their count. */
   private gather(xa: number, za: number, xb: number, zb: number): number {
+    // Clear of the rectangle round every solid by more than any rounding of a distance: nothing there can be met.
+    if (xb < this.sx0 - GATHER_CLEAR || xa > this.sx1 + GATHER_CLEAR || zb < this.sz0 - GATHER_CLEAR || za > this.sz1 + GATHER_CLEAR) return 0;
     this.nextStamp();
     const s = this.cellSize;
     const i0 = Math.floor(xa / s);

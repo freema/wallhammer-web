@@ -343,6 +343,10 @@ const DROOP_SPEED = 2;
 const MIN_NORMAL_UP = 0.3;
 /** Change of a sleeping wheel's compression that wakes the body, metres. */
 const WAKE_COMPRESSION = 0.01;
+/** Spare of the box round the hull that `gatherHull` tests, per metre of its place: above any rounding of a distance. */
+const HULL_BOX_SPARE = 1e-9;
+/** Solids near the hull whose bounds a sub-step lists; with more, every hull sphere asks the world itself. */
+const MAX_NEAR = 12;
 /** Most wheels of one body. */
 const MAX_WHEELS = 64;
 /** Version 1 had no loads: the header and the wheels only. */
@@ -420,6 +424,9 @@ export class WheeledBody {
   private readonly due = new Float64Array(6);
   private forced = false;
   private readonly hullReach: number;
+  /** A box round every hull sphere in the body's frame: its centre and its half extents (`gatherHull`). */
+  private readonly hullMid = new Float64Array(3);
+  private readonly hullHalf = new Float64Array(3);
   private readonly sleepSteps: number;
   private readonly nDriven: number;
   private readonly prevP = new Float64Array(3);
@@ -436,6 +443,8 @@ export class WheeledBody {
   private obstacle = -1;
   private readonly hit = newRayHit();
   private readonly touch = newSphereContacts(PER_SPHERE);
+  /** Bounds of the solids near the hull in a sub-step (`CollisionWorld.solidBoundsIn`). */
+  private readonly near = new Float64Array(6 * MAX_NEAR);
   // Per wheel: the previous step for drawing, the spin rate, the compression when falling asleep, tyre scratch.
   private readonly prevLen: Float64Array;
   private readonly prevSpin: Float64Array;
@@ -538,6 +547,16 @@ export class WheeledBody {
     }
     this.hullSpheres = spheres;
     this.hullReach = reach;
+    for (let a = 0; a < 3; a++) {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let i = 0; i < spheres.length; i += 4) {
+        lo = Math.min(lo, spheres[i + a]! - spheres[i + 3]!);
+        hi = Math.max(hi, spheres[i + a]! + spheres[i + 3]!);
+      }
+      this.hullMid[a] = (lo + hi) / 2;
+      this.hullHalf[a] = (hi - lo) / 2;
+    }
     this.worldSpheres = new Float64Array(spheres.length);
     this.stateScratch = new Float64Array(HEADER + PER_WHEEL * n + PER_LOAD * WHEELED_LOAD_SLOTS);
     this.stateView = new Uint8Array(this.stateScratch.buffer);
@@ -1742,6 +1761,8 @@ export class WheeledBody {
       this.tyreLocked[i] = hand && sp.handbrake ? 1 : 0;
     }
     const hg = s.handbrakeGrip > 0 ? s.handbrakeGrip : 1e-6;
+    const I = this.invI;
+    const im = this.invMass;
     for (let it = 0; it < TYRE_ITERATIONS; it++) {
       for (let i = 0; i < nw; i++) {
         const ws = this.wheels[i]!;
@@ -1793,7 +1814,20 @@ export class WheeledBody {
         t[b + 15] = S;
         const dL = L - oldL;
         const dS = S - oldS;
-        if (dL !== 0 || dS !== 0) this.push(v, w, rx, ry, rz, fx * dL + sx * dS, fy * dL + sy * dS, fz * dL + sz * dS);
+        if (dL !== 0 || dS !== 0) {
+          // `push`, written out.
+          const jx = fx * dL + sx * dS, jy = fy * dL + sy * dS, jz = fz * dL + sz * dS;
+          v[0] = v[0]! + jx * im;
+          v[1] = v[1]! + jy * im;
+          v[2] = v[2]! + jz * im;
+          const qx = ry * jz - rz * jy, qy = rz * jx - rx * jz, qz = rx * jy - ry * jx;
+          const b0 = (R[0]! * qx + R[1]! * qy + R[2]! * qz) * I[0]!;
+          const b1 = (R[3]! * qx + R[4]! * qy + R[5]! * qz) * I[1]!;
+          const b2 = (R[6]! * qx + R[7]! * qy + R[8]! * qz) * I[2]!;
+          w[0] = w[0]! + (R[0]! * b0 + R[3]! * b1 + R[6]! * b2);
+          w[1] = w[1]! + (R[1]! * b0 + R[4]! * b1 + R[7]! * b2);
+          w[2] = w[2]! + (R[2]! * b0 + R[5]! * b1 + R[8]! * b2);
+        }
       }
     }
     // Outputs: the sliding speed and the spin rate after the solve.
@@ -1841,15 +1875,54 @@ export class WheeledBody {
     const p = this.position;
     const tc = this.touch;
     const c = this.cs;
+    const R = this.rotation;
+    const world = this.world;
     const tag = this.setup.obstacleTag;
+    // A box round the whole hull, each sphere as large as it is queried, and a little more than any rounding: with no
+    // solid in it no sphere can meet one, and with the whole base below it none can meet anything.
+    const a = this.at;
+    const mid = this.hullMid;
+    const half = this.hullHalf;
+    const mx = mid[0]! - a[0]!;
+    const my = mid[1]! - a[1]!;
+    const mz = mid[2]! - a[2]!;
+    const bx = p[0]! + R[0]! * mx + R[3]! * my + R[6]! * mz;
+    const by = p[1]! + R[1]! * mx + R[4]! * my + R[7]! * mz;
+    const bz = p[2]! + R[2]! * mx + R[5]! * my + R[8]! * mz;
+    const grow = margin + HULL_BOX_SPARE * (1 + abs(bx) + abs(by) + abs(bz));
+    const hx = abs(R[0]!) * half[0]! + abs(R[3]!) * half[1]! + abs(R[6]!) * half[2]! + grow;
+    const hy = abs(R[1]!) * half[0]! + abs(R[4]!) * half[1]! + abs(R[7]!) * half[2]! + grow;
+    const hz = abs(R[2]!) * half[0]! + abs(R[5]!) * half[1]! + abs(R[8]!) * half[2]! + grow;
+    const near = this.near;
+    const nNear = world.solidBoundsIn(bx - hx, by - hy, bz - hz, bx + hx, by + hy, bz + hz, near, tag);
+    if (nNear === 0 && world.baseBelow(by - hy)) {
+      this.nc = 0;
+      return;
+    }
+    const spare = grow - margin;
     let n = 0;
     for (let i = 0; i < S.length && n < MAX_CONTACTS; i += 4) {
       const r = S[i + 3]!;
-      this.point(S[i]!, S[i + 1]!, S[i + 2]!);
-      const cx = p[0]! + this.ox;
-      const cy = p[1]! + this.oy;
-      const cz = p[2]! + this.oz;
-      const m = this.world.sphereContacts(cx, cy, cz, r + margin, tc, tag);
+      const lx = S[i]! - a[0]!;
+      const ly = S[i + 1]! - a[1]!;
+      const lz = S[i + 2]! - a[2]!;
+      const ox = R[0]! * lx + R[3]! * ly + R[6]! * lz;
+      const oy = R[1]! * lx + R[4]! * ly + R[7]! * lz;
+      const oz = R[2]! * lx + R[5]! * ly + R[8]! * lz;
+      const cx = p[0]! + ox;
+      const cy = p[1]! + oy;
+      const cz = p[2]! + oz;
+      const rq = r + margin;
+      // Clear of the bounds of every solid near the hull (all of them, when they were too many to list), the sphere
+      // meets the base or nothing, and the base only from within its radius over it: the tests `sphereContacts` itself
+      // makes, the sideways one with a spare above any rounding.
+      let clear = nNear >= 0;
+      for (let q = 0; clear && q < nNear; q++) {
+        const e = q * 6;
+        clear = cy - rq >= near[e + 4]! || cy + rq <= near[e + 1]! || cx + rq + spare < near[e]! || cx - rq - spare > near[e + 3]! || cz + rq + spare < near[e + 2]! || cz - rq - spare > near[e + 5]!;
+      }
+      if (clear && !(cy - world.baseHeightAt(cx, cz) < rq)) continue;
+      const m = world.sphereContacts(cx, cy, cz, rq, tc, tag);
       for (let k = 0; k < m && n < MAX_CONTACTS; k++) {
         const nx = tc.nx[k]!, ny = tc.ny[k]!, nz = tc.nz[k]!;
         const b = n * 16;
@@ -1889,6 +1962,7 @@ export class WheeledBody {
     const w = this.angularVelocity;
     const n = this.nc;
     const mu = s.hullFriction;
+    let pushing = false;
     for (let k = 0; k < n; k++) {
       const b = k * 16;
       c[b + 7] = this.effMass(c[b]!, c[b + 1]!, c[b + 2]!, c[b + 3]!, c[b + 4]!, c[b + 5]!);
@@ -1907,19 +1981,46 @@ export class WheeledBody {
       if (push < 0) push = 0;
       if (push > MAX_PUSH) push = MAX_PUSH;
       c[b + 14] = push;
+      if (push !== 0) pushing = true;
     }
+    // The rounds below are `normalSpeed`, `effMass` and `push` written out (the same operations in the same order):
+    // as calls they cost more than their arithmetic.
+    const R = this.rotation;
+    const I = this.invI;
+    const R0 = R[0]!, R1 = R[1]!, R2 = R[2]!, R3 = R[3]!, R4 = R[4]!, R5 = R[5]!, R6 = R[6]!, R7 = R[7]!, R8 = R[8]!;
+    const I0 = I[0]!, I1 = I[1]!, I2 = I[2]!;
+    const im = this.invMass;
     for (let it = 0; it < CONTACT_ITERATIONS; it++) {
+      // A round that changed no velocity leaves every later round the same numbers to work on: they would change
+      // nothing either (contacts across a gap the body does not close, mostly).
+      let changed = false;
       for (let k = 0; k < n; k++) {
         const b = k * 16;
         const rx = c[b]!, ry = c[b + 1]!, rz = c[b + 2]!;
         const nx = c[b + 3]!, ny = c[b + 4]!, nz = c[b + 5]!;
-        const vn = this.normalSpeed(v, w, b);
+        const vx0 = v[0]! + w[1]! * rz - w[2]! * ry;
+        const vy0 = v[1]! + w[2]! * rx - w[0]! * rz;
+        const vz0 = v[2]! + w[0]! * ry - w[1]! * rx;
+        const vn = vx0 * nx + vy0 * ny + vz0 * nz;
         const old = c[b + 8]!;
         let j = old + (c[b + 9]! - vn) * c[b + 7]!;
         if (j < 0) j = 0;
         c[b + 8] = j;
         const dj = j - old;
-        if (dj !== 0) this.push(v, w, rx, ry, rz, nx * dj, ny * dj, nz * dj);
+        if (dj !== 0) {
+          const jx = nx * dj, jy = ny * dj, jz = nz * dj;
+          v[0] = v[0]! + jx * im;
+          v[1] = v[1]! + jy * im;
+          v[2] = v[2]! + jz * im;
+          const qx = ry * jz - rz * jy, qy = rz * jx - rx * jz, qz = rx * jy - ry * jx;
+          const b0 = (R0 * qx + R1 * qy + R2 * qz) * I0;
+          const b1 = (R3 * qx + R4 * qy + R5 * qz) * I1;
+          const b2 = (R6 * qx + R7 * qy + R8 * qz) * I2;
+          w[0] = w[0]! + (R0 * b0 + R3 * b1 + R6 * b2);
+          w[1] = w[1]! + (R1 * b0 + R4 * b1 + R7 * b2);
+          w[2] = w[2]! + (R2 * b0 + R5 * b1 + R8 * b2);
+          changed = true;
+        }
         // Friction against the sliding at the point, the accumulated vector within mu × j.
         const ux = v[0]! + w[1]! * rz - w[2]! * ry;
         const uy = v[1]! + w[2]! * rx - w[0]! * rz;
@@ -1935,7 +2036,13 @@ export class WheeledBody {
           tx /= tl;
           ty /= tl;
           tz /= tl;
-          const mt = this.effMass(rx, ry, rz, tx, ty, tz);
+          const gx = ry * tz - rz * ty;
+          const gy = rz * tx - rx * tz;
+          const gz = rx * ty - ry * tx;
+          const e0 = R0 * gx + R1 * gy + R2 * gz;
+          const e1 = R3 * gx + R4 * gy + R5 * gz;
+          const e2 = R6 * gx + R7 * gy + R8 * gz;
+          const mt = 1 / (im + (e0 * e0 * I0 + e1 * e1 * I1 + e2 * e2 * I2));
           ax -= tx * tl * mt;
           ay -= ty * tl * mt;
           az -= tz * tl * mt;
@@ -1952,14 +2059,29 @@ export class WheeledBody {
         c[b + 11] = ay;
         c[b + 12] = az;
         const fx = ax - ox, fy = ay - oy, fz = az - oz;
-        if (fx !== 0 || fy !== 0 || fz !== 0) this.push(v, w, rx, ry, rz, fx, fy, fz);
+        if (fx !== 0 || fy !== 0 || fz !== 0) {
+          v[0] = v[0]! + fx * im;
+          v[1] = v[1]! + fy * im;
+          v[2] = v[2]! + fz * im;
+          const qx = ry * fz - rz * fy, qy = rz * fx - rx * fz, qz = rx * fy - ry * fx;
+          const b0 = (R0 * qx + R1 * qy + R2 * qz) * I0;
+          const b1 = (R3 * qx + R4 * qy + R5 * qz) * I1;
+          const b2 = (R6 * qx + R7 * qy + R8 * qz) * I2;
+          w[0] = w[0]! + (R0 * b0 + R3 * b1 + R6 * b2);
+          w[1] = w[1]! + (R1 * b0 + R4 * b1 + R7 * b2);
+          w[2] = w[2]! + (R2 * b0 + R5 * b1 + R8 * b2);
+          changed = true;
+        }
       }
+      if (!changed) break;
     }
     // Push out of the overlap through a velocity of the position only.
     const pv = this.pv;
     const pw = this.pw;
     pv.fill(0);
     pw.fill(0);
+    // No contact deeper than the slop: nothing to push, and the rounds below would leave the zeros as they are.
+    if (!pushing) return;
     for (let it = 0; it < POSITION_ITERATIONS; it++) {
       for (let k = 0; k < n; k++) {
         const b = k * 16;

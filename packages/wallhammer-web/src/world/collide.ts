@@ -522,9 +522,9 @@ export class CollisionWorld {
 
   /**
    * States how fast a solid moves, metres per second (default 0): what its surface gives to a body that touches it
-   * (`RollingBody`). It moves nothing: the caller moves the solid itself (`setBox`) by velocity × step before each step
-   * of the bodies, and sets the velocity back to 0 when the solid stops. It stays until it is set again; an unknown or
-   * removed id is ignored.
+   * (`RollingBody`; the wheels and the hull of a `WheeledBody`). It moves nothing: the caller moves the solid itself
+   * (`setBox`) by velocity × step before each step of the bodies, and sets the velocity back to 0 when the solid
+   * stops. It stays until it is set again; an unknown or removed id is ignored.
    */
   setSolidVelocity(id: number, vx: number, vy: number, vz: number): void {
     if (!this.has(id)) return;

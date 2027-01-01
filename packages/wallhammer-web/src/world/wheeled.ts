@@ -6,13 +6,16 @@
 // inside a friction circle of grip × load. The hull is a set of spheres along the box plus one at each wheel's bump
 // stop (`CollisionWorld.sphereContacts`): it is pushed out of the base surface and the solids with a restitution and a
 // friction, with the angular response, in sub-steps; each sphere is queried larger by what it can travel in the
-// sub-step, so a gap that would close is found before it does and no wall is passed through, however thin. A body that
+// sub-step, so a gap that would close is found before it does and no wall is passed through, however thin. A solid with
+// a stated velocity (`CollisionWorld.setSolidVelocity`) gives it to the wheels and the hull that touch it: the tyres,
+// the dampers and the hull's contacts work against the surface's motion, so a moving solid carries and pushes the
+// body. A body that
 // has stood still for a while sleeps (no drift, no jitter) until the intent or the ground under its wheels changes.
 // Other wheeled bodies are met through sphere-pair impulses (`collideWheeledBodies`, `WheeledGroup`); walkers meet a
 // box kept round the hull (`syncObstacle`). The body may carry loads, masses at points of its frame (`setLoad`): a
 // step then runs about the centre of mass of the body and its loads together, while `position` and `velocity` stay
-// those of the frame's origin, the centre of mass of the body alone. A force at a point may be asked for a step
-// (`applyForce`).
+// those of the frame's origin, the centre of mass of the body alone. A force at a point and a torque may be asked for
+// a step (`applyForce`, `applyTorque`).
 //
 // Only + − × ÷, Math.sqrt and the reproducible detAtan2 and detSinCos run in a step, so the same inputs give the same
 // bits; a step allocates nothing.
@@ -22,7 +25,7 @@
 // in a moving chart the way `ChartWalker` wraps `Walker` (see the guide); the places where a local up would replace y
 // are marked "UP:" below.
 
-import type { Mat34 } from '../base/mat34.ts';
+import type { Mat34, Vec3Out } from '../base/mat34.ts';
 import { detAtan2, detSinCos } from '../base/trig.ts';
 import { FixedSteps } from '../core/fixed-steps.ts';
 import { bodySimState } from './body.ts';
@@ -315,6 +318,19 @@ export class WheelState {
   surface = -2;
   /** Surface tag of what the ray hit (the solid's tag, or the base surface's `baseTagAt`), −1 when nothing. */
   surfaceTag = -1;
+  /**
+   * Velocity of the surface under the wheel, m/s (world): what `CollisionWorld.setSolidVelocity` states for the solid
+   * it stands on; zeros on the base surface, on a solid at rest and in the air. The tyre and the spring's damper work
+   * against it.
+   */
+  readonly surfaceVelocity = new Float64Array(3);
+  /** The wheel came to the ground in the last step (on the ground now, in the air the step before). */
+  touchedDown = false;
+  /**
+   * Speed at which the wheel met the ground when it `touchedDown`, m/s: the approach of its mount along the ground's
+   * normal, against the surface's own velocity, before the spring answered. 0 in every other step.
+   */
+  impactSpeed = 0;
 
   constructor(spec: WheelSpec) {
     this.spec = spec;
@@ -324,6 +340,8 @@ export class WheelState {
 
 /** Contacts of the hull solved in one sub-step at most; more are dropped. */
 const MAX_CONTACTS = 64;
+/** Numbers of one hull contact in `cs` (see `gatherHull` and `solveHull`). */
+const CS = 20;
 /** Contacts read per hull sphere at most. */
 const PER_SPHERE = 4;
 /** Velocity iterations of the hull contacts and of the tyres. */
@@ -349,10 +367,16 @@ const HULL_BOX_SPARE = 1e-9;
 const MAX_NEAR = 12;
 /** Most wheels of one body. */
 const MAX_WHEELS = 64;
-/** Version 1 had no loads: the header and the wheels only. */
-const STATE_VERSION = 2;
-const HEADER = 30;
-const PER_WHEEL = 20;
+/**
+ * Version 1 had no loads: the header and the wheels only. Version 2 added the loads. Version 3 has a longer header
+ * (what the last step met, the ground's velocity) and more numbers a wheel (its touch-down, its surface's velocity).
+ */
+const STATE_VERSION = 3;
+const HEADER = 40;
+const PER_WHEEL = 24;
+/** The header and the numbers of a wheel of versions 1 and 2. */
+const OLD_HEADER = 30;
+const OLD_PER_WHEEL = 20;
 /** Numbers of one load: mass, then its point in the body's frame. */
 const PER_LOAD = 4;
 const GROUP_STATE_VERSION = 1;
@@ -397,6 +421,38 @@ export class WheeledBody {
   /** Wheels on the ground and hull contacts in the last step. */
   groundedWheels = 0;
   hullContacts = 0;
+  /**
+   * Mean velocity of the surfaces under the wheels on the ground in the last step, m/s (world): zeros unless a wheel
+   * stands on a solid with a stated velocity (`WheelState.surfaceVelocity`). The throttle, the brake and the steering
+   * read the body's forward speed against the ground's velocity.
+   */
+  readonly groundVelocity = new Float64Array(3);
+  /**
+   * Nothing carried or met the body in the last step: no wheel on the ground, and the hull touched neither the base
+   * surface nor a solid. True from a `teleport` to the first step. Another wheeled body is not counted (`collide`).
+   */
+  airborne = true;
+  /**
+   * The hull touched the base surface or a solid in the last step: it rests on it, slides along it, or hit it and
+   * bounced off within the step (which `hullContacts` can miss). With no wheel on the ground (`groundedWheels` 0) the
+   * body lies on its hull: on its side, or on its roof when its up axis points down (`rotation[4]` below 0).
+   */
+  hullTouching = false;
+  /**
+   * Speed of the hardest approach of the hull to what it touched in the last step, m/s: the speed along the contact's
+   * normal at which the hull first met it, against the surface's own velocity. 0 when the hull touched nothing; a hull
+   * at rest reads about gravity × the step (0.16 m/s at 60 Hz), a fall or a wall its closing speed.
+   */
+  hullImpactSpeed = 0;
+  /** What that approach met: −1 the base surface, a solid's id, −2 nothing. */
+  hullImpactSolid = -2;
+  /**
+   * Unit normal of that contact, pointing out of what was met (world): up for a landing, level for a wall, down for a
+   * ceiling. Valid while `hullImpactSpeed` is above 0.
+   */
+  readonly hullImpactNormal = new Float64Array([0, 1, 0]);
+  /** The largest `impactSpeed` of the wheels that touched down in the last step, m/s (0: none did). */
+  wheelImpactSpeed = 0;
 
   private readonly dt: number;
   /** Inverse of the total mass (the body's and its loads'). */
@@ -440,6 +496,10 @@ export class WheeledBody {
   private readonly obstacleBox: BoxShape = { x: 0, z: 0, halfX: 1, halfZ: 1, yawRad: 0, minY: 0, maxY: 1 };
   private sleepCount = 0;
   private heldAsleep = false;
+  /** A wheel or a hull contact of this step is on a solid with a stated velocity. */
+  private carried = false;
+  /** Velocity of a solid, as the world states it. */
+  private readonly sv: [number, number, number] = [0, 0, 0];
   private obstacle = -1;
   private readonly hit = newRayHit();
   private readonly touch = newSphereContacts(PER_SPHERE);
@@ -453,7 +513,7 @@ export class WheeledBody {
   private readonly sleepComp: Float64Array;
   private readonly tw: Float64Array; // 16 numbers per wheel, see solveTyres
   // Hull contacts of a sub-step.
-  private readonly cs = new Float64Array(MAX_CONTACTS * 16);
+  private readonly cs = new Float64Array(MAX_CONTACTS * CS);
   private nc = 0;
   private readonly pv = new Float64Array(3);
   private readonly pw = new Float64Array(3);
@@ -690,6 +750,13 @@ export class WheeledBody {
     this.heldAsleep = false;
     this.groundedWheels = 0;
     this.hullContacts = 0;
+    this.groundVelocity.fill(0);
+    this.carried = false;
+    this.airborne = true;
+    this.hullTouching = false;
+    this.hullImpactSpeed = 0;
+    this.hullImpactSolid = -2;
+    this.wheelImpactSpeed = 0;
     for (let i = 0; i < this.wheels.length; i++) {
       const w = this.wheels[i]!;
       w.grounded = false;
@@ -700,6 +767,9 @@ export class WheeledBody {
       w.steer = 0;
       w.surface = -2;
       w.surfaceTag = -1;
+      w.surfaceVelocity.fill(0);
+      w.touchedDown = false;
+      w.impactSpeed = 0;
       this.prevLen[i] = w.length;
       this.prevSpin[i] = w.spin;
       this.prevSteerW[i] = 0;
@@ -732,7 +802,7 @@ export class WheeledBody {
     this.sleepCount = 0;
   }
 
-  /** Adds an impulse (N·s, world) at a world point: a push, a blow, an explosion. Wakes the body. */
+  /** Adds an impulse (N·s, world) at a world point: a push, a blow, an explosion. Wakes the body. Its angular twin: `applyAngularImpulse`. */
   applyImpulse(px: number, py: number, pz: number, jx: number, jy: number, jz: number): void {
     this.wake();
     const p = this.position;
@@ -749,6 +819,7 @@ export class WheeledBody {
    * Adds a force (N, world) at a world point to the body's next step, and only to that one: call it before every step
    * the force lasts (from the `afterStep` hook of `advance`, which runs before the next step). Forces of several calls add up.
    * Wakes the body, so a force that never ends keeps it awake; a weight carried along is a load (`setLoad`) instead.
+   * A turning without a push is a torque (`applyTorque`).
    */
   applyForce(px: number, py: number, pz: number, fx: number, fy: number, fz: number): void {
     this.wake();
@@ -773,6 +844,68 @@ export class WheeledBody {
     d[4] = d[4]! + (rz * fx - rx * fz);
     d[5] = d[5]! + (rx * fy - ry * fx);
     this.forced = true;
+  }
+
+  /**
+   * Adds a torque (N·m, about the world's axes, by the right-hand rule) to the body's next step, and only to that one,
+   * as `applyForce` adds a force: call it before every step the torque lasts. Torques of several calls and the moments
+   * of the forces add up. Wakes the body. About the body's own axes: `applyLocalTorque`.
+   */
+  applyTorque(tx: number, ty: number, tz: number): void {
+    this.wake();
+    const d = this.due;
+    d[3] = d[3]! + tx;
+    d[4] = d[4]! + ty;
+    d[5] = d[5]! + tz;
+    this.forced = true;
+  }
+
+  /**
+   * `applyTorque` with the torque given about the body's own axes as they are now: `tx` about +x (right) lifts the
+   * nose, `ty` about +y (up) turns the nose to the left, `tz` about +z (back) lifts the right side.
+   */
+  applyLocalTorque(tx: number, ty: number, tz: number): void {
+    this.updateRotation();
+    this.local(tx, ty, tz);
+    this.applyTorque(this.ox, this.oy, this.oz);
+  }
+
+  /**
+   * Adds an angular impulse (N·m·s, about the world's axes) at once, as `applyImpulse` adds a linear one: the turning
+   * changes and the centre of mass keeps its velocity. Wakes the body. About the body's own axes:
+   * `applyLocalAngularImpulse`.
+   */
+  applyAngularImpulse(lx: number, ly: number, lz: number): void {
+    this.wake();
+    this.updateRotation();
+    const loaded = this.loadEnd > 0;
+    if (loaded) this.toCom();
+    this.worldInvI(lx, ly, lz);
+    const w = this.angularVelocity;
+    w[0] = w[0]! + this.ox;
+    w[1] = w[1]! + this.oy;
+    w[2] = w[2]! + this.oz;
+    if (loaded) this.toOrigin();
+  }
+
+  /** `applyAngularImpulse` with the impulse given about the body's own axes as they are now (signs as `applyLocalTorque`). */
+  applyLocalAngularImpulse(lx: number, ly: number, lz: number): void {
+    this.updateRotation();
+    this.local(lx, ly, lz);
+    this.applyAngularImpulse(this.ox, this.oy, this.oz);
+  }
+
+  /**
+   * The angular velocity about the body's own axes, rad/s, into `out`: x (about right) positive while the nose rises,
+   * y (about up) positive while the nose turns left, z (about back) positive while the right side rises.
+   */
+  localAngularVelocity<O extends Vec3Out>(out: O): O {
+    const R = this.rotation;
+    const w = this.angularVelocity;
+    out[0] = w[0]! * R[0]! + w[1]! * R[1]! + w[2]! * R[2]!;
+    out[1] = w[0]! * R[3]! + w[1]! * R[4]! + w[2]! * R[5]!;
+    out[2] = w[0]! * R[6]! + w[1]! * R[7]! + w[2]! * R[8]!;
+    return out;
   }
 
   /**
@@ -851,8 +984,15 @@ export class WheeledBody {
       this.prevLen[i] = ws.length;
       this.prevSpin[i] = ws.spin;
       this.prevSteerW[i] = ws.steer;
+      this.wasGrounded[i] = ws.grounded ? 1 : 0;
+      ws.touchedDown = false;
+      ws.impactSpeed = 0;
     }
     this.steps++;
+    // What this step meets; a sleeping body meets nothing new and keeps `airborne` and `hullTouching` as they were.
+    this.hullImpactSpeed = 0;
+    this.hullImpactSolid = -2;
+    this.wheelImpactSpeed = 0;
 
     const throttle = clampTo(intent.throttle, -1, 1);
     const brake = clampTo(intent.brake, 0, 1);
@@ -861,7 +1001,28 @@ export class WheeledBody {
 
     // The steer angle eases toward the wanted one, which shrinks with speed.
     this.updateRotation();
-    const fwdSpeed = this.forwardSpeed;
+    let fwdSpeed = this.forwardSpeed;
+    // On moving surfaces the forward speed that counts is the one against them: the mean of what the solids under
+    // the wheels (as the last step found them) state now.
+    let gx = 0;
+    let gy = 0;
+    let gz = 0;
+    let onGround = 0;
+    let carried = false;
+    for (let i = 0; i < nw; i++) {
+      const ws = this.wheels[i]!;
+      if (!ws.grounded) continue;
+      onGround++;
+      if (ws.surface < 0) continue;
+      const sv = this.world.solidVelocity(ws.surface, this.sv);
+      if (sv[0] !== 0 || sv[1] !== 0 || sv[2] !== 0) {
+        gx += sv[0];
+        gy += sv[1];
+        gz += sv[2];
+        carried = true;
+      }
+    }
+    if (carried) fwdSpeed += (gx * R[6]! + gy * R[7]! + gz * R[8]!) / onGround;
     const absFwd = fwdSpeed < 0 ? -fwdSpeed : fwdSpeed;
     const fall = s.steerFallSpeedMps > 0 ? absFwd / s.steerFallSpeedMps : 0;
     const want = (steer * s.maxSteerRad) / (1 + fall * fall);
@@ -881,6 +1042,8 @@ export class WheeledBody {
           if (!ws.grounded && this.sleepComp[i]! > 0) this.wake();
           else if (d > WAKE_COMPRESSION || d < -WAKE_COMPRESSION) this.wake();
         }
+        // The surface under a wheel began to move.
+        if (this.carried) this.wake();
         if (this.asleep) {
           for (let i = 0; i < nw; i++) {
             const ws = this.wheels[i]!;
@@ -942,9 +1105,23 @@ export class WheeledBody {
       const ax = this.ox;
       const ay = this.oy;
       const az = this.oz;
-      const vmx = v[0]! + w[1]! * az - w[2]! * ay;
-      const vmy = v[1]! + w[2]! * ax - w[0]! * az;
-      const vmz = v[2]! + w[0]! * ay - w[1]! * ax;
+      let vmx = v[0]! + w[1]! * az - w[2]! * ay;
+      let vmy = v[1]! + w[2]! * ax - w[0]! * az;
+      let vmz = v[2]! + w[0]! * ay - w[1]! * ax;
+      if (this.wheelCarried[i] === 1) {
+        // Against a moving surface: the damper feels the approach to it.
+        const u = ws.surfaceVelocity;
+        vmx -= u[0]!;
+        vmy -= u[1]!;
+        vmz -= u[2]!;
+      }
+      if (this.wasGrounded[i] === 0) {
+        // Touch-down: how fast the mount came at the ground along its normal.
+        const a = -(vmx * n[0]! + vmy * n[1]! + vmz * n[2]!);
+        ws.touchedDown = true;
+        ws.impactSpeed = a > 0 ? a : 0;
+        if (a > this.wheelImpactSpeed) this.wheelImpactSpeed = a;
+      }
       const dn = -(R[3]! * n[0]! + R[4]! * n[1]! + R[5]! * n[2]!);
       const rate = dn < -0.1 ? (vmx * n[0]! + vmy * n[1]! + vmz * n[2]!) / dn : 0;
       const c = ws.compression;
@@ -985,14 +1162,31 @@ export class WheeledBody {
     if (subs > MAX_SUBSTEPS) subs = MAX_SUBSTEPS;
     const hs = h / subs;
     let contacts = 0;
+    let met = false;
     for (let k = 0; k < subs; k++) {
       if (k > 0) this.updateRotation();
       this.gatherHull(reachSpeed * hs);
       if (this.nc > 0) {
         let touching = 0;
-        for (let q = 0; q < this.nc; q++) if (this.cs[q * 16 + 6]! >= 0) touching++;
+        for (let q = 0; q < this.nc; q++) if (this.cs[q * CS + 6]! >= 0) touching++;
         if (touching > contacts) contacts = touching;
         this.solveHull(hs);
+        // What the hull met in this sub-step: the contacts that had to push, and how fast it came at them.
+        const c = this.cs;
+        for (let q = 0; q < this.nc; q++) {
+          const b = q * CS;
+          if (!(c[b + 8]! > 0)) continue;
+          met = true;
+          const a = -c[b + 18]!;
+          if (a > this.hullImpactSpeed) {
+            this.hullImpactSpeed = a;
+            this.hullImpactSolid = c[b + 19]!;
+            const hn = this.hullImpactNormal;
+            hn[0] = c[b + 3]!;
+            hn[1] = c[b + 4]!;
+            hn[2] = c[b + 5]!;
+          }
+        }
       } else {
         this.pv.fill(0);
         this.pw.fill(0);
@@ -1000,6 +1194,8 @@ export class WheeledBody {
       this.integrate(hs);
     }
     this.hullContacts = contacts;
+    this.hullTouching = met || contacts > 0;
+    this.airborne = grounded === 0 && !this.hullTouching;
     this.updateRotation();
     if (loaded) this.toOrigin();
 
@@ -1019,7 +1215,8 @@ export class WheeledBody {
     const ss = s.sleepSpeed;
     const lin2 = v[0]! * v[0]! + v[1]! * v[1]! + v[2]! * v[2]!;
     const ang2 = w[0]! * w[0]! + w[1]! * w[1]! + w[2]! * w[2]!;
-    if (lin2 < ss * ss && ang2 < ss * ss && throttle === 0 && (grounded > 0 || contacts > 0)) this.sleepCount++;
+    // A body on a moving surface does not sleep: it would stay behind.
+    if (lin2 < ss * ss && ang2 < ss * ss && throttle === 0 && (grounded > 0 || contacts > 0) && !this.carried) this.sleepCount++;
     else this.sleepCount = 0;
     if (this.sleepCount >= this.sleepSteps) {
       this.asleep = true;
@@ -1171,9 +1368,23 @@ export class WheeledBody {
   }
 
   /**
+   * Bytes that a state written by `saveState` of a body like this one takes in `bytes` from `offset`, whatever its
+   * format (an earlier version is shorter than `stateBytes`). Throws when it is not such a state.
+   */
+  savedStateBytes(bytes: Uint8Array, offset = 0): number {
+    if (bytes.length < offset + 8) throw new Error('WheeledBody.savedStateBytes: too few bytes');
+    const f = this.stateScratch;
+    this.stateView.set(bytes.subarray(offset, offset + 8));
+    const version = f[0]!;
+    if (version === STATE_VERSION) return this.stateBytes;
+    if (version !== 2 && version !== 1) throw new Error('WheeledBody.savedStateBytes: not a state of this body');
+    return (OLD_HEADER + this.wheels.length * OLD_PER_WHEEL + (version === 2 ? PER_LOAD * WHEELED_LOAD_SLOTS : 0)) * 8;
+  }
+
+  /**
    * Writes the whole moving state (pose, velocities, the previous pose for drawing, leftover time, steering, sleep,
-   * every wheel's outputs, the loads) into `out` (at least `stateBytes` from `offset`; default a new array) and
-   * returns it. A force waiting for the next step (`applyForce`) is an input and not part of it.
+   * what the last step met, every wheel's outputs, the loads) into `out` (at least `stateBytes` from `offset`; default a new array) and
+   * returns it. A force or torque waiting for the next step (`applyForce`, `applyTorque`) is an input and not part of it.
    */
   saveState(out?: Uint8Array, offset = 0): Uint8Array {
     const f = this.stateScratch;
@@ -1192,11 +1403,17 @@ export class WheeledBody {
     f[26] = this.wheels.length;
     f[27] = this.groundedWheels;
     f[28] = this.hullContacts;
-    f[29] = 0;
+    f[29] = (this.airborne ? 1 : 0) + (this.hullTouching ? 2 : 0);
+    f[30] = this.hullImpactSpeed;
+    f[31] = this.hullImpactSolid;
+    f.set(this.hullImpactNormal, 32);
+    f[35] = this.wheelImpactSpeed;
+    f.set(this.groundVelocity, 36);
+    f[39] = 0;
     for (let i = 0; i < this.wheels.length; i++) {
       const ws = this.wheels[i]!;
       const b = HEADER + i * PER_WHEEL;
-      f[b] = ws.grounded ? 1 : 0;
+      f[b] = (ws.grounded ? 1 : 0) + (ws.touchedDown ? 2 : 0);
       f[b + 1] = ws.compression;
       f[b + 2] = ws.length;
       f[b + 3] = this.prevLen[i]!;
@@ -1212,6 +1429,8 @@ export class WheeledBody {
       f[b + 17] = this.sleepComp[i]!;
       f[b + 18] = ws.surface;
       f[b + 19] = ws.surfaceTag;
+      f[b + 20] = ws.impactSpeed;
+      f.set(ws.surfaceVelocity, b + 21);
     }
     f.set(this.loads, HEADER + this.wheels.length * PER_WHEEL);
     const o = out ?? new Uint8Array(this.stateBytes);
@@ -1221,17 +1440,25 @@ export class WheeledBody {
   }
 
   /**
-   * Restores a state written by `saveState` of a body with the same setup. A state of the format before loads (the
-   * shorter one, without them) is read too and leaves the body without loads. Drops a force waiting for the next step.
+   * Restores a state written by `saveState` of a body with the same setup: everything a step reads and everything the
+   * body reports, so the steps that follow give the same bits as they did after the save (with the same world and the
+   * same inputs). Sleep is part of it: a state saved asleep leaves the body asleep, one saved awake leaves it awake,
+   * whatever it was before; loading wakes nothing. A force or torque waiting for the next step is dropped (it is an
+   * input: ask it again). The states of the earlier formats are read too: the one before loads leaves the body without
+   * loads, and those before version 3 leave the touch-downs, the impact speeds and the surface velocities at zero until
+   * the next step.
    */
   loadState(bytes: Uint8Array, offset = 0): void {
     const f = this.stateScratch;
     if (bytes.length < offset + 8) throw new Error('WheeledBody.loadState: too few bytes');
     this.stateView.set(bytes.subarray(offset, offset + 8));
     const version = f[0]!;
-    if (version !== STATE_VERSION && version !== 1) throw new Error('WheeledBody.loadState: not a state of this body');
-    const loadsAt = HEADER + this.wheels.length * PER_WHEEL;
-    const nb = version === 1 ? loadsAt * 8 : this.stateBytes;
+    if (version !== STATE_VERSION && version !== 2 && version !== 1) throw new Error('WheeledBody.loadState: not a state of this body');
+    const old = version !== STATE_VERSION;
+    const header = old ? OLD_HEADER : HEADER;
+    const perWheel = old ? OLD_PER_WHEEL : PER_WHEEL;
+    const loadsAt = header + this.wheels.length * perWheel;
+    const nb = (version === 1 ? loadsAt : loadsAt + PER_LOAD * WHEELED_LOAD_SLOTS) * 8;
     if (bytes.length < offset + nb) throw new Error('WheeledBody.loadState: too few bytes');
     this.stateView.set(bytes.subarray(offset, offset + nb));
     if (f[26] !== this.wheels.length) throw new Error('WheeledBody.loadState: not a state of this body');
@@ -1255,10 +1482,28 @@ export class WheeledBody {
     this.steps = f[25]!;
     this.groundedWheels = f[27]!;
     this.hullContacts = f[28]!;
+    if (old) {
+      this.hullTouching = this.hullContacts > 0;
+      this.airborne = this.groundedWheels === 0 && !this.hullTouching;
+      this.hullImpactSpeed = 0;
+      this.hullImpactSolid = -2;
+      this.wheelImpactSpeed = 0;
+      this.groundVelocity.fill(0);
+    } else {
+      this.airborne = (f[29]! & 1) !== 0;
+      this.hullTouching = (f[29]! & 2) !== 0;
+      this.hullImpactSpeed = f[30]!;
+      this.hullImpactSolid = f[31]!;
+      this.hullImpactNormal.set(f.subarray(32, 35));
+      this.wheelImpactSpeed = f[35]!;
+      this.groundVelocity.set(f.subarray(36, 39));
+    }
+    let carried = false;
     for (let i = 0; i < this.wheels.length; i++) {
       const ws = this.wheels[i]!;
-      const b = HEADER + i * PER_WHEEL;
-      ws.grounded = f[b] === 1;
+      const b = header + i * perWheel;
+      ws.grounded = (f[b]! & 1) !== 0;
+      ws.touchedDown = (f[b]! & 2) !== 0;
       ws.compression = f[b + 1]!;
       ws.length = f[b + 2]!;
       this.prevLen[i] = f[b + 3]!;
@@ -1274,7 +1519,19 @@ export class WheeledBody {
       this.sleepComp[i] = f[b + 17]!;
       ws.surface = f[b + 18]!;
       ws.surfaceTag = f[b + 19]!;
+      const u = ws.surfaceVelocity;
+      if (old) {
+        ws.impactSpeed = 0;
+        u.fill(0);
+      } else {
+        ws.impactSpeed = f[b + 20]!;
+        u.set(f.subarray(b + 21, b + 24));
+      }
+      const moving = u[0] !== 0 || u[1] !== 0 || u[2] !== 0;
+      this.wheelCarried[i] = moving ? 1 : 0;
+      if (moving) carried = true;
     }
+    this.carried = carried;
     this.updateRotation();
   }
 
@@ -1636,6 +1893,13 @@ export class WheeledBody {
     const dx = -R[3]!;
     const dy = -R[4]!;
     const dz = -R[5]!;
+    const sv = this.sv;
+    const gv = this.groundVelocity;
+    let gx = 0;
+    let gy = 0;
+    let gz = 0;
+    let onGround = 0;
+    let carried = false;
     for (let i = 0; i < this.wheels.length; i++) {
       const ws = this.wheels[i]!;
       const sp = ws.spec;
@@ -1653,7 +1917,20 @@ export class WheeledBody {
           ny = -dy;
           nz = -dz;
         }
-        const len = hit.t - sp.radiusM;
+        // What the surface's own motion gives the wheel (a solid with a stated velocity).
+        let moving = 0;
+        if (hit.solid >= 0) {
+          world.solidVelocity(hit.solid, sv);
+          if (sv[0] !== 0 || sv[1] !== 0 || sv[2] !== 0) moving = 1;
+        }
+        let len = hit.t - sp.radiusM;
+        if (moving === 1) {
+          // The solid was moved to where it is at the end of this step (`setSolidVelocity`), and the body is where it
+          // is at the start: the spring is measured against the surface a step of its velocity back, so the body ends
+          // the step at rest on the solid where it is drawn.
+          len -= ((sv[0] * nx + sv[1] * ny + sv[2] * nz) * h) / (nx * dx + ny * dy + nz * dz);
+          if (len > sp.restLengthM) len = sp.restLengthM;
+        }
         ws.grounded = true;
         ws.compression = sp.restLengthM - len;
         const minLen = sp.restLengthM - sp.travelM;
@@ -1666,6 +1943,22 @@ export class WheeledBody {
         ws.normal[2] = nz;
         ws.surface = hit.solid;
         ws.surfaceTag = hit.tag;
+        const u = ws.surfaceVelocity;
+        if (moving === 1) {
+          u[0] = sv[0];
+          u[1] = sv[1];
+          u[2] = sv[2];
+          gx += sv[0];
+          gy += sv[1];
+          gz += sv[2];
+          carried = true;
+        } else {
+          u[0] = 0;
+          u[1] = 0;
+          u[2] = 0;
+        }
+        this.wheelCarried[i] = moving;
+        onGround++;
       } else {
         ws.grounded = false;
         const len = this.prevLen[i]! + DROOP_SPEED * h;
@@ -1673,7 +1966,19 @@ export class WheeledBody {
         ws.compression = 0;
         ws.surface = -2;
         ws.surfaceTag = -1;
+        ws.surfaceVelocity.fill(0);
+        this.wheelCarried[i] = 0;
       }
+    }
+    this.carried = carried;
+    if (carried) {
+      gv[0] = gx / onGround;
+      gv[1] = gy / onGround;
+      gv[2] = gz / onGround;
+    } else {
+      gv[0] = 0;
+      gv[1] = 0;
+      gv[2] = 0;
     }
   }
 
@@ -1693,6 +1998,7 @@ export class WheeledBody {
     const R = this.rotation;
     const t = this.tw;
     const nw = this.wheels.length;
+    const carried = this.wheelCarried;
     const staticLoad = (s.mass * s.gravity) / nw;
     for (let i = 0; i < nw; i++) {
       const ws = this.wheels[i]!;
@@ -1724,9 +2030,16 @@ export class WheeledBody {
       const rx = ws.contact[0]! - p[0]!;
       const ry = ws.contact[1]! - p[1]!;
       const rz = ws.contact[2]! - p[2]!;
-      const ux = v[0]! + w[1]! * rz - w[2]! * ry;
-      const uy = v[1]! + w[2]! * rx - w[0]! * rz;
-      const uz = v[2]! + w[0]! * ry - w[1]! * rx;
+      // The contact's velocity against the surface under it.
+      let ux = v[0]! + w[1]! * rz - w[2]! * ry;
+      let uy = v[1]! + w[2]! * rx - w[0]! * rz;
+      let uz = v[2]! + w[0]! * ry - w[1]! * rx;
+      if (carried[i] === 1) {
+        const g = ws.surfaceVelocity;
+        ux -= g[0]!;
+        uy -= g[1]!;
+        uz -= g[2]!;
+      }
       const vl = ux * fx + uy * fy + uz * fz;
       const vs = ux * sx + uy * sy + uz * sz;
       let lf = 1 - s.loadSensitivity * (ws.load / staticLoad - 1);
@@ -1771,9 +2084,15 @@ export class WheeledBody {
         const fx = t[b]!, fy = t[b + 1]!, fz = t[b + 2]!;
         const sx = t[b + 3]!, sy = t[b + 4]!, sz = t[b + 5]!;
         const rx = t[b + 6]!, ry = t[b + 7]!, rz = t[b + 8]!;
-        const ux = v[0]! + w[1]! * rz - w[2]! * ry;
-        const uy = v[1]! + w[2]! * rx - w[0]! * rz;
-        const uz = v[2]! + w[0]! * ry - w[1]! * rx;
+        let ux = v[0]! + w[1]! * rz - w[2]! * ry;
+        let uy = v[1]! + w[2]! * rx - w[0]! * rz;
+        let uz = v[2]! + w[0]! * ry - w[1]! * rx;
+        if (carried[i] === 1) {
+          const g = ws.surfaceVelocity;
+          ux -= g[0]!;
+          uy -= g[1]!;
+          uz -= g[2]!;
+        }
         const vl = ux * fx + uy * fy + uz * fz;
         const vs = ux * sx + uy * sy + uz * sz;
         const oldL = t[b + 14]!;
@@ -1836,9 +2155,15 @@ export class WheeledBody {
       if (!ws.grounded) continue;
       const b = i * 16;
       const rx = t[b + 6]!, ry = t[b + 7]!, rz = t[b + 8]!;
-      const ux = v[0]! + w[1]! * rz - w[2]! * ry;
-      const uy = v[1]! + w[2]! * rx - w[0]! * rz;
-      const uz = v[2]! + w[0]! * ry - w[1]! * rx;
+      let ux = v[0]! + w[1]! * rz - w[2]! * ry;
+      let uy = v[1]! + w[2]! * rx - w[0]! * rz;
+      let uz = v[2]! + w[0]! * ry - w[1]! * rx;
+      if (carried[i] === 1) {
+        const g = ws.surfaceVelocity;
+        ux -= g[0]!;
+        uy -= g[1]!;
+        uz -= g[2]!;
+      }
       const vl = ux * t[b]! + uy * t[b + 1]! + uz * t[b + 2]!;
       const vs = ux * t[b + 3]! + uy * t[b + 4]! + uz * t[b + 5]!;
       const locked = this.tyreLocked[i] === 1;
@@ -1850,6 +2175,10 @@ export class WheeledBody {
   private readonly tyreBmax = new Float64Array(MAX_WHEELS);
   private readonly tyreLf = new Float64Array(MAX_WHEELS);
   private readonly tyreLocked = new Uint8Array(MAX_WHEELS);
+  /** 1 for a wheel that was on the ground before this step. */
+  private readonly wasGrounded = new Uint8Array(MAX_WHEELS);
+  /** 1 for a wheel on a solid with a stated velocity (`WheelState.surfaceVelocity` is not zero). */
+  private readonly wheelCarried = new Uint8Array(MAX_WHEELS);
 
   /** World centres of the hull's spheres into `worldSpheres`. */
   private placeSpheres(): void {
@@ -1878,6 +2207,7 @@ export class WheeledBody {
     const R = this.rotation;
     const world = this.world;
     const tag = this.setup.obstacleTag;
+    const sv = this.sv;
     // A box round the whole hull, each sphere as large as it is queried, and a little more than any rounding: with no
     // solid in it no sphere can meet one, and with the whole base below it none can meet anything.
     const a = this.at;
@@ -1925,7 +2255,7 @@ export class WheeledBody {
       const m = world.sphereContacts(cx, cy, cz, rq, tc, tag);
       for (let k = 0; k < m && n < MAX_CONTACTS; k++) {
         const nx = tc.nx[k]!, ny = tc.ny[k]!, nz = tc.nz[k]!;
-        const b = n * 16;
+        const b = n * CS;
         // The contact point on the sphere's surface, as an arm from the centre of mass.
         c[b] = cx - nx * r - p[0]!;
         c[b + 1] = cy - ny * r - p[1]!;
@@ -1934,13 +2264,34 @@ export class WheeledBody {
         c[b + 4] = ny;
         c[b + 5] = nz;
         c[b + 6] = tc.depth[k]! - margin;
+        // The velocity of what is touched (a solid with a stated one), and what it is.
+        const id = tc.solid[k]!;
+        let ux = 0;
+        let uy = 0;
+        let uz = 0;
+        if (id >= 0) {
+          world.solidVelocity(id, sv);
+          if (sv[0] !== 0 || sv[1] !== 0 || sv[2] !== 0) {
+            ux = sv[0];
+            uy = sv[1];
+            uz = sv[2];
+            this.carried = true;
+          }
+        }
+        c[b + 15] = ux;
+        c[b + 16] = uy;
+        c[b + 17] = uz;
+        c[b + 19] = id;
         n++;
       }
     }
     this.nc = n;
   }
 
-  /** Normal velocity of the body at a hull contact (b: its offset in `cs`) with velocities (lin, ang). */
+  /**
+   * Normal velocity of the body at a hull contact (b: its offset in `cs`) with velocities (lin, ang), not counting the
+   * motion of what is touched.
+   */
   private normalSpeed(lin: Float64Array, ang: Float64Array, b: number): number {
     const c = this.cs;
     const rx = c[b]!, ry = c[b + 1]!, rz = c[b + 2]!;
@@ -1964,10 +2315,13 @@ export class WheeledBody {
     const mu = s.hullFriction;
     let pushing = false;
     for (let k = 0; k < n; k++) {
-      const b = k * 16;
+      const b = k * CS;
       c[b + 7] = this.effMass(c[b]!, c[b + 1]!, c[b + 2]!, c[b + 3]!, c[b + 4]!, c[b + 5]!);
       c[b + 8] = 0; // normal impulse
-      const v0 = this.normalSpeed(v, w, b);
+      // The approach against what is touched: its own velocity taken off (zeros unless it is a moving solid).
+      const r0x = c[b]!, r0y = c[b + 1]!, r0z = c[b + 2]!;
+      const v0 = (v[0]! + w[1]! * r0z - w[2]! * r0y - c[b + 15]!) * c[b + 3]! + (v[1]! + w[2]! * r0x - w[0]! * r0z - c[b + 16]!) * c[b + 4]! + (v[2]! + w[0]! * r0y - w[1]! * r0x - c[b + 17]!) * c[b + 5]!;
+      c[b + 18] = v0;
       // Target normal speed: a fast impact that touches within the sub-step bounces (across a gap of at most the
       // sub-step's travel); otherwise across a gap, at most closing it; in touch, none.
       const depth = c[b + 6]!;
@@ -1995,12 +2349,13 @@ export class WheeledBody {
       // nothing either (contacts across a gap the body does not close, mostly).
       let changed = false;
       for (let k = 0; k < n; k++) {
-        const b = k * 16;
+        const b = k * CS;
         const rx = c[b]!, ry = c[b + 1]!, rz = c[b + 2]!;
         const nx = c[b + 3]!, ny = c[b + 4]!, nz = c[b + 5]!;
-        const vx0 = v[0]! + w[1]! * rz - w[2]! * ry;
-        const vy0 = v[1]! + w[2]! * rx - w[0]! * rz;
-        const vz0 = v[2]! + w[0]! * ry - w[1]! * rx;
+        const sx = c[b + 15]!, sy = c[b + 16]!, sz = c[b + 17]!;
+        const vx0 = v[0]! + w[1]! * rz - w[2]! * ry - sx;
+        const vy0 = v[1]! + w[2]! * rx - w[0]! * rz - sy;
+        const vz0 = v[2]! + w[0]! * ry - w[1]! * rx - sz;
         const vn = vx0 * nx + vy0 * ny + vz0 * nz;
         const old = c[b + 8]!;
         let j = old + (c[b + 9]! - vn) * c[b + 7]!;
@@ -2022,9 +2377,9 @@ export class WheeledBody {
           changed = true;
         }
         // Friction against the sliding at the point, the accumulated vector within mu × j.
-        const ux = v[0]! + w[1]! * rz - w[2]! * ry;
-        const uy = v[1]! + w[2]! * rx - w[0]! * rz;
-        const uz = v[2]! + w[0]! * ry - w[1]! * rx;
+        const ux = v[0]! + w[1]! * rz - w[2]! * ry - sx;
+        const uy = v[1]! + w[2]! * rx - w[0]! * rz - sy;
+        const uz = v[2]! + w[0]! * ry - w[1]! * rx - sz;
         const un = ux * nx + uy * ny + uz * nz;
         let tx = ux - un * nx;
         let ty = uy - un * ny;
@@ -2084,7 +2439,7 @@ export class WheeledBody {
     if (!pushing) return;
     for (let it = 0; it < POSITION_ITERATIONS; it++) {
       for (let k = 0; k < n; k++) {
-        const b = k * 16;
+        const b = k * CS;
         const vn = this.normalSpeed(pv, pw, b);
         const old = c[b + 13]!;
         let j = old + (c[b + 14]! - vn) * c[b + 7]!;
@@ -2267,17 +2622,28 @@ export class WheeledGroup {
     return o;
   }
 
-  /** Restores a state written by `saveState` of a group of bodies with the same setups in the same order. */
+  /**
+   * Restores a state written by `saveState` of a group of bodies with the same setups in the same order (also one
+   * whose bodies were saved in an earlier format of theirs). Sleep and a waiting force as `WheeledBody.loadState`.
+   */
   loadState(bytes: Uint8Array, offset = 0): void {
-    if (bytes.length < offset + this.stateBytes) throw new Error('WheeledGroup.loadState: too few bytes');
+    if (bytes.length < offset + GROUP_HEADER * 8) throw new Error('WheeledGroup.loadState: too few bytes');
     const h = this.head;
     this.headView.set(bytes.subarray(offset, offset + GROUP_HEADER * 8));
     if (h[0] !== GROUP_STATE_VERSION || h[1] !== this.bodies.length) throw new Error('WheeledGroup.loadState: not a state of this group');
     const leftover = h[2]!;
+    // Every body's part is checked before any body changes.
     let at = offset + GROUP_HEADER * 8;
     for (const b of this.bodies) {
+      const n = b.savedStateBytes(bytes, at);
+      if (bytes.length < at + n) throw new Error('WheeledGroup.loadState: too few bytes');
+      at += n;
+    }
+    at = offset + GROUP_HEADER * 8;
+    for (const b of this.bodies) {
+      const n = b.savedStateBytes(bytes, at);
       b.loadState(bytes, at);
-      at += b.stateBytes;
+      at += n;
     }
     this.fixed.leftover = leftover;
   }

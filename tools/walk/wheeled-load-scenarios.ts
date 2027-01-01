@@ -34,6 +34,24 @@ function intent(throttle = 0, steer = 0, brake = 0): WheeledIntent {
 }
 
 /** Steps an idle body until it sleeps (at most `seconds`); returns the steps taken. */
+/**
+ * A state of `saveState` rewritten in an earlier format of a body with `wheels` wheels: version 2 (a header of 30
+ * numbers, 20 a wheel, the loads) or version 1 (the same without the loads).
+ */
+export function earlierFormat(state: Uint8Array, wheels: number, version: 1 | 2): Uint8Array {
+  const now = new Float64Array(state.buffer.slice(state.byteOffset, state.byteOffset + state.byteLength));
+  const loads = version === 2 ? 4 * WHEELED_LOAD_SLOTS : 0;
+  const out = new Float64Array(30 + wheels * 20 + loads);
+  out.set(now.subarray(0, 29));
+  out[0] = version;
+  for (let i = 0; i < wheels; i++) {
+    out.set(now.subarray(40 + i * 24, 40 + i * 24 + 20), 30 + i * 20);
+    out[30 + i * 20] = now[40 + i * 24]! % 2; // grounded alone
+  }
+  if (loads > 0) out.set(now.subarray(40 + wheels * 24, 40 + wheels * 24 + loads), 30 + wheels * 20);
+  return new Uint8Array(out.buffer);
+}
+
 function settle(b: WheeledBody, seconds = 6): number {
   const it = intent();
   let n = 0;
@@ -411,8 +429,7 @@ const scenarios: Scenario[] = [
       const bare = body(w, 0, 0, 0);
       for (let i = 0; i < 200; i++) bare.step(it);
       const oldBytes = (30 + 4 * 20) * 8;
-      const v1 = bare.saveState().slice(0, oldBytes);
-      new Float64Array(v1.buffer, 0, 1)[0] = 1;
+      const v1 = earlierFormat(bare.saveState(), 4, 1);
       for (let i = 0; i < 300; i++) bare.step(it);
       const d = new WheeledBody(w);
       d.setLoad(3, 500, 0, 1, 0);
@@ -433,8 +450,8 @@ const scenarios: Scenario[] = [
       } catch {
         refused = true;
       }
-      const bytes = (30 + 4 * 20 + 4 * WHEELED_LOAD_SLOTS) * 8;
-      return verdict(carried && same && emptied && old && asPart && refused && b.stateBytes === bytes,
+      const bytes = (40 + 4 * 24 + 4 * WHEELED_LOAD_SLOTS) * 8;
+      return verdict(carried && same && emptied && old && asPart && refused && v1.length === oldBytes && b.stateBytes === bytes,
         `two loads restored into another body (${c.loadMass} kg): 300 steps on bit-equal ${same}; a state of the old format (${oldBytes} bytes) read, loads emptied ${emptied}, 300 steps on bit-equal to a body without loads ${old}, also as a part of a simulation's snapshot ${asPart}; a cut state refused ${refused}; ${b.stateBytes} bytes for four wheels`);
     },
   },

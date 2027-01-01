@@ -24,6 +24,7 @@ import { STREAMING_SCENARIOS } from './streaming-scenarios.ts';
 import { TRACE_SCENARIOS } from './trace-scenarios.ts';
 import { WATER_SCENARIOS } from './water-scenarios.ts';
 import { WALKER_SCENARIOS } from './walker-scenarios.ts';
+import { WHEELED_API_SCENARIOS } from './wheeled-api-scenarios.ts';
 import { WHEELED_LOAD_SCENARIOS } from './wheeled-load-scenarios.ts';
 import { WHEELED_SCENARIOS } from './wheeled-scenarios.ts';
 
@@ -38,7 +39,7 @@ const PACKAGES: { label: string; scenarios: Scenario[] }[] = [
   { label: 'stand spots, seats and fixed steps', scenarios: SEAT_SCENARIOS },
   { label: 'riding (examples/movement)', scenarios: RIDE_SCENARIOS },
   { label: 'driving (examples/movement)', scenarios: CAR_SCENARIOS },
-  { label: 'wheeled body', scenarios: [...WHEELED_SCENARIOS, ...WHEELED_LOAD_SCENARIOS] },
+  { label: 'wheeled body', scenarios: [...WHEELED_SCENARIOS, ...WHEELED_LOAD_SCENARIOS, ...WHEELED_API_SCENARIOS] },
   { label: 'rolling body', scenarios: ROLLING_SCENARIOS },
   { label: 'flying body', scenarios: [...FLYING_SCENARIOS, ...FLYING_LATCH_SCENARIOS] },
   { label: 'gliding (examples/movement)', scenarios: GLIDE_SCENARIOS },

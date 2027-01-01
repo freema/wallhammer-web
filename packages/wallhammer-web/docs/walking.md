@@ -24,7 +24,7 @@ console.log(drawAt, body.renderYaw(), body.grounded, body.travelled);
 | --- | --- | --- |
 | `heightAt(x, z)` | required | The base surface. Asked everywhere, also outside `baseExtent`. |
 | `cellSize` | 8 m | The grid's cell. Positive. |
-| `baseMinY`, `baseMaxY` | none | Bounds of the base: a ray searches for it only between them. |
+| `baseMinY`, `baseMaxY` | none | Bounds of the base: a ray searches for it only between them. They are part of the world: the same bounds give the same bits, other bounds (or none) can change the last digits of where a ray meets the base, about 1e-10 m, and with them a body that stands on rays (`WheeledBody`). A recorded run must be replayed with the bounds it was recorded with. |
 | `baseStep` | 0.5 m | Horizontal spacing of the samples a ray takes on the base. Positive. A ridge narrower than it can be missed. |
 | `baseExtent` | none | `[minX, minZ, maxX, maxZ]`: a ray stops searching the base outside it. Without it and without a finite `maxT`, a ray that misses everything searches 100,000 lengths, which takes milliseconds. |
 | `baseTagAt(x, z)` | none | The base's [surface tag](#surface-tags). |

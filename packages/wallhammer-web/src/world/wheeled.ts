@@ -331,6 +331,12 @@ export class WheelState {
    * normal, against the surface's own velocity, before the spring answered. 0 in every other step.
    */
   impactSpeed = 0;
+  /**
+   * The suspension went through its whole travel in the last step: the hull's sphere at this wheel's bump stop was
+   * pushed from below (a contact normal within 60° of the body's up axis). True in every step it stays so; false
+   * while the body sleeps. The same sphere struck from the side or from above counts as the hull only.
+   */
+  bottomedOut = false;
 
   constructor(spec: WheelSpec) {
     this.spec = spec;
@@ -341,7 +347,7 @@ export class WheelState {
 /** Contacts of the hull solved in one sub-step at most; more are dropped. */
 const MAX_CONTACTS = 64;
 /** Numbers of one hull contact in `cs` (see `gatherHull` and `solveHull`). */
-const CS = 20;
+const CS = 21;
 /** Contacts read per hull sphere at most. */
 const PER_SPHERE = 4;
 /** Velocity iterations of the hull contacts and of the tyres. */
@@ -446,6 +452,12 @@ export class WheeledBody {
   hullImpactSpeed = 0;
   /** What that approach met: −1 the base surface, a solid's id, −2 nothing. */
   hullImpactSolid = -2;
+  /**
+   * Which part of the hull made that approach: the index of the wheel whose bump stop sphere it was, or −1 for the
+   * hull's own shape (and when the hull touched nothing). With a wheel's index and the normal up the suspension
+   * bottomed out; with −1 the body itself was hit.
+   */
+  hullImpactWheel = -1;
   /**
    * Unit normal of that contact, pointing out of what was met (world): up for a landing, level for a wall, down for a
    * ceiling. Valid while `hullImpactSpeed` is above 0.
@@ -756,9 +768,11 @@ export class WheeledBody {
     this.hullTouching = false;
     this.hullImpactSpeed = 0;
     this.hullImpactSolid = -2;
+    this.hullImpactWheel = -1;
     this.wheelImpactSpeed = 0;
     for (let i = 0; i < this.wheels.length; i++) {
       const w = this.wheels[i]!;
+      w.bottomedOut = false;
       w.grounded = false;
       w.compression = 0;
       w.length = w.spec.restLengthM;
@@ -987,11 +1001,13 @@ export class WheeledBody {
       this.wasGrounded[i] = ws.grounded ? 1 : 0;
       ws.touchedDown = false;
       ws.impactSpeed = 0;
+      ws.bottomedOut = false;
     }
     this.steps++;
     // What this step meets; a sleeping body meets nothing new and keeps `airborne` and `hullTouching` as they were.
     this.hullImpactSpeed = 0;
     this.hullImpactSolid = -2;
+    this.hullImpactWheel = -1;
     this.wheelImpactSpeed = 0;
 
     const throttle = clampTo(intent.throttle, -1, 1);
@@ -1163,6 +1179,7 @@ export class WheeledBody {
     const hs = h / subs;
     let contacts = 0;
     let met = false;
+    const firstStop = this.hullSpheres.length / 4 - this.wheels.length;
     for (let k = 0; k < subs; k++) {
       if (k > 0) this.updateRotation();
       this.gatherHull(reachSpeed * hs);
@@ -1177,10 +1194,14 @@ export class WheeledBody {
           const b = q * CS;
           if (!(c[b + 8]! > 0)) continue;
           met = true;
+          // The spheres at the wheels' bump stops come after the hull's own.
+          const wheel = c[b + 20]! - firstStop;
+          if (wheel >= 0 && c[b + 3]! * R[3]! + c[b + 4]! * R[4]! + c[b + 5]! * R[5]! > 0.5) this.wheels[wheel]!.bottomedOut = true;
           const a = -c[b + 18]!;
           if (a > this.hullImpactSpeed) {
             this.hullImpactSpeed = a;
             this.hullImpactSolid = c[b + 19]!;
+            this.hullImpactWheel = wheel >= 0 ? wheel : -1;
             const hn = this.hullImpactNormal;
             hn[0] = c[b + 3]!;
             hn[1] = c[b + 4]!;
@@ -1409,11 +1430,11 @@ export class WheeledBody {
     f.set(this.hullImpactNormal, 32);
     f[35] = this.wheelImpactSpeed;
     f.set(this.groundVelocity, 36);
-    f[39] = 0;
+    f[39] = this.hullImpactWheel + 1;
     for (let i = 0; i < this.wheels.length; i++) {
       const ws = this.wheels[i]!;
       const b = HEADER + i * PER_WHEEL;
-      f[b] = (ws.grounded ? 1 : 0) + (ws.touchedDown ? 2 : 0);
+      f[b] = (ws.grounded ? 1 : 0) + (ws.touchedDown ? 2 : 0) + (ws.bottomedOut ? 4 : 0);
       f[b + 1] = ws.compression;
       f[b + 2] = ws.length;
       f[b + 3] = this.prevLen[i]!;
@@ -1487,6 +1508,7 @@ export class WheeledBody {
       this.airborne = this.groundedWheels === 0 && !this.hullTouching;
       this.hullImpactSpeed = 0;
       this.hullImpactSolid = -2;
+      this.hullImpactWheel = -1;
       this.wheelImpactSpeed = 0;
       this.groundVelocity.fill(0);
     } else {
@@ -1494,6 +1516,7 @@ export class WheeledBody {
       this.hullTouching = (f[29]! & 2) !== 0;
       this.hullImpactSpeed = f[30]!;
       this.hullImpactSolid = f[31]!;
+      this.hullImpactWheel = f[39]! - 1;
       this.hullImpactNormal.set(f.subarray(32, 35));
       this.wheelImpactSpeed = f[35]!;
       this.groundVelocity.set(f.subarray(36, 39));
@@ -1504,6 +1527,7 @@ export class WheeledBody {
       const b = header + i * perWheel;
       ws.grounded = (f[b]! & 1) !== 0;
       ws.touchedDown = (f[b]! & 2) !== 0;
+      ws.bottomedOut = (f[b]! & 4) !== 0;
       ws.compression = f[b + 1]!;
       ws.length = f[b + 2]!;
       this.prevLen[i] = f[b + 3]!;
@@ -2282,6 +2306,7 @@ export class WheeledBody {
         c[b + 16] = uy;
         c[b + 17] = uz;
         c[b + 19] = id;
+        c[b + 20] = i / 4;
         n++;
       }
     }

@@ -21,6 +21,8 @@ export interface CollisionWorldOptions {
   /**
    * Lowest and highest value `heightAt` returns, when known. A ray only searches for the base surface between them,
    * so a ray above the highest point costs nothing. Default: unknown (the whole ray is searched).
+   * The bounds are part of the world: other bounds (or none) can change the last digits of where a ray meets the base,
+   * because the search starts where the ray enters them; the same bounds always give the same bits.
    */
   baseMinY?: number;
   baseMaxY?: number;

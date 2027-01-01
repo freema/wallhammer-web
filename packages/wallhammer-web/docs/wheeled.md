@@ -123,14 +123,16 @@ Read-only fields of the body and its wheels say what happened in the last step; 
 | `hullContacts` | The most hull contacts in touch at the start of one sub-step. It can be 0 in a step whose impact bounced; `hullTouching` is not. |
 | `hullImpactSpeed` | The hardest approach of the hull in the step, m/s: the speed along the contact's normal at first contact, against the surface's own velocity. 0 when the hull touched nothing; about gravity × step (0.16 m/s at 60 Hz) while it rests. |
 | `hullImpactNormal`, `hullImpactSolid` | That contact's unit normal, out of what was met (up for a landing, level for a wall, down for a ceiling), and what it was: −1 the base, a solid's id, −2 nothing. Valid while `hullImpactSpeed` is above 0. |
+| `hullImpactWheel` | Which part of the hull made that contact: the index of the wheel whose bump stop it was (the hull has one sphere at each wheel's end of travel), or −1 for the hull's own shape. A wheel's index with the normal up is a suspension that bottomed out; −1 is a hit on the body itself (the underside, a side, the roof). |
 | `wheelImpactSpeed` | The largest `impactSpeed` of the wheels that touched down in the step, m/s; 0 when none did. |
 | `WheelState.touchedDown`, `WheelState.impactSpeed` | The wheel is on the ground now and was in the air the step before; the speed of its mount toward the ground along the ground's normal at that moment, before the spring answered. 0 in every other step. |
+| `WheelState.bottomedOut` | The wheel's suspension went through its whole travel in the step: its bump stop was pushed from below (a contact normal within 60° of the body's up axis). True in every step it stays so. |
 
 <!-- check: wrap -->
 ```ts
 import type { WheeledBody } from 'wallhammer-web/world';
 declare const body: WheeledBody;
-declare function play(sound: 'land' | 'crash' | 'scrape', strength: number): void;
+declare function play(sound: 'land' | 'crash' | 'scrape' | 'thump', strength: number): void;
 
 let airSteps = 0;
 function afterStep(): void {
@@ -140,7 +142,9 @@ function afterStep(): void {
   }
   const n = body.hullImpactNormal;
   if (body.wheelImpactSpeed > 4) play('land', body.wheelImpactSpeed); // a hard landing on the wheels
-  if (body.hullImpactSpeed > 3) play(n[1]! > 0.7 ? 'land' : 'crash', body.hullImpactSpeed); // the belly or roof on the ground; a wall
+  const bottomed = body.hullImpactWheel >= 0 && body.wheels[body.hullImpactWheel]!.bottomedOut;
+  if (bottomed) play('thump', body.hullImpactSpeed); // a suspension at the end of its travel
+  else if (body.hullImpactSpeed > 3) play(n[1]! > 0.7 ? 'land' : 'crash', body.hullImpactSpeed); // the underside or roof on the ground; a wall
   const onRoof = body.groundedWheels === 0 && body.hullTouching && body.rotation[4]! < 0;
   if (onRoof && body.speed > 1) play('scrape', body.speed);
   airSteps = 0;
@@ -148,11 +152,11 @@ function afterStep(): void {
 body.advance(1 / 60, { throttle: 0, brake: 0, steer: 0, handbrake: false }, { afterStep });
 ```
 
-- A landing is usually the wheels first (`wheelImpactSpeed`) and, when the springs go through their travel, the hull a step or two later (`hullImpactSpeed`, normal up).
+- A landing is usually the wheels first (`wheelImpactSpeed`) and, when the springs go through their travel, the hull a step or two later (`hullImpactSpeed`, normal up): the bump stops first (`bottomedOut`, `hullImpactWheel` a wheel's index), after a harder fall the body's own shape too (`hullImpactWheel` −1 when that was the harder contact, while `bottomedOut` still names the wheels).
 - After a hard landing the body may leave the ground again for a few steps: `touchedDown` then reports each softer landing too.
 - The first step after `setDown` or `teleport` reports a touch-down of every wheel that finds ground, at speed 0 when the body was set down at rest.
 - Another wheeled body is not counted in these fields: `collide` and `WheeledGroup.touching` report those.
-- A sleeping body's step meets nothing new: the impact speeds and `touchedDown` are zero and false, `airborne` and `hullTouching` stay.
+- A sleeping body's step meets nothing new: the impact speeds, `touchedDown` and `bottomedOut` are zero and false, `hullImpactWheel` is −1, `airborne` and `hullTouching` stay.
 
 ## Tuning
 
@@ -358,7 +362,7 @@ Follow with `rig.follow(x, y, z)` from `body.renderTransform(out)` and `rig.foll
 ## Limits
 
 - **Flat worlds only.** There is no chart wrapper for a sphere.
-- **Cost.** A step takes a few microseconds in Node. Give the world `baseMinY` and `baseMaxY` when the base's range is known: the wheel rays search less, and a hull above `baseMaxY` with no solid near skips its contact queries. Solids near the hull (within its box) cost more than open ground.
+- **Cost.** A step takes a few microseconds in Node. Give the world `baseMinY` and `baseMaxY` when the base's range is known: the wheel rays search less, and a hull above `baseMaxY` with no solid near skips its contact queries. Keep the bounds of a recorded run: other bounds can change the last digits of the wheel rays' hits ([options of the world](walking.md#collision-world)), and a replay then drifts. Solids near the hull (within its box) cost more than open ground.
 - **Solver caps**: 8 sub-steps per step, 4 contacts per hull sphere, 64 per sub-step, 5 mm of overlap left alone. Extreme speed or a start inside a solid can exceed them.
 - **Body against body is sphere against sphere after each step**, with no sweep: fast bodies can overlap for a step. A body outside a group passes through another unless you call `collideWheeledBodies`.
 - **Wheels are rays.** A wheel does not feel the front of a step it rolls into. The springs climb a low kerb (0.15 m is checked); a higher step meets the hull spheres.

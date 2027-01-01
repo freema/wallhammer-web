@@ -1,7 +1,7 @@
 // Scenarios of the wheeled body's moving surfaces, torques, contact state, sign conventions and sleeping states
 // (`WheeledBody` in world/wheeled.ts) and of the collision world's box tests it uses (`anySolidIn`, `solidBoundsIn`,
 // `baseBelow`): a body parked and driving on a box that slides sideways, forward and up; a wall that moves into a
-// hull; a torque and an angular impulse in the air; what a step met (a landing on the wheels, on the roof, a wall);
+// hull; a torque and an angular impulse in the air; what a step met (a landing on the wheels, on the roof, a wall, a suspension at the end of its travel);
 // which way yaw, steer and the body's axes turn; a sleeping body saved and restored; states of the earlier formats;
 // a fixed run with a fixed fingerprint.
 //
@@ -524,6 +524,62 @@ export const WHEELED_API_SCENARIOS: Scenario[] = [
       }
       const wallOk = bonk > 10 && bonk < 12.5 && nz > 0.99 && Math.abs(nyWall) < 0.05 && id === wallId;
       return verdict(roofOk && wallOk, `on the roof from 1 m: airborne ${air} steps, then the hull met the base at ${f(speed, 2)} m/s (fall ${f(want, 2)}), normal up ${f(ny, 3)}; lies on the roof, not airborne, no wheel down ${onRoof}; steps called airborne after the first touch ${mine} (the two counters alone: ${old}); into a wall at 12 m/s: ${f(bonk, 2)} m/s, normal z ${f(nz, 3)}, the wall's id ${id === wallId}; ${missed} steps touched with hullContacts 0`);
+    },
+  },
+  {
+    name: 'wheeled-contact-bottomed-out',
+    run() {
+      // A level drop from 3 m: the springs go through their travel and the spheres at the four bump stops take the
+      // blow (a wheel's index, every wheel bottomed out, normal up); saved in that step and loaded, the same reads.
+      // A drop onto a block between the wheels: the hull's own shape takes it (−1), no wheel bottoms out or stands.
+      const it = intent();
+      const flat = new CollisionWorld({ heightAt: () => 0, baseMinY: 0, baseMaxY: 0 });
+      const a = new WheeledBody(flat);
+      a.teleport(0, a.restHeight + 3, 0, 0);
+      let bottomSteps = 0;
+      let bottomWheels = 0;
+      let part = -2;
+      let speed = 0;
+      let up = 0;
+      let restored = false;
+      let afterRest = 0;
+      for (let i = 0; i < 360; i++) {
+        a.step(it);
+        const n = a.wheels.filter((x) => x.bottomedOut).length;
+        if (n > 0) {
+          bottomSteps++;
+          if (i >= 240) afterRest++;
+          if (bottomSteps === 1) {
+            bottomWheels = n;
+            part = a.hullImpactWheel;
+            speed = a.hullImpactSpeed;
+            up = a.hullImpactNormal[1]!;
+            const c = new WheeledBody(flat);
+            c.loadState(a.saveState());
+            restored = c.hullImpactWheel === part && c.wheels.every((x, k) => x.bottomedOut === a.wheels[k]!.bottomedOut) && sameBytes(c.saveState(), a.saveState());
+          }
+        }
+      }
+      const block = new CollisionWorld({ heightAt: () => 0, baseMinY: 0, baseMaxY: 0 });
+      const id = block.addBox({ x: 0, z: 0, halfX: 0.4, halfZ: 0.8, minY: 0, maxY: 0.6 });
+      const b = new WheeledBody(block);
+      b.teleport(0, b.restHeight + 1, 0, 0);
+      let bellySpeed = 0;
+      let bellyPart = -2;
+      let bellySolid = -2;
+      let bellyBottomed = 0;
+      for (let i = 0; i < 360; i++) {
+        b.step(it);
+        if (b.hullImpactSpeed > bellySpeed) {
+          bellySpeed = b.hullImpactSpeed;
+          bellyPart = b.hullImpactWheel;
+          bellySolid = b.hullImpactSolid;
+        }
+        if (b.wheels.some((x) => x.bottomedOut)) bellyBottomed++;
+      }
+      const ok = bottomSteps >= 1 && bottomWheels === 4 && part >= 0 && part < 4 && speed > 2 && up > 0.99 && restored && afterRest === 0 && a.hullImpactWheel === -1 &&
+        bellySpeed > 2 && bellyPart === -1 && bellySolid === id && bellyBottomed === 0 && b.groundedWheels === 0 && b.hullTouching;
+      return verdict(ok, `drop from 3 m: ${bottomWheels} wheels bottomed out in ${bottomSteps} step(s), the hardest hull contact at wheel ${part}'s bump stop at ${f(speed, 2)} m/s, normal up ${f(up, 3)}; saved and loaded in that step equal ${restored}; none at rest ${afterRest === 0}; onto a block between the wheels: the hull's own shape (${bellyPart}) at ${f(bellySpeed, 2)} m/s on solid ${bellySolid}, steps with a wheel bottomed out ${bellyBottomed}, wheels on the ground ${b.groundedWheels}`);
     },
   },
   {
